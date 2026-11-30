@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { Download } from 'lucide-react';
 import {
   fetchQisLedger,
@@ -90,8 +91,8 @@ function LedgerTable({
   }, [blotter]);
 
   return (
-    <table className="w-full text-[11px]">
-      <thead>
+    <table className="w-full min-w-[1080px] whitespace-nowrap text-[11px]">
+      <thead className="sticky top-0 z-10 bg-white">
         <tr className="text-left text-slate-500 border-b border-slate-200">
           <th className="py-1.5 pr-2 font-bold">合约</th>
           <th className="py-1.5 pr-2 font-bold">角色</th>
@@ -100,7 +101,7 @@ function LedgerTable({
           <th className="py-1.5 pr-2 font-bold text-right">{aggregate ? '有交易天数' : '今日成交'}</th>
           {!aggregate && <th className="py-1.5 pr-2 font-bold text-right">成交均价</th>}
           <th className="py-1.5 pr-2 font-bold text-right">{aggregate ? '期末仓' : '今仓'}</th>
-          <th className="py-1.5 pr-2 font-bold text-right">今收/结算</th>
+          <th className="py-1.5 pr-2 font-bold text-right">收盘价</th>
           <th className="py-1.5 pr-2 font-bold text-right">持有盈亏</th>
           <th className="py-1.5 pr-2 font-bold text-right">交易盈亏</th>
           <th className="py-1.5 pr-2 font-bold text-right">总盈亏</th>
@@ -278,6 +279,20 @@ const QisLedgerPanel: React.FC<{
     setDrawer(true);
   };
 
+  useEffect(() => {
+    if (!drawer) return;
+    const prev = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setDrawer(false);
+    };
+    window.addEventListener('keydown', onKey);
+    return () => {
+      document.body.style.overflow = prev;
+      window.removeEventListener('keydown', onKey);
+    };
+  }, [drawer]);
+
   const summary = data?.summary;
   const ratio = summary?.margin_to_nav_ratio;
 
@@ -364,17 +379,25 @@ const QisLedgerPanel: React.FC<{
       </div>
       <div className="rounded border border-slate-200 px-2 py-1.5">
         <div className="text-slate-400 font-bold">收盘净 Greeks</div>
-        <div className="tabular-nums text-[#000066]">
-          Δ {num(summary.eod_delta, 1)} · Γ {num(summary.eod_gamma, 2)}
-        </div>
-        <div className="tabular-nums text-slate-500">ν {num(summary.eod_vega, 1)} · Θ {num(summary.eod_theta, 1)}</div>
+        {view === 'day' ? (
+          <>
+            <div className="tabular-nums text-[#000066]">
+              Δ {num(summary.eod_delta, 1)} · Γ {num(summary.eod_gamma, 4)}
+            </div>
+            <div className="tabular-nums text-slate-500">ν {num(summary.eod_vega, 1)} · Θ {num(summary.eod_theta, 1)}</div>
+          </>
+        ) : (
+          <div className="text-slate-500">全周期只加总盈亏，希腊值看单日。</div>
+        )}
       </div>
       <div className="rounded border border-slate-200 px-2 py-1.5">
         <div className="text-slate-400 font-bold">保证金 / NAV</div>
         <div className="font-bold tabular-nums text-[#000066]">
           {ratio == null || !Number.isFinite(ratio) ? '—' : `${(ratio * 100).toFixed(2)}%`}
         </div>
-        <div className="text-slate-400">{summary.margin_note || '费用未计入台账'}</div>
+        <div className="text-slate-400">
+          {summary.margin_note || (view === 'aggregate' ? '比例是期末日，不是全周期累计' : '费用未计入台账')}
+        </div>
       </div>
     </div>
   );
@@ -412,28 +435,30 @@ const QisLedgerPanel: React.FC<{
         按 (日期, 合约) 记账。持有盈亏是昨仓盯市，交易盈亏是当日成交相对收盘。费用和滑点不在这张表里。股指期权保证金按中金所卖方公式估算，商品期权不套用。
       </p>
 
-      {drawer && (
-        <div className="fixed inset-0 z-40 flex justify-end bg-slate-900/30" onClick={() => setDrawer(false)}>
+      {drawer && createPortal(
+        <div className="fixed inset-0 z-[80] flex justify-end bg-slate-900/40" onClick={() => setDrawer(false)}>
           <div
-            className="h-full w-full max-w-5xl bg-white shadow-xl overflow-y-auto p-4"
+            className="flex h-full w-full max-w-6xl min-w-0 flex-col bg-white shadow-xl"
             onClick={(e) => e.stopPropagation()}
           >
-            <div className="flex items-center justify-between mb-2">
-              <h3 className="font-bold text-[#000066] text-sm">
-                交易台账 {focus ? `· ${focus}` : ''}
-              </h3>
-              {focus && (
-                <button type="button" className="text-[11px] font-bold text-[#000066]" onClick={() => setFocus(null)}>
-                  全部合约
+            <div className="shrink-0 border-b border-slate-100 px-4 pt-4">
+              <div className="flex items-center gap-3 mb-2">
+                <h3 className="font-bold text-[#000066] text-sm">
+                  交易台账 {focus ? `· ${focus}` : ''}
+                </h3>
+                {focus && (
+                  <button type="button" className="text-[11px] font-bold text-[#000066]" onClick={() => setFocus(null)}>
+                    全部合约
+                  </button>
+                )}
+                <button type="button" className="ml-auto text-[11px] font-bold text-slate-500" onClick={() => setDrawer(false)}>
+                  关闭
                 </button>
-              )}
-              <button type="button" className="text-[11px] font-bold text-slate-500" onClick={() => setDrawer(false)}>
-                关闭
-              </button>
+              </div>
+              {toolbar}
+              {strip}
             </div>
-            {toolbar}
-            {strip}
-            <div className="overflow-x-auto">
+            <div className="min-h-0 flex-1 overflow-auto px-4 pb-4">
               <LedgerTable
                 rows={focus ? filtered.filter((r) => r.ticker === focus) : filtered}
                 blotter={data?.blotter || []}
@@ -444,7 +469,8 @@ const QisLedgerPanel: React.FC<{
               />
             </div>
           </div>
-        </div>
+        </div>,
+        document.body,
       )}
     </div>
   );
