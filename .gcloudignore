@@ -1,5 +1,4 @@
-# Keep sqlite in the Cloud Build context (needed by Dockerfile).
-# Ignore only heavy / irrelevant local artifacts.
+# Keep sqlite/parquet that Dockerfile COPYs; ignore heavy local-only research dumps.
 node_modules/
 .git/
 .DS_Store
@@ -13,3 +12,13 @@ venv/
 dist/
 exports
 data/exports/
+
+# Local OPRA / research EOD (not in image; can exceed hundreds of MB)
+data/us_equity_option_eod_*.parquet
+data/us_equity_option_meta_*.parquet
+data/us_equity_eod_corr.parquet
+data/us_corr_universe_*.csv
+data/overseas_vol.sqlite
+data/synth_tenors_cache.json.gz
+data/corr_*_implied_crp.csv
+data/*.bak*

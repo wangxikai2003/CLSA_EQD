@@ -12,3 +12,11 @@ dist
 README.md
 deploy.sh
 *.md
+
+# Local OPRA / research dumps — not COPY'd by Dockerfile
+data/us_equity_option_eod_*.parquet
+data/us_equity_option_meta_*.parquet
+data/us_equity_eod_corr.parquet
+data/overseas_vol.sqlite
+data/synth_tenors_cache.json.gz
+data/corr_*_implied_crp.csv
