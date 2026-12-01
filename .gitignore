@@ -23,3 +23,10 @@ data/exports/*.xlsx
 *.log
 .npm/
 .env.hotupdate
+
+# Raw OPRA / US equity option EOD — local research only (ndx30 ~300MB+ exceeds GitHub 100MB).
+# Derived web panels (ndx_implied_corr_surface / corr_*_implied_crp / us_realized_*) stay tracked.
+data/us_equity_option_eod_*.parquet
+data/us_equity_option_meta_*.parquet
+data/us_equity_eod_corr.parquet
+data/synth_tenors_cache.json.gz

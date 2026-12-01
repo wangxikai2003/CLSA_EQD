@@ -21,7 +21,7 @@ Outputs:
 
 - `vol_trading/data/{gc,cl,es}_overseas_{future,option}.parquet`
 - `vol_trading/data/commodity_vol_{gc,cl,es}.sqlite` (+ copies under `CLSA_EQD/data/`)
-- Combined `overseas_vol.sqlite`
+- Combined `overseas_vol.sqlite` (**GC+CL+ES**; local / gitignored — Cloud Run ships per-product `commodity_vol_{gc,cl,es}.sqlite`)
 
 ## Vol RV registration
 
@@ -53,4 +53,17 @@ python ndx_implied_corr.py --dates 20240901,20241001,... --tenors 30,60,90 --top
 
 Note: OPRA equity option `root` is often null — `iv_nodes_by_expiry` fills `EQ` so groupby does not drop all slices.
 
-Artifacts under `CLSA_EQD/data/`: `us_equity_option_eod_{spdr11,ndx30}.parquet`, `us_realized_corr_timeseries.parquet`, `ndx_implied_corr_surface.parquet`.
+Local research OPRA: `us_equity_option_eod_{spdr11,ndx30}.parquet` (gitignored). Web ships: `us_realized_corr_timeseries.parquet`, `ndx_implied_corr_surface.parquet`, `corr_ndx_implied_crp.parquet`.
+
+
+## Web panels (as of 2026-12-01 Asia/Shanghai)
+
+| Tab | Data used | Update this round |
+|-----|-----------|-------------------|
+| QIS Vol RV GC/CL/ES | `commodity_vol_{gc,cl,es}.sqlite` | Rebuilt from CMDS overseas parquets; `overseas_vol.sqlite` now includes ES |
+| Market/Spread Corr · Implied | `ndx_implied_corr_surface.parquet`, `corr_ndx_implied_crp.parquet` | CMDS monthly anchors extended through **2026-11-20**; densified web panel **2024-09-06 → 2026-10-23** (clipped by forward realized) |
+| Market/Spread Corr · Realized | `corr_*` / `us_realized_corr_timeseries.parquet` | Unchanged (already through 2026-11) |
+| Vanilla / Exotics / Vol Surface | `cffex_vol.sqlite` | Unchanged |
+| Spread synth tenors | CFFEX + commodity fut DBs | Unchanged |
+
+Raw OPRA EOD (`us_equity_option_eod_{ndx30,spdr11}.parquet`, ~370MB) stays **local-only** (gitignored; exceeds GitHub 100MB). Rebuild web panels offline; do not COPY into the Docker image.
