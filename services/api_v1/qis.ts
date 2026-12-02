@@ -53,9 +53,30 @@ export type QisSignalMode =
   | 'regime2';
 export type QisVolRvTilt = 'balanced' | 'carry' | 'defensive';
 export type QisVolRvUniverse = '300' | '50' | '1000' | 'AU' | 'SC' | 'GC' | 'CL' | 'ES';
+export type QisHomUniverse = '300' | '50' | '1000' | 'AU' | 'SC';
+export type QisHomStrategyId =
+  | 'qis_long_skew'
+  | 'qis_short_kurtosis'
+  | 'qis_kurt_corr_var_rv'
+  | 'qis_kurt_term_structure';
+export type QisHomRebalance = 'weekly' | 'biweekly' | 'monthly';
+export type QisHomKurtPreset = 'S1' | 'S2' | 'S3';
+export type QisHomCorridorPreset = 'sym' | 'down';
+export type QisHomInventoryMode = 'periodic' | 'ladder';
 export type QisHedgerMode = 'eod_close' | 'intraday_curve';
 export type QisBasketMethod = 'vol_rp' | 'cvar_rp';
 export type QisBasketSignal = 'quantile' | 'garch_z' | 'regime2';
+
+export const HOM_STRATEGY_IDS: QisHomStrategyId[] = [
+  'qis_long_skew',
+  'qis_short_kurtosis',
+  'qis_kurt_corr_var_rv',
+  'qis_kurt_term_structure',
+];
+
+export function isHomStrategyId(id: string | null | undefined): id is QisHomStrategyId {
+  return !!id && (HOM_STRATEGY_IDS as string[]).includes(id);
+}
 
 export interface QisCarryParams {
   /** Open a new vintage every N sessions (1 = daily). */
@@ -140,6 +161,59 @@ export interface QisVolRvParams {
   futures_fee_pct?: number;
   futures_slippage_pct?: number;
   ablation?: boolean;
+}
+
+export interface QisHomParams {
+  universe?: QisHomUniverse | string;
+  rebalance?: QisHomRebalance | string;
+  preset?: string;
+  inventory_mode?: QisHomInventoryMode | string;
+  deferred_tenor?: '2M' | '3M' | string;
+  n_roll?: number;
+  dte_min?: number;
+  dte_max?: number;
+  min_moneyness?: number;
+  max_moneyness?: number;
+  depth_mode?: 'moneyness' | 'sigma' | string;
+  sigma_k?: number;
+  put_lev_cap?: number;
+  stress_cap?: number;
+  shock_pct?: number;
+  corridor_preset?: QisHomCorridorPreset | string;
+  option_fee_pct?: number;
+  option_slippage_pct?: number;
+}
+
+export interface QisHomDiagnostics {
+  implied_vs_realized?: {
+    d: string;
+    implied?: number | null;
+    realized?: number | null;
+    spread_cum?: number | null;
+    role?: string;
+  }[];
+  replication_scatter?: {
+    points: { d: string; theo: number; actual: number; role?: string; cum_spread?: number }[];
+    alpha?: number | null;
+    beta?: number | null;
+    r2?: number | null;
+  };
+  strip_weights?: {
+    strike: number;
+    cp: string;
+    n: number;
+    moneyness?: number;
+    mid?: number;
+  }[];
+  risk_utilization?: {
+    d: string;
+    put_leverage?: number;
+    stress_loss?: number;
+    put_cap?: number;
+    stress_cap?: number;
+    scale?: number;
+  }[];
+  scaling_events?: { d: string; scale?: number; raw_leverage?: number; raw_stress?: number; role?: string }[];
 }
 
 /** True for any Regime v2 book (both / momentum-only / fade-only). */
@@ -287,6 +361,8 @@ export interface QisBacktestResponse {
     n_rows?: number;
     max_abs_gap?: number;
   };
+  /** Higher-order moment diagnostics (Long Skew / Short Kurt / …). */
+  hom?: QisHomDiagnostics;
   /** Result-store reuse: hit=true means engine was skipped. */
   _cache?: {
     hit: boolean;
@@ -323,6 +399,7 @@ export function fetchQisBacktest(
   volRv?: QisVolRvParams,
   basket?: QisBasketParams,
   carry?: QisCarryParams,
+  hom?: QisHomParams,
 ) {
   const q = new URLSearchParams();
   if (refresh) q.set('refresh', 'true');
@@ -335,6 +412,26 @@ export function fetchQisBacktest(
     q.set('stop_loss', 'true');
     q.set('max_drawdown_target', String(maxDrawdownTarget));
     q.set('rebound_ratio', String(reboundRatio));
+  }
+  if (isHomStrategyId(strategyId) && hom) {
+    if (hom.universe) q.set('universe', String(hom.universe));
+    if (hom.rebalance) q.set('hom_rebalance', String(hom.rebalance));
+    if (hom.preset) q.set('hom_preset', String(hom.preset));
+    if (hom.inventory_mode) q.set('hom_inventory_mode', String(hom.inventory_mode));
+    if (hom.deferred_tenor) q.set('hom_deferred_tenor', String(hom.deferred_tenor));
+    if (hom.n_roll != null) q.set('hom_n_roll', String(hom.n_roll));
+    if (hom.dte_min != null) q.set('hom_dte_min', String(hom.dte_min));
+    if (hom.dte_max != null) q.set('hom_dte_max', String(hom.dte_max));
+    if (hom.min_moneyness != null) q.set('hom_min_moneyness', String(hom.min_moneyness));
+    if (hom.max_moneyness != null) q.set('hom_max_moneyness', String(hom.max_moneyness));
+    if (hom.depth_mode) q.set('hom_depth_mode', String(hom.depth_mode));
+    if (hom.sigma_k != null) q.set('hom_sigma_k', String(hom.sigma_k));
+    if (hom.put_lev_cap != null) q.set('hom_put_lev_cap', String(hom.put_lev_cap));
+    if (hom.stress_cap != null) q.set('hom_stress_cap', String(hom.stress_cap));
+    if (hom.shock_pct != null) q.set('hom_shock_pct', String(hom.shock_pct));
+    if (hom.corridor_preset) q.set('hom_corridor_preset', String(hom.corridor_preset));
+    if (hom.option_fee_pct != null) q.set('option_fee_pct', String(hom.option_fee_pct));
+    if (hom.option_slippage_pct != null) q.set('option_slippage_pct', String(hom.option_slippage_pct));
   }
   if (strategyId === 'csi300_vol_rv' && volRv) {
     if (volRv.universe) q.set('universe', String(volRv.universe));
@@ -456,7 +553,12 @@ export interface QisLedgerResponse {
 }
 
 export function fetchQisLedger(
-  params: QisVolRvParams & { trade_date?: string | null; view?: 'day' | 'aggregate'; refresh?: boolean },
+  params: (QisVolRvParams & QisHomParams) & {
+    strategy_id?: string;
+    trade_date?: string | null;
+    view?: 'day' | 'aggregate';
+    refresh?: boolean;
+  },
   opts?: AbortSignal | FetchRetryOpts,
 ) {
   const q = new URLSearchParams();
@@ -475,9 +577,26 @@ export function fetchQisLedger(
   if (params.option_slippage_pct != null) q.set('option_slippage_pct', String(params.option_slippage_pct));
   if (params.futures_fee_pct != null) q.set('futures_fee_pct', String(params.futures_fee_pct));
   if (params.futures_slippage_pct != null) q.set('futures_slippage_pct', String(params.futures_slippage_pct));
+  // HOM ledger knobs
+  if (params.rebalance) q.set('hom_rebalance', String(params.rebalance));
+  if (params.preset) q.set('hom_preset', String(params.preset));
+  if (params.inventory_mode) q.set('hom_inventory_mode', String(params.inventory_mode));
+  if (params.deferred_tenor) q.set('hom_deferred_tenor', String(params.deferred_tenor));
+  if (params.n_roll != null) q.set('hom_n_roll', String(params.n_roll));
+  if (params.dte_min != null) q.set('hom_dte_min', String(params.dte_min));
+  if (params.dte_max != null) q.set('hom_dte_max', String(params.dte_max));
+  if (params.min_moneyness != null) q.set('hom_min_moneyness', String(params.min_moneyness));
+  if (params.max_moneyness != null) q.set('hom_max_moneyness', String(params.max_moneyness));
+  if (params.depth_mode) q.set('hom_depth_mode', String(params.depth_mode));
+  if (params.sigma_k != null) q.set('hom_sigma_k', String(params.sigma_k));
+  if (params.put_lev_cap != null) q.set('hom_put_lev_cap', String(params.put_lev_cap));
+  if (params.stress_cap != null) q.set('hom_stress_cap', String(params.stress_cap));
+  if (params.shock_pct != null) q.set('hom_shock_pct', String(params.shock_pct));
+  if (params.corridor_preset) q.set('hom_corridor_preset', String(params.corridor_preset));
+  const sid = params.strategy_id || 'csi300_vol_rv';
   const retry = _asRetryOpts(opts);
   return getJsonWithRetry<QisLedgerResponse>(
-    `/api/v1/qis/backtest/csi300_vol_rv/ledger?${q}`,
+    `/api/v1/qis/backtest/${encodeURIComponent(sid)}/ledger?${q}`,
     {
       ...retry,
       maxAttempts: retry.maxAttempts ?? 4,

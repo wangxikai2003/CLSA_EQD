@@ -21,6 +21,169 @@ _ANN = 252
 _cache: Dict[str, Any] = {"key": None, "payload": None}
 
 
+def _ensure_hom(
+    *,
+    strategy_id: str,
+    src: str,
+    refresh: bool,
+    universe: str,
+    rebalance: str,
+    preset: str,
+    inventory_mode: str,
+    deferred_tenor: str,
+    n_roll: int,
+    dte_min: int,
+    dte_max: int,
+    min_moneyness: Optional[float],
+    max_moneyness: Optional[float],
+    depth_mode: str,
+    sigma_k: Optional[float],
+    put_lev_cap: Optional[float],
+    stress_cap: Optional[float],
+    shock_pct: Optional[float],
+    option_fee_pct: float,
+    option_slippage_pct: float,
+    corridor_preset: Optional[str] = None,
+) -> Dict[str, Any]:
+    from api.v1 import qis_results_store as qrs
+    from engine.hom import (
+        CACHE_SIDE,
+        CACHE_SPREAD,
+        STRATEGY_IDS,
+        cache_tenor_for,
+        hom_cache_sig,
+        normalize_rebalance,
+        normalize_universe,
+        run_hom,
+    )
+    from engine.hom.strategies import resolve_depth_and_risk
+
+    if strategy_id not in STRATEGY_IDS:
+        raise HTTPException(404, f"unknown HOM strategy {strategy_id}")
+    try:
+        uni = normalize_universe(universe)
+        rb = normalize_rebalance(rebalance)
+        resolved = resolve_depth_and_risk(
+            strategy_id,
+            preset,
+            min_moneyness=min_moneyness,
+            max_moneyness=max_moneyness,
+            put_lev_cap=put_lev_cap,
+            stress_cap=stress_cap,
+            shock_pct=shock_pct,
+            corridor_preset=corridor_preset,
+        )
+    except ValueError as e:
+        raise HTTPException(400, str(e)) from e
+
+    cache_tenor = cache_tenor_for(uni)
+    def_tenor = deferred_tenor or str(resolved.get("deferred_tenor") or "2M")
+    sig = hom_cache_sig(
+        strategy_id,
+        universe=uni,
+        rebalance=rb,
+        preset=str(resolved["preset"]),
+        put_lev_cap=float(resolved["put_lev_cap"]),
+        stress_cap=float(resolved["stress_cap"]),
+        shock_pct=float(resolved["shock_pct"]),
+        min_moneyness=float(resolved["min_moneyness"]),
+        max_moneyness=float(resolved["max_moneyness"]),
+        inventory_mode=inventory_mode,
+        deferred_tenor=str(def_tenor),
+        n_roll=int(n_roll),
+    )
+    mem_key = (
+        strategy_id,
+        252,
+        src,
+        _INITIAL_NAV,
+        cache_tenor,
+        CACHE_SIDE,
+        CACHE_SPREAD,
+        sig,
+        round(float(option_fee_pct), 6),
+        round(float(option_slippage_pct), 6),
+    )
+    if not refresh:
+        hit = qrs.get_cached(
+            strategy_id,
+            252,
+            _INITIAL_NAV,
+            src,
+            tenor_pair=cache_tenor,
+            side_mode=CACHE_SIDE,
+            spread_mode=CACHE_SPREAD,
+            signal_mode=sig,
+        )
+        if hit is not None:
+            return hit
+        mem = _cache.get("hom_map") or {}
+        if mem_key in mem:
+            return qrs.attach_cache_meta(
+                mem[mem_key],
+                hit=True,
+                source="memory",
+                source_key=src,
+                tenor_pair=cache_tenor,
+                side_mode=CACHE_SIDE,
+                spread_mode=CACHE_SPREAD,
+                signal_mode=sig,
+            )
+    try:
+        payload = run_hom(
+            strategy_id,
+            initial_nav=_INITIAL_NAV,
+            universe=uni,
+            rebalance=rb,
+            preset=preset,
+            inventory_mode=inventory_mode,
+            deferred_tenor=def_tenor,
+            n_roll=int(n_roll),
+            dte_min=int(dte_min),
+            dte_max=int(dte_max),
+            min_moneyness=min_moneyness,
+            max_moneyness=max_moneyness,
+            depth_mode=depth_mode,
+            sigma_k=sigma_k,
+            put_lev_cap=put_lev_cap,
+            stress_cap=stress_cap,
+            shock_pct=shock_pct,
+            option_fee_pct=option_fee_pct,
+            option_slippage_pct=option_slippage_pct,
+            corridor_preset=corridor_preset,
+        )
+    except FileNotFoundError as e:
+        raise HTTPException(503, str(e)) from e
+    except Exception as e:
+        raise HTTPException(500, f"{strategy_id} failed: {e}") from e
+    qrs.put_cached(
+        strategy_id,
+        252,
+        _INITIAL_NAV,
+        src,
+        payload,
+        tenor_pair=cache_tenor,
+        side_mode=CACHE_SIDE,
+        spread_mode=CACHE_SPREAD,
+        signal_mode=sig,
+    )
+    clean = {k: v for k, v in payload.items() if not str(k).startswith("_")}
+    mem = _cache.get("hom_map") or {}
+    mem[mem_key] = clean
+    _cache["hom_map"] = mem
+    return qrs.attach_cache_meta(
+        payload,
+        hit=False,
+        source="miss",
+        source_key=src,
+        persisted=True,
+        tenor_pair=cache_tenor,
+        side_mode=CACHE_SIDE,
+        spread_mode=CACHE_SPREAD,
+        signal_mode=sig,
+    )
+
+
 def _ensure_vol_rv(
     *,
     src: str,
@@ -210,6 +373,13 @@ def list_strategies():
         for key, u in UNIVERSES.items()
     ]
     from engine.csi300_vol_rv_strategy import STYLE_PRESETS, VOL_RV_UNIVERSES
+    from engine.hom import (
+        HOM_UNIVERSES,
+        KURT_PRESETS,
+        SHOCK_CHOICES,
+        STRATEGY_IDS,
+        STRATEGY_NAMES,
+    )
     from engine.qis_basket import (
         BASKET_SIGNAL_CHOICES,
         BASKET_SIGNAL_LABELS,
@@ -217,6 +387,102 @@ def list_strategies():
         METHODS,
         vrv_member_id,
     )
+
+    hom_universes = [
+        {
+            "key": u["key"],
+            "label": u["label"],
+            "product": u["product"],
+            "fut_root": u["fut_root"],
+        }
+        for u in HOM_UNIVERSES.values()
+    ]
+    hom_defaults = {
+        "universe": "300",
+        "rebalance": "weekly",
+        "n_roll": 1,
+        "dte_min": 10,
+        "dte_max": 38,
+        "depth_mode": "moneyness",
+        "min_moneyness": 0.85,
+        "max_moneyness": 1.15,
+        "put_lev_cap": 15.0,
+        "stress_cap": 5.0,
+        "shock_pct": 0.20,
+        "inventory_mode": "periodic",
+        "deferred_tenor": "2M",
+    }
+    hom_catalog = [
+        {
+            "id": "qis_long_skew",
+            "name": STRATEGY_NAMES["qis_long_skew"],
+            "status": "live",
+            "blurb": (
+                "Front-month moderate-depth long synthetic skewness strip; "
+                "weekly/biweekly/monthly rebalance; no delta hedge; two-tier risk caps"
+            ),
+            "family": "qis_long_skew",
+            "universes": hom_universes,
+            "rebalances": ["weekly", "biweekly", "monthly"],
+            "defaults": {**hom_defaults, "preset": "default", "target_skew_units": 0.05},
+        },
+        {
+            "id": "qis_short_kurtosis",
+            "name": STRATEGY_NAMES["qis_short_kurtosis"],
+            "status": "live",
+            "blurb": (
+                "Front-month short synthetic kurtosis; presets S1/S2/S3 "
+                "(depth + put leverage / stress caps)"
+            ),
+            "family": "qis_short_kurtosis",
+            "universes": hom_universes,
+            "presets": [
+                {"key": k, "label": v["label"], **{kk: v[kk] for kk in (
+                    "min_moneyness", "max_moneyness", "put_lev_cap", "stress_cap"
+                )}}
+                for k, v in KURT_PRESETS.items()
+            ],
+            "rebalances": ["weekly", "biweekly", "monthly"],
+            "defaults": {**hom_defaults, "preset": "S1", "target_kurt_units": 0.005},
+        },
+        {
+            "id": "qis_kurt_corr_var_rv",
+            "name": STRATEGY_NAMES["qis_kurt_corr_var_rv"],
+            "status": "live",
+            "blurb": (
+                "Short kurtosis funded premium-neutral long corridor variance; "
+                "corridors 97.5-102.5 or 95-100"
+            ),
+            "family": "qis_kurt_corr_var_rv",
+            "universes": hom_universes,
+            "presets": [
+                {"key": "sym", "label": "97.5-102.5"},
+                {"key": "down", "label": "95-100"},
+            ],
+            "rebalances": ["weekly", "biweekly", "monthly"],
+            "defaults": {
+                **hom_defaults,
+                "preset": "sym",
+                "min_moneyness": 0.90,
+                "max_moneyness": 1.10,
+            },
+        },
+        {
+            "id": "qis_kurt_term_structure",
+            "name": STRATEGY_NAMES["qis_kurt_term_structure"],
+            "status": "live",
+            "blurb": (
+                "Short front-month kurtosis vs long deferred (2M/3M); "
+                "periodic roll or overlapping ladder inventory"
+            ),
+            "family": "qis_kurt_term_structure",
+            "universes": hom_universes,
+            "presets": [{"key": "2M", "label": "1M vs 2M"}, {"key": "3M", "label": "1M vs 3M"}],
+            "inventory_modes": ["periodic", "ladder"],
+            "rebalances": ["weekly", "biweekly", "monthly"],
+            "defaults": {**hom_defaults, "preset": "2M", "inventory_mode": "periodic"},
+        },
+    ]
 
     return {
         "strategies": [
@@ -260,6 +526,7 @@ def list_strategies():
                     **STYLE_PRESETS["balanced"],
                 },
             },
+            *hom_catalog,
             {
                 "id": "qis_basket",
                 "name": "QIS Basket",
@@ -304,6 +571,12 @@ def list_strategies():
         "signal_modes": list(SIGNAL_MODES),
         "vol_rv_tilts": list(STYLE_PRESETS.keys()),
         "vol_rv_universes": list(VOL_RV_UNIVERSES.keys()),
+        "hom_strategy_ids": list(STRATEGY_IDS),
+        "hom_universes": list(HOM_UNIVERSES.keys()),
+        "hom_kurt_presets": list(KURT_PRESETS.keys()),
+        "hom_corridor_presets": ["sym", "down"],
+        "hom_shock_choices": list(SHOCK_CHOICES),
+        "hom_rebalances": ["weekly", "biweekly", "monthly"],
         "basket_methods": list(METHODS),
         "basket_signals": list(BASKET_SIGNAL_CHOICES),
         "basket_vol_rv_assets": list(VOL_RV_UNIVERSES.keys()),
@@ -413,12 +686,66 @@ def backtest(
     carry_short_min_dte: int = Query(
         5, ge=1, le=60, description="Cross Carry: skip short months with fewer calendar days to expiry"
     ),
+    # Higher-order moment (HOM) pillars
+    hom_rebalance: str = Query(
+        "weekly", description="HOM rebalance: weekly | biweekly | monthly"
+    ),
+    hom_preset: str = Query(
+        "S1",
+        description="HOM preset: S1/S2/S3 (kurt), sym/down (corridor), 2M/3M (term structure)",
+    ),
+    hom_inventory_mode: str = Query(
+        "periodic", description="Kurt term structure inventory: periodic | ladder"
+    ),
+    hom_deferred_tenor: str = Query("2M", description="Kurt TS deferred tenor: 2M | 3M"),
+    hom_n_roll: int = Query(1, ge=1, le=10, description="HOM sessions before expiry to roll"),
+    hom_dte_min: int = Query(10, ge=1, le=60, description="HOM front-month min trading DTE"),
+    hom_dte_max: int = Query(38, ge=5, le=120, description="HOM front-month max trading DTE"),
+    hom_min_moneyness: Optional[float] = Query(None, description="HOM wing low moneyness"),
+    hom_max_moneyness: Optional[float] = Query(None, description="HOM wing high moneyness"),
+    hom_depth_mode: str = Query("moneyness", description="moneyness | sigma"),
+    hom_sigma_k: Optional[float] = Query(None, description="HOM sigma-band k"),
+    hom_put_lev_cap: Optional[float] = Query(None, description="HOM downside put leverage cap"),
+    hom_stress_cap: Optional[float] = Query(None, description="HOM stress-loss multiple cap"),
+    hom_shock_pct: Optional[float] = Query(
+        None, description="HOM downside shock fraction (0.2) or percent (20)"
+    ),
+    hom_corridor_preset: Optional[str] = Query(
+        None, description="Corridor preset override: sym | down"
+    ),
 ):
     db = st._equity_db()
     from api.v1 import qis_results_store as qrs
 
     spot = next((p for p in st._SPOT_CANDIDATES if p.exists()), None)
     src = qrs.source_key(db, spot)
+
+    from engine.hom import STRATEGY_IDS as _HOM_IDS
+
+    if strategy_id in _HOM_IDS:
+        return _ensure_hom(
+            strategy_id=strategy_id,
+            src=src,
+            refresh=bool(refresh),
+            universe=universe,
+            rebalance=hom_rebalance,
+            preset=hom_preset,
+            inventory_mode=hom_inventory_mode,
+            deferred_tenor=hom_deferred_tenor,
+            n_roll=int(hom_n_roll),
+            dte_min=int(hom_dte_min),
+            dte_max=int(hom_dte_max),
+            min_moneyness=hom_min_moneyness,
+            max_moneyness=hom_max_moneyness,
+            depth_mode=hom_depth_mode,
+            sigma_k=hom_sigma_k,
+            put_lev_cap=hom_put_lev_cap,
+            stress_cap=hom_stress_cap,
+            shock_pct=hom_shock_pct,
+            option_fee_pct=option_fee_pct,
+            option_slippage_pct=option_slippage_pct,
+            corridor_preset=hom_corridor_preset,
+        )
 
     if strategy_id == "qis_basket":
         from engine.qis_basket import (
@@ -821,10 +1148,29 @@ def download_ledger(
     option_slippage_pct: float = Query(0.0, ge=0.0, le=0.05),
     futures_fee_pct: float = Query(0.0, ge=0.0, le=0.05),
     futures_slippage_pct: float = Query(0.0, ge=0.0, le=0.05),
+    hom_rebalance: str = Query("weekly"),
+    hom_preset: str = Query("S1"),
+    hom_inventory_mode: str = Query("periodic"),
+    hom_deferred_tenor: str = Query("2M"),
+    hom_n_roll: int = Query(1, ge=1, le=10),
+    hom_dte_min: int = Query(10, ge=1, le=60),
+    hom_dte_max: int = Query(38, ge=5, le=120),
+    hom_min_moneyness: Optional[float] = Query(None),
+    hom_max_moneyness: Optional[float] = Query(None),
+    hom_depth_mode: str = Query("moneyness"),
+    hom_sigma_k: Optional[float] = Query(None),
+    hom_put_lev_cap: Optional[float] = Query(None),
+    hom_stress_cap: Optional[float] = Query(None),
+    hom_shock_pct: Optional[float] = Query(None),
+    hom_corridor_preset: Optional[str] = Query(None),
 ):
-    """Position & P&L ledger for Vol RV. Day view or full-sample aggregate. Fees excluded."""
-    if strategy_id != "csi300_vol_rv":
-        raise HTTPException(404, f"Ledger export only for csi300_vol_rv; got {strategy_id}")
+    """Position & P&L ledger for Vol RV and HOM pillars. Day view or full-sample aggregate."""
+    from engine.hom import STRATEGY_IDS as _HOM_IDS
+
+    if strategy_id != "csi300_vol_rv" and strategy_id not in _HOM_IDS:
+        raise HTTPException(
+            404, f"Ledger export only for csi300_vol_rv or HOM strategies; got {strategy_id}"
+        )
     if view not in ("day", "aggregate"):
         raise HTTPException(400, "view must be day or aggregate")
     from api.v1 import qis_results_store as qrs
@@ -833,24 +1179,49 @@ def download_ledger(
     db = st._equity_db()
     spot_path = next((p for p in st._SPOT_CANDIDATES if p.exists()), None)
     src = qrs.source_key(db, spot_path)
-    # Match the default backtest cache (ablation on). Step3 is the only book that records the ledger.
-    payload = _ensure_vol_rv(
-        src=src,
-        refresh=bool(refresh),
-        universe=universe,
-        tilt=tilt,
-        target_otm_delta=target_otm_delta,
-        long_delta_threshold=long_delta_threshold,
-        hedger_mode=hedger_mode,
-        lambda_tilt=lambda_tilt,
-        l_min=l_min,
-        l_max=l_max,
-        option_fee_pct=option_fee_pct,
-        option_slippage_pct=option_slippage_pct,
-        futures_fee_pct=futures_fee_pct,
-        futures_slippage_pct=futures_slippage_pct,
-        ablation=True,
-    )
+    if strategy_id in _HOM_IDS:
+        payload = _ensure_hom(
+            strategy_id=strategy_id,
+            src=src,
+            refresh=bool(refresh),
+            universe=universe,
+            rebalance=hom_rebalance,
+            preset=hom_preset,
+            inventory_mode=hom_inventory_mode,
+            deferred_tenor=hom_deferred_tenor,
+            n_roll=int(hom_n_roll),
+            dte_min=int(hom_dte_min),
+            dte_max=int(hom_dte_max),
+            min_moneyness=hom_min_moneyness,
+            max_moneyness=hom_max_moneyness,
+            depth_mode=hom_depth_mode,
+            sigma_k=hom_sigma_k,
+            put_lev_cap=hom_put_lev_cap,
+            stress_cap=hom_stress_cap,
+            shock_pct=hom_shock_pct,
+            option_fee_pct=option_fee_pct,
+            option_slippage_pct=option_slippage_pct,
+            corridor_preset=hom_corridor_preset,
+        )
+    else:
+        # Match the default backtest cache (ablation on). Step3 is the only book that records the ledger.
+        payload = _ensure_vol_rv(
+            src=src,
+            refresh=bool(refresh),
+            universe=universe,
+            tilt=tilt,
+            target_otm_delta=target_otm_delta,
+            long_delta_threshold=long_delta_threshold,
+            hedger_mode=hedger_mode,
+            lambda_tilt=lambda_tilt,
+            l_min=l_min,
+            l_max=l_max,
+            option_fee_pct=option_fee_pct,
+            option_slippage_pct=option_slippage_pct,
+            futures_fee_pct=futures_fee_pct,
+            futures_slippage_pct=futures_slippage_pct,
+            ablation=True,
+        )
     meta = payload.get("_cache") or {}
     sig = str(meta.get("signal_mode") or "")
     tenor = str(meta.get("tenor_pair") or "")

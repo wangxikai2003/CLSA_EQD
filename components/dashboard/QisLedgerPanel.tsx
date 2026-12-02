@@ -4,6 +4,7 @@ import { Download } from 'lucide-react';
 import {
   fetchQisLedger,
   QisBlotterRow,
+  QisHomParams,
   QisLedgerResponse,
   QisLedgerRow,
   QisVolRvParams,
@@ -14,6 +15,11 @@ const ROLES = [
   { id: 'SHORT_LEG', label: 'Short Leg' },
   { id: 'LONG_LEG', label: 'Long Leg' },
   { id: 'HEDGE_FUT', label: 'Hedge Fut' },
+  { id: 'LONG_SKEW', label: 'Long Skew' },
+  { id: 'SHORT_KURT', label: 'Short Kurt' },
+  { id: 'KURT_CORR', label: 'Kurt/Corr' },
+  { id: 'SHORT_KURT_FRONT', label: 'Kurt Front' },
+  { id: 'LONG_KURT_DEF', label: 'Kurt Deferred' },
 ] as const;
 
 function money(v: number | null | undefined) {
@@ -191,7 +197,7 @@ function LedgerTable({
 }
 
 const QisLedgerPanel: React.FC<{
-  params: QisVolRvParams;
+  params: QisVolRvParams & QisHomParams & { strategy_id?: string };
   chartDate: string | null;
 }> = ({ params, chartDate }) => {
   const [view, setView] = useState<'day' | 'aggregate'>('day');
@@ -213,6 +219,7 @@ const QisLedgerPanel: React.FC<{
   }, [chartDate]);
 
   const paramKey = JSON.stringify({
+    strategy_id: params.strategy_id,
     universe: params.universe,
     tilt: params.tilt,
     target_otm_delta: params.target_otm_delta,
@@ -225,6 +232,13 @@ const QisLedgerPanel: React.FC<{
     lambda_tilt: params.lambda_tilt,
     l_min: params.l_min,
     l_max: params.l_max,
+    rebalance: params.rebalance,
+    preset: params.preset,
+    inventory_mode: params.inventory_mode,
+    deferred_tenor: params.deferred_tenor,
+    put_lev_cap: params.put_lev_cap,
+    stress_cap: params.stress_cap,
+    shock_pct: params.shock_pct,
   });
 
   useEffect(() => {

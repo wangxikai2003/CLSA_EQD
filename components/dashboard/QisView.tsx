@@ -19,10 +19,17 @@ import {
   QisBasketSignal,
   QisVolRvTilt,
   QisVolRvUniverse,
+  QisHomUniverse,
+  QisHomRebalance,
+  QisHomKurtPreset,
+  QisHomCorridorPreset,
+  QisHomInventoryMode,
+  isHomStrategyId,
   isRegime2SignalMode,
   isRegimeSignalMode,
 } from '../../services/api_v1';
 import ChartZoomFrame from './ChartZoomFrame';
+import HomQisPanel from './HomQisPanel';
 import QisLedgerPanel from './QisLedgerPanel';
 
 const CAL_VOL_TENORS: { key: QisTenorPair; label: string }[] = [
@@ -119,7 +126,57 @@ const CAL_VOL_UNIVERSES = [
   { key: '1000', id: 'equity_3_6_calendar_vol_1000', label: '1000' },
 ] as const;
 
-type FamilyKey = 'cross_calendar_carry' | 'calendar_vol' | 'csi300_vol_rv' | 'qis_basket';
+type FamilyKey =
+  | 'cross_calendar_carry'
+  | 'calendar_vol'
+  | 'csi300_vol_rv'
+  | 'qis_long_skew'
+  | 'qis_short_kurtosis'
+  | 'qis_kurt_corr_var_rv'
+  | 'qis_kurt_term_structure'
+  | 'qis_basket';
+
+const HOM_FAMILIES: FamilyKey[] = [
+  'qis_long_skew',
+  'qis_short_kurtosis',
+  'qis_kurt_corr_var_rv',
+  'qis_kurt_term_structure',
+];
+
+const HOM_UNIVERSES: { key: QisHomUniverse; label: string }[] = [
+  { key: '300', label: 'CSI 300' },
+  { key: '50', label: 'SSE 50' },
+  { key: '1000', label: 'CSI 1000' },
+  { key: 'AU', label: 'SHFE Gold' },
+  { key: 'SC', label: 'INE Crude' },
+];
+
+const HOM_REBALANCES: { key: QisHomRebalance; label: string }[] = [
+  { key: 'weekly', label: 'Weekly' },
+  { key: 'biweekly', label: 'Bi-Weekly' },
+  { key: 'monthly', label: 'Monthly' },
+];
+
+const HOM_KURT_PRESETS: { key: QisHomKurtPreset; label: string }[] = [
+  { key: 'S1', label: 'S1 Standard' },
+  { key: 'S2', label: 'S2 Carry' },
+  { key: 'S3', label: 'S3 Conservative' },
+];
+
+const HOM_CORRIDOR_PRESETS: { key: QisHomCorridorPreset; label: string }[] = [
+  { key: 'sym', label: '97.5–102.5%' },
+  { key: 'down', label: '95–100%' },
+];
+
+const HOM_TS_PRESETS: { key: '2M' | '3M'; label: string }[] = [
+  { key: '2M', label: '1M vs 2M' },
+  { key: '3M', label: '1M vs 3M' },
+];
+
+const HOM_INVENTORY: { key: QisHomInventoryMode; label: string }[] = [
+  { key: 'periodic', label: 'Periodic Roll' },
+  { key: 'ladder', label: 'Overlapping Ladder' },
+];
 
 const BASKET_METHODS: { key: QisBasketMethod; label: string }[] = [
   { key: 'vol_rp', label: 'Risk Parity' },
@@ -269,6 +326,17 @@ const QisView: React.FC = () => {
   const [hedgerMode, setHedgerMode] = useState<QisHedgerMode>('eod_close');
   const [optFeePct, setOptFeePct] = useState(0);
   const [optSlipPct, setOptSlipPct] = useState(0);
+  const [homUniverse, setHomUniverse] = useState<QisHomUniverse>('300');
+  const [homRebalance, setHomRebalance] = useState<QisHomRebalance>('weekly');
+  const [homKurtPreset, setHomKurtPreset] = useState<QisHomKurtPreset>('S1');
+  const [homCorridorPreset, setHomCorridorPreset] = useState<QisHomCorridorPreset>('sym');
+  const [homTsPreset, setHomTsPreset] = useState<'2M' | '3M'>('2M');
+  const [homInventory, setHomInventory] = useState<QisHomInventoryMode>('periodic');
+  const [homPutLevCap, setHomPutLevCap] = useState(15);
+  const [homStressCap, setHomStressCap] = useState(5);
+  const [homShockPct, setHomShockPct] = useState(0.2);
+  const [homMinMny, setHomMinMny] = useState(0.85);
+  const [homMaxMny, setHomMaxMny] = useState(1.15);
   const [ledgerChartDate, setLedgerChartDate] = useState<string | null>(null);
   const [basketMethod, setBasketMethod] = useState<QisBasketMethod>('vol_rp');
   const [basketTargetVol, setBasketTargetVol] = useState(0.1);
@@ -303,8 +371,17 @@ const QisView: React.FC = () => {
     if (family === 'cross_calendar_carry') return 'cross_calendar_carry';
     if (family === 'csi300_vol_rv') return 'csi300_vol_rv';
     if (family === 'qis_basket') return 'qis_basket';
+    if (HOM_FAMILIES.includes(family)) return family;
     return CAL_VOL_UNIVERSES.find((u) => u.key === universe)?.id ?? 'equity_3_6_calendar_vol_300';
   }, [family, universe]);
+
+  const isHom = HOM_FAMILIES.includes(family);
+  const homPreset = useMemo(() => {
+    if (family === 'qis_short_kurtosis') return homKurtPreset;
+    if (family === 'qis_kurt_corr_var_rv') return homCorridorPreset;
+    if (family === 'qis_kurt_term_structure') return homTsPreset;
+    return 'default';
+  }, [family, homKurtPreset, homCorridorPreset, homTsPreset]);
 
   const basketMemberCount =
     basketSignals.length + basketVrvAssets.length + (basketIncludeCarry ? 1 : 0);
@@ -366,6 +443,10 @@ const QisView: React.FC = () => {
         basketVrvAssets: [...basketVrvAssets].sort(),
         basketIncludeCarry,
         carryOpenEveryN,
+        homUniverse,
+        homRebalance,
+        homPreset,
+        homInventory,
       }),
     [
       strategyId,
@@ -385,6 +466,10 @@ const QisView: React.FC = () => {
       basketVrvAssets,
       basketIncludeCarry,
       carryOpenEveryN,
+      homUniverse,
+      homRebalance,
+      homPreset,
+      homInventory,
     ],
   );
 
@@ -403,6 +488,11 @@ const QisView: React.FC = () => {
         carryNRoll,
         carryBudgetFrac,
         carryShortMinDte,
+        homPutLevCap,
+        homStressCap,
+        homShockPct,
+        homMinMny,
+        homMaxMny,
       }),
     [
       targetOtmDelta,
@@ -416,6 +506,11 @@ const QisView: React.FC = () => {
       carryNRoll,
       carryBudgetFrac,
       carryShortMinDte,
+      homPutLevCap,
+      homStressCap,
+      homShockPct,
+      homMinMny,
+      homMaxMny,
     ],
   );
   const paramsDirty = appliedManualKey != null && appliedManualKey !== manualParamKey;
@@ -485,6 +580,23 @@ const QisView: React.FC = () => {
             n_roll: carryNRoll,
             daily_budget_frac: carryBudgetFrac,
             short_min_dte: carryShortMinDte,
+          }
+        : undefined,
+      isHom
+        ? {
+            universe: homUniverse,
+            rebalance: homRebalance,
+            preset: homPreset,
+            inventory_mode: homInventory,
+            deferred_tenor: homTsPreset,
+            corridor_preset: homCorridorPreset,
+            put_lev_cap: homPutLevCap,
+            stress_cap: homStressCap,
+            shock_pct: homShockPct,
+            min_moneyness: homMinMny,
+            max_moneyness: homMaxMny,
+            option_fee_pct: optFeePct,
+            option_slippage_pct: optSlipPct,
           }
         : undefined,
     )
@@ -899,6 +1011,7 @@ const QisView: React.FC = () => {
 
   const isCalVol = strategyId.startsWith('equity_3_6_calendar_vol_');
   const isVolRv = strategyId === 'csi300_vol_rv';
+  const isHomFamily = isHom || isHomStrategyId(strategyId);
   const isBasket = strategyId === 'qis_basket';
 
   const basketWeightChart = useMemo(() => {
@@ -1126,7 +1239,7 @@ const QisView: React.FC = () => {
             Systematic Trading Strategies
           </h2>
           <p className="text-[11px] text-slate-500 max-w-3xl mt-1">
-            QIS：期货 carry + Equity Calendar Vol + Vol RV + Basket。Basket 用风险平价 / CVaR 风险平价组合子指数与策略；同系列里 Quantile / GARCH-z 是子指数，Regime 是更高一层策略。
+            QIS：Vol RV + Long Skew + Short Kurtosis + Kurtosis–Corridor + Kurtosis Term Structure 五支柱，以及 Carry / Calendar Vol / Basket。
             缓存 <code className="font-mono">qis_results.sqlite</code>。
           </p>
         </div>
@@ -1141,6 +1254,10 @@ const QisView: React.FC = () => {
               <option value="cross_calendar_carry">Cross Calendar Carry</option>
               <option value="calendar_vol">Equity Calendar Vol</option>
               <option value="csi300_vol_rv">Vol RV</option>
+              <option value="qis_long_skew">Long Skew</option>
+              <option value="qis_short_kurtosis">Short Kurtosis</option>
+              <option value="qis_kurt_corr_var_rv">Kurtosis–Corridor Var RV</option>
+              <option value="qis_kurt_term_structure">Kurtosis Term Structure</option>
               <option value="qis_basket">QIS Basket</option>
             </select>
             <button
@@ -1580,6 +1697,212 @@ const QisView: React.FC = () => {
               </div>
             </div>
           )}
+          {isHom && (
+            <div className="flex flex-col gap-1.5 w-full max-w-3xl">
+              <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5 justify-end">
+                <div className="flex items-center gap-1.5">
+                  <span className="text-[9px] font-bold uppercase tracking-wide text-slate-400">Index</span>
+                  <div className="flex rounded-md border border-slate-200 overflow-hidden">
+                    {HOM_UNIVERSES.map((u) => (
+                      <button
+                        key={u.key}
+                        type="button"
+                        disabled={loading}
+                        onClick={() => setHomUniverse(u.key)}
+                        className={segBtnClass(homUniverse === u.key, loading)}
+                      >
+                        {u.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+                <div className="flex items-center gap-1.5">
+                  <span className="text-[9px] font-bold uppercase tracking-wide text-slate-400">Rebal</span>
+                  <div className="flex rounded-md border border-slate-200 overflow-hidden">
+                    {HOM_REBALANCES.map((r) => (
+                      <button
+                        key={r.key}
+                        type="button"
+                        disabled={loading}
+                        onClick={() => setHomRebalance(r.key)}
+                        className={segBtnClass(homRebalance === r.key, loading)}
+                      >
+                        {r.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+                {family === 'qis_short_kurtosis' && (
+                  <div className="flex items-center gap-1.5">
+                    <span className="text-[9px] font-bold uppercase tracking-wide text-slate-400">Preset</span>
+                    <div className="flex rounded-md border border-slate-200 overflow-hidden">
+                      {HOM_KURT_PRESETS.map((p) => (
+                        <button
+                          key={p.key}
+                          type="button"
+                          disabled={loading}
+                          onClick={() => {
+                            setHomKurtPreset(p.key);
+                            if (p.key === 'S1') {
+                              setHomMinMny(0.85);
+                              setHomMaxMny(1.15);
+                              setHomPutLevCap(15);
+                              setHomStressCap(5);
+                            } else if (p.key === 'S2') {
+                              setHomMinMny(0.9);
+                              setHomMaxMny(1.1);
+                              setHomPutLevCap(15);
+                              setHomStressCap(5);
+                            } else {
+                              setHomMinMny(0.9);
+                              setHomMaxMny(1.1);
+                              setHomPutLevCap(3);
+                              setHomStressCap(1);
+                            }
+                          }}
+                          className={segBtnClass(homKurtPreset === p.key, loading)}
+                        >
+                          {p.label}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                )}
+                {family === 'qis_kurt_corr_var_rv' && (
+                  <div className="flex items-center gap-1.5">
+                    <span className="text-[9px] font-bold uppercase tracking-wide text-slate-400">Corridor</span>
+                    <div className="flex rounded-md border border-slate-200 overflow-hidden">
+                      {HOM_CORRIDOR_PRESETS.map((p) => (
+                        <button
+                          key={p.key}
+                          type="button"
+                          disabled={loading}
+                          onClick={() => setHomCorridorPreset(p.key)}
+                          className={segBtnClass(homCorridorPreset === p.key, loading)}
+                        >
+                          {p.label}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                )}
+                {family === 'qis_kurt_term_structure' && (
+                  <>
+                    <div className="flex items-center gap-1.5">
+                      <span className="text-[9px] font-bold uppercase tracking-wide text-slate-400">Tenor</span>
+                      <div className="flex rounded-md border border-slate-200 overflow-hidden">
+                        {HOM_TS_PRESETS.map((p) => (
+                          <button
+                            key={p.key}
+                            type="button"
+                            disabled={loading}
+                            onClick={() => setHomTsPreset(p.key)}
+                            className={segBtnClass(homTsPreset === p.key, loading)}
+                          >
+                            {p.label}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                    <div className="flex items-center gap-1.5">
+                      <span className="text-[9px] font-bold uppercase tracking-wide text-slate-400">Inventory</span>
+                      <div className="flex rounded-md border border-slate-200 overflow-hidden">
+                        {HOM_INVENTORY.map((p) => (
+                          <button
+                            key={p.key}
+                            type="button"
+                            disabled={loading}
+                            onClick={() => setHomInventory(p.key)}
+                            className={segBtnClass(homInventory === p.key, loading)}
+                          >
+                            {p.label}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  </>
+                )}
+              </div>
+              <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5 justify-end">
+                <label className="flex items-center gap-1 text-[10px] text-slate-500">
+                  Mny%
+                  <input
+                    type="number"
+                    min={50}
+                    max={99}
+                    step={1}
+                    disabled={loading}
+                    value={Math.round(homMinMny * 100)}
+                    onChange={(e) => {
+                      const v = Number(e.target.value);
+                      if (Number.isFinite(v)) setHomMinMny(v / 100);
+                    }}
+                    className="w-12 px-1 py-0.5 border border-slate-200 rounded text-[10px] font-bold text-[#000066]"
+                  />
+                  –
+                  <input
+                    type="number"
+                    min={101}
+                    max={150}
+                    step={1}
+                    disabled={loading}
+                    value={Math.round(homMaxMny * 100)}
+                    onChange={(e) => {
+                      const v = Number(e.target.value);
+                      if (Number.isFinite(v)) setHomMaxMny(v / 100);
+                    }}
+                    className="w-12 px-1 py-0.5 border border-slate-200 rounded text-[10px] font-bold text-[#000066]"
+                  />
+                </label>
+                <label className="flex items-center gap-1 text-[10px] text-slate-500">
+                  Put Lev
+                  <input
+                    type="number"
+                    min={1}
+                    max={50}
+                    step={1}
+                    disabled={loading}
+                    value={homPutLevCap}
+                    onChange={(e) => {
+                      const v = Number(e.target.value);
+                      if (Number.isFinite(v) && v > 0) setHomPutLevCap(v);
+                    }}
+                    className="w-12 px-1 py-0.5 border border-slate-200 rounded text-[10px] font-bold text-[#000066]"
+                  />
+                </label>
+                <label className="flex items-center gap-1 text-[10px] text-slate-500">
+                  Stress Cap
+                  <input
+                    type="number"
+                    min={0.5}
+                    max={20}
+                    step={0.5}
+                    disabled={loading}
+                    value={homStressCap}
+                    onChange={(e) => {
+                      const v = Number(e.target.value);
+                      if (Number.isFinite(v) && v > 0) setHomStressCap(v);
+                    }}
+                    className="w-12 px-1 py-0.5 border border-slate-200 rounded text-[10px] font-bold text-[#000066]"
+                  />
+                </label>
+                <label className="flex items-center gap-1 text-[10px] text-slate-500">
+                  Shock%
+                  <select
+                    disabled={loading}
+                    value={homShockPct}
+                    onChange={(e) => setHomShockPct(Number(e.target.value))}
+                    className="px-1 py-0.5 border border-slate-200 rounded text-[10px] font-bold text-[#000066]"
+                  >
+                    <option value={0.15}>15</option>
+                    <option value={0.2}>20</option>
+                    <option value={0.3}>30</option>
+                    <option value={0.4}>40</option>
+                  </select>
+                </label>
+              </div>
+            </div>
+          )}
           {family === 'calendar_vol' && (
             <div className="flex flex-col gap-1.5 w-full max-w-3xl">
               <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5 justify-end">
@@ -1958,7 +2281,7 @@ const QisView: React.FC = () => {
                     data={win.data}
                     onClick={(state) => {
                       const label = (state as { activeLabel?: string | number } | undefined)?.activeLabel;
-                      if (isVolRv && label != null) setLedgerChartDate(String(label));
+                      if ((isVolRv || isHomFamily) && label != null) setLedgerChartDate(String(label));
                     }}
                   >
                     <CartesianGrid strokeDasharray="3 3" stroke="#e2e8f0" />
@@ -2036,6 +2359,8 @@ const QisView: React.FC = () => {
             <p className="text-[9px] text-slate-400 mt-1">
               {isVolRv
                 ? '主曲线 Step3（动态杠杆，实线）；Step2 长端阈值虚线；Step1 全量 EOD 对冲虚线。点击曲线上的日期打开当日持仓台账。贴边滑条可缩放/平移。'
+                : isHomFamily
+                  ? 'HOM 净值曲线（降频再平衡，无 δ-hedge）。点击日期打开持仓台账；下方为矩诊断图。'
                 : isBasket
                   ? '黄线：Basket 净值（目标波动杠杆后）。灰虚线：等权未杠杆参考。权重仅用过去 lookback，无前视。'
                   : '黄线：净值（粗）与 IV spread（细）。点落在 spread 轴上：Long/Normal 红 · Short/Reverse 绿 · 平仓蓝（由 executed position 变化推导）。贴边滑条：横向/纵向缩放与平移。'}
@@ -2046,6 +2371,7 @@ const QisView: React.FC = () => {
             <QisLedgerPanel
               chartDate={ledgerChartDate}
               params={{
+                strategy_id: 'csi300_vol_rv',
                 universe: volUniverse,
                 tilt: volTilt,
                 target_otm_delta: targetOtmDelta,
@@ -2056,6 +2382,30 @@ const QisView: React.FC = () => {
               }}
             />
           )}
+
+          {isHomFamily && (
+            <QisLedgerPanel
+              chartDate={ledgerChartDate}
+              params={{
+                strategy_id: strategyId,
+                universe: homUniverse,
+                rebalance: homRebalance,
+                preset: homPreset,
+                inventory_mode: homInventory,
+                deferred_tenor: homTsPreset,
+                corridor_preset: homCorridorPreset,
+                put_lev_cap: homPutLevCap,
+                stress_cap: homStressCap,
+                shock_pct: homShockPct,
+                min_moneyness: homMinMny,
+                max_moneyness: homMaxMny,
+                option_fee_pct: optFeePct,
+                option_slippage_pct: optSlipPct,
+              }}
+            />
+          )}
+
+          {isHomFamily && data?.hom && <HomQisPanel data={data} />}
 
           {isBasket && data.basket && (
             <>
