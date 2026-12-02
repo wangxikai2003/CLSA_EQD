@@ -21,7 +21,7 @@ import { CalendarClock, ExternalLink, Info } from 'lucide-react';
 const PAYLOAD_URL = '/event-driven/dashboard_payload.json';
 const HTML_URL = '/event-driven/earnings_vrp_dashboard.html';
 
-type WlsFilter = 'ALL' | 'OK' | 'FAIL';
+type StatusFilter = 'INVERTED' | 'ALL' | 'NON_INVERTED';
 
 interface PanelRow {
   ticker: string;
@@ -30,31 +30,32 @@ interface PanelRow {
   t0?: string;
   t1?: string;
   wls_status?: string;
-  implied_move?: number | null;
-  realized_c2c?: number | null;
-  realized_idio?: number | null;
-  spread_c2c?: number | null;
+  implied_earning_move?: number | null;
+  realised_earning_move?: number | null;
+  realised_idio_move?: number | null;
+  earning_risk_premium?: number | null;
   surprise_ratio?: number | null;
   std_move?: number | null;
-  clean_vol?: number | null;
-  alpha?: number | null;
-  beta?: number | null;
+  background_vol?: number | null;
+  alpha_bg_var?: number | null;
+  beta_jump_var?: number | null;
   beta_tstat?: number | null;
   r_squared?: number | null;
   num_expiries?: number | null;
+  delta_t_eff?: number | null;
+  alpha_floor_hit?: boolean;
   calendar_source?: string;
-  timing_inferred?: boolean;
 }
 
 interface TickerSummary {
   ticker: string;
   n_events: number;
   n_ok: number;
-  mean_implied?: number | null;
-  mean_realized_c2c?: number | null;
-  mean_spread_c2c?: number | null;
+  mean_implied_earning_move?: number | null;
+  mean_realised_earning_move?: number | null;
+  mean_earning_risk_premium?: number | null;
   win_rate?: number | null;
-  mean_clean_vol?: number | null;
+  mean_background_vol?: number | null;
   mean_r2?: number | null;
   std_std_move?: number | null;
 }
@@ -64,9 +65,10 @@ interface Payload {
   universe_note?: string;
   n_tickers?: number;
   n_events?: number;
+  model?: { active?: string; coming_soon?: string[] };
   report?: {
     full_sample?: Record<string, number | null | undefined>;
-    quintile_note?: string;
+    inverted_only?: boolean;
   };
   ticker_summary: TickerSummary[];
   panel: PanelRow[];
@@ -77,157 +79,108 @@ const NAVY = '#000066';
 const GOLD = '#EAB308';
 const MUTED = '#94a3b8';
 
-/** UI 字段 / 公式辞典（与 research/earnings_term_structure 实现一致） */
 const GLOSSARY: { group: string; rows: { term: string; formula: string }[] }[] = [
   {
-    group: '状态与筛选',
+    group: 'Status Filters',
     rows: [
       {
-        term: 'OK / OK only',
+        term: 'OK Inverted Only',
         formula:
-          'WLS 期限结构拟合成功。OK = ≥3 个到期日的加权最小二乘；OK_TWO_POINT = 恰好 2 个到期日且都含财报（闭式解）。筛选「OK only」包含二者及带诊断后缀的成功拟合（如 OK+NEGATIVE_ALPHA）。Fail = 拟合失败（INSUFFICIENT_EXPIRIES / FIT_FAILED / NO_OPTIONS_ON_T0 等）。',
+          'Default. Keeps successful inverted strips (OK / OK_TWO_POINT, optionally +ALPHA_FLOOR_HIT). Excludes OK_NON_INVERTED and fit failures so zero-IE events do not bias mean ERP / Win Rate.',
       },
       {
-        term: 'N (OK) / n_ok',
-        formula: '当前筛选下 wls_status 以 OK 开头的事件数。',
+        term: 'OK_NON_INVERTED',
+        formula:
+          'Bounded WLS yields β̂≤0 ⇒ IE=0. Surprise is NaN (never 0 or ∞). Excluded from default aggregates.',
       },
       {
-        term: 'Win Rate',
-        formula: 'P(spread_c2c > 0) = P(implied_move > realized_c2c)，即隐含财报波幅大于实现波幅的比例。',
+        term: 'ALPHA_FLOOR_HIT',
+        formula:
+          'Background variance α̂ hit the floor 0.05² (BgVol ≥ 5%). Flags leverage-seesaw protection.',
+      },
+      {
+        term: 'Win Rate (Short Vol)',
+        formula: 'P(ERP > 0) = P(IE > RE) among inverted OK events.',
       },
     ],
   },
   {
-    group: '时间对齐（BMO / AMC）',
+    group: 'Event Window Alignment',
     rows: [
-      {
-        term: 'EAD',
-        formula: 'Earnings announcement date（财报日，日历日）。',
-      },
+      { term: 'EAD', formula: 'Earnings announcement date (calendar day).' },
       {
         term: 'Timing',
-        formula: 'BMO = before market open；AMC = after market close；UNKNOWN 由启发式推断。',
+        formula: 'BMO = before the open (09:30 ET); AMC = after the close (16:00 ET).',
       },
       {
         term: 't0 / t1',
         formula:
-          'Close-to-close 两端交易日。AMC：t0 = EAD，t1 = 下一交易日；BMO：t0 = EAD 前一交易日，t1 = EAD。实现收益用这两日的 adj_close。',
+          'C2C endpoints. AMC: t0=EAD, t1=next session. BMO: t0=prior session, t1=EAD. Expiration timestamps are anchored at 16:00 ET so BMO on an expiry Friday still gets D=1.',
       },
     ],
   },
   {
-    group: 'Implied（事前剥离）',
+    group: 'Implied Earning Move (ex-ante strip)',
     rows: [
       {
-        term: 'WLS 模型',
+        term: 'Bounded WLS',
         formula:
-          'σ²_ATM(T) = α + β · (D / T_eff)。对多个到期日做加权最小二乘；权重来自 ATM 点流动性/离散度。',
+          'σ²_ATM(T) = α + β·(D/T_eff). Weighted least squares with α≥0.05² (annualized) and β≥0 via scipy.optimize.lsq_linear.',
       },
       {
-        term: 'D',
+        term: 'IE / implied_earning_move',
+        formula: '√max(β̂, 0). Single-event expected jump stdev stripped from the ATM term structure.',
+      },
+      {
+        term: 'Alpha (α) / alpha_bg_var',
         formula:
-          '到期日收盘是否仍覆盖财报时刻：覆盖则 D=1，否则 D=0。BMO 时间戳 09:30 ET，AMC 16:00 ET。',
+          'Annualized background (clean diffusive) variance — WLS intercept. Inputs σ²_ATM and T_eff are already annualized; there is no /252 inside the regression.',
       },
       {
-        term: 'T_eff',
-        formula:
-          '有效方差时间（年）：按 NYSE session / overnight / weekend 权重累加后 ÷ 344.55（Dubinsky 惯例）。',
+        term: 'Beta (β) / beta_jump_var',
+        formula: 'Single-event jump variance (WLS slope). Not the equity–SPY beta.',
       },
       {
-        term: 'Implied / implied_move',
-        formula: '√max(β, 0)。财报跳跃的隐含波幅（小数，UI 显示为 %）。β≤0 时记 0。',
+        term: 'BgVol / background_vol',
+        formula: '√max(α̂, 0). Annualized clean volatility stripped of the earnings jump.',
       },
-      {
-        term: 'α / Alpha',
-        formula: 'WLS 截距 = 非财报「干净」方差水平（日方差量纲，经 T_eff 归一后的回归截距）。',
-      },
-      {
-        term: 'β / Beta（strip）',
-        formula: 'WLS 斜率 = 财报跳跃方差贡献；implied_move = √max(β,0)。注意：不同于股票对 SPY 的 β_SPY。',
-      },
-      {
-        term: 'β-t / beta_tstat',
-        formula: '斜率 β 的 t 统计量（WLS）。',
-      },
-      {
-        term: 'R²',
-        formula: 'WLS 拟合优度。',
-      },
-      {
-        term: 'Nexp / num_expiries',
-        formula: '进入回归的到期日个数（有效 ATM 方差点数量）。',
-      },
-      {
-        term: 'clean_vol',
-        formula: '√max(α, 0)，非财报「干净」波动率水平（年化口径与 α 定义一致）。',
-      },
+      { term: 'β-t / R² / N_exp', formula: 'Slope t-stat, fit R², and number of expiries in the regression.' },
     ],
   },
   {
-    group: 'Realized（事后实现）—— UI 里的 RV 即 Realized C2C',
+    group: 'Realised Move & Risk Premium (ex-post)',
     rows: [
       {
-        term: 'RV / Realized C2C / realized_c2c',
+        term: 'RE / realised_earning_move',
+        formula: 'r = ln(adj_close_t1 / adj_close_t0); RE = |r| across the aligned C2C window.',
+      },
+      {
+        term: 'RE (Idio) / realised_idio_move',
+        formula: '|r − β_SPY·r_SPY|; β_SPY = 60-day OLS vs SPY ending at t0.',
+      },
+      {
+        term: 'ERP / earning_risk_premium',
+        formula: 'IE − RE. Positive ⇒ ex-ante overpricing / favorable to short event vol.',
+      },
+      {
+        term: 'Surprise',
+        formula: 'RE / IE. NaN if IE ≤ 1e−6. Values > 1 mean realised exceeded implied.',
+      },
+      {
+        term: 'StdMove',
         formula:
-          'r = ln(adj_close_t1 / adj_close_t0)；realized_c2c = |r|。即财报窗口收盘到收盘的绝对对数收益。RV 在本页是 Realized Volatility/Move 的简称，不是 21 日历史波动率。',
+          'r / √(IE² + max(α̂,0)·ΔT_eff(t0,t1)), where ΔT_eff is effective variance time from t0 close to t1 close (replaces hardcoded /252). Sample σ(StdMove)<1 validates positive ERP.',
       },
       {
-        term: 'signed_return',
-        formula: 'r = ln(adj_close_t1 / adj_close_t0)（有符号）。',
-      },
-      {
-        term: 'realized_idio',
-        formula:
-          '|r − β_SPY · r_SPY|；β_SPY 为截止 t0 的 60 个交易日对 SPY 的 OLS 斜率；r_SPY 为同一 [t0,t1] 窗口。',
-      },
-      {
-        term: 'β_SPY',
-        formula: 'Cov(r_i, r_SPY) / Var(r_SPY)，60 日滚动，止于 t0。',
-      },
-    ],
-  },
-  {
-    group: '价差与标准化',
-    rows: [
-      {
-        term: 'Spread / spread_c2c',
-        formula: 'implied_move − realized_c2c。>0 表示隐含高于实现（卖方有利 / VRP 为正）。',
-      },
-      {
-        term: 'Surprise / surprise_ratio',
-        formula: 'realized_c2c / implied_move。=1 刚好打满隐含；>1 实现超过隐含。',
-      },
-      {
-        term: 'std_move',
-        formula:
-          'signed_return / √(implied_move² + max(α,0)/252)。Dubinsky 风格标准化收益；全样本 σ(std_move)<1 与正 spread 一致。',
-      },
-      {
-        term: 'σ(std_move)',
-        formula: '当前筛选事件上 std_move 的样本标准差（ddof=1）。',
-      },
-    ],
-  },
-  {
-    group: '历史对照（面板字段，表中可选）',
-    rows: [
-      {
-        term: 'hist_realized_c2c_mean / median',
-        formula: '同 ticker 在本次事件之前、最多 8 次历史 realized_c2c 的均值/中位数（至少 4 次才计）。',
-      },
-      {
-        term: 'iv_to_hist_rv_ratio',
-        formula: 'implied_move / hist_realized_c2c_mean。',
-      },
-      {
-        term: 'implied_move_pct_rank',
-        formula: '本次 implied_move 在历史 realized_c2c 样本中的经验分位（≤ 的比例）。',
+        term: 'IE / Hist RE',
+        formula: 'IE / hist_re_mean over up to 8 prior quarters (min 4) for the same ticker.',
       },
     ],
   },
 ];
 
-const isOkStatus = (s?: string | null) => !!s && (s === 'OK' || s.startsWith('OK'));
+const isInvertedOk = (s?: string | null) =>
+  !!s && s.startsWith('OK') && !s.includes('NON_INVERTED');
 
 const pct = (x: number | null | undefined, d = 2) =>
   x == null || !Number.isFinite(x) ? '—' : `${(100 * x).toFixed(d)}%`;
@@ -268,7 +221,7 @@ const EventDrivenStudyView: React.FC = () => {
   const [err, setErr] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [ticker, setTicker] = useState<string>('ALL');
-  const [status, setStatus] = useState<WlsFilter>('OK');
+  const [status, setStatus] = useState<StatusFilter>('INVERTED');
   const [showAlgo, setShowAlgo] = useState(true);
 
   useEffect(() => {
@@ -303,9 +256,10 @@ const EventDrivenStudyView: React.FC = () => {
     if (!payload) return [] as PanelRow[];
     return payload.panel.filter((r) => {
       if (ticker !== 'ALL' && r.ticker !== ticker) return false;
-      const ok = isOkStatus(r.wls_status);
-      if (status === 'OK' && !ok) return false;
-      if (status === 'FAIL' && ok) return false;
+      const inv = isInvertedOk(r.wls_status);
+      const nonInv = !!r.wls_status && r.wls_status.includes('NON_INVERTED');
+      if (status === 'INVERTED' && !inv) return false;
+      if (status === 'NON_INVERTED' && !nonInv) return false;
       return true;
     });
   }, [payload, ticker, status]);
@@ -313,22 +267,25 @@ const EventDrivenStudyView: React.FC = () => {
   const okRows = useMemo(
     () =>
       filtered.filter(
-        (r) => isOkStatus(r.wls_status) && r.implied_move != null && r.realized_c2c != null
+        (r) =>
+          isInvertedOk(r.wls_status) &&
+          r.implied_earning_move != null &&
+          r.realised_earning_move != null
       ),
     [filtered]
   );
 
   const kpis = useMemo(() => {
-    const imp = okRows.map((r) => r.implied_move as number);
-    const rv = okRows.map((r) => r.realized_c2c as number);
-    const sp = okRows.map((r) => r.spread_c2c as number);
+    const ie = okRows.map((r) => r.implied_earning_move as number);
+    const re = okRows.map((r) => r.realised_earning_move as number);
+    const erp = okRows.map((r) => r.earning_risk_premium as number);
     const sm = okRows.map((r) => r.std_move as number).filter((x) => Number.isFinite(x));
     return {
       n: okRows.length,
-      meanImp: mean(imp),
-      meanRv: mean(rv),
-      meanSp: mean(sp),
-      win: sp.length ? sp.filter((x) => x > 0).length / sp.length : NaN,
+      meanIE: mean(ie),
+      meanRE: mean(re),
+      meanERP: mean(erp),
+      win: erp.length ? erp.filter((x) => x > 0).length / erp.length : NaN,
       sigmaSm: stdev(sm),
     };
   }, [okRows]);
@@ -336,11 +293,10 @@ const EventDrivenStudyView: React.FC = () => {
   const scatterData = useMemo(
     () =>
       okRows.map((r) => ({
-        x: 100 * (r.implied_move as number),
-        y: 100 * (r.realized_c2c as number),
+        x: 100 * (r.implied_earning_move as number),
+        y: 100 * (r.realised_earning_move as number),
         ticker: r.ticker,
         ead: r.ead_date,
-        spread: r.spread_c2c,
       })),
     [okRows]
   );
@@ -349,7 +305,7 @@ const EventDrivenStudyView: React.FC = () => {
     const rows = [...okRows].sort((a, b) => String(a.ead_date).localeCompare(String(b.ead_date)));
     return rows.map((r) => ({
       d: String(r.ead_date).slice(0, 10),
-      spread: 100 * (r.spread_c2c as number),
+      erp: 100 * (r.earning_risk_premium as number),
       ticker: r.ticker,
     }));
   }, [okRows]);
@@ -368,10 +324,7 @@ const EventDrivenStudyView: React.FC = () => {
       if (i < 0) i = 0;
       counts[i] += 1;
     });
-    return counts.map((n, i) => ({
-      bin: (lo + (i + 0.5) * width).toFixed(2),
-      n,
-    }));
+    return counts.map((n, i) => ({ bin: (lo + (i + 0.5) * width).toFixed(2), n }));
   }, [okRows]);
 
   const yearlyData = useMemo(() => {
@@ -385,17 +338,17 @@ const EventDrivenStudyView: React.FC = () => {
       .sort()
       .map((y) => {
         const rows = by[y];
-        const sp = rows.map((r) => r.spread_c2c as number);
-        const imp = rows.map((r) => r.implied_move as number);
-        const rv = rows.map((r) => r.realized_c2c as number);
+        const erp = rows.map((r) => r.earning_risk_premium as number);
+        const ie = rows.map((r) => r.implied_earning_move as number);
+        const re = rows.map((r) => r.realised_earning_move as number);
         return {
           year: y,
           n: rows.length,
-          mean_implied: mean(imp),
-          mean_realized: mean(rv),
-          mean_spread: mean(sp),
-          win_rate: sp.filter((x) => x > 0).length / sp.length,
-          mean_spread_pct: 100 * mean(sp),
+          mean_ie: mean(ie),
+          mean_re: mean(re),
+          mean_erp: mean(erp),
+          win_rate: erp.filter((x) => x > 0).length / erp.length,
+          mean_erp_pct: 100 * mean(erp),
         };
       });
   }, [okRows]);
@@ -406,20 +359,17 @@ const EventDrivenStudyView: React.FC = () => {
         .sort((a, b) => String(a.ead_date).localeCompare(String(b.ead_date)))
         .map((r) => ({
           label: String(r.ead_date).slice(5, 10),
-          beta: r.beta,
+          beta: r.beta_jump_var,
           r2: r.r_squared,
         }));
     }
     const by: Record<string, number[]> = {};
     okRows.forEach((r) => {
-      (by[r.ticker] ||= []).push(r.spread_c2c as number);
+      (by[r.ticker] ||= []).push(r.earning_risk_premium as number);
     });
     return Object.keys(by)
       .sort()
-      .map((t) => ({
-        label: t,
-        spread: 100 * mean(by[t]),
-      }));
+      .map((t) => ({ label: t, erp: 100 * mean(by[t]) }));
   }, [okRows, ticker]);
 
   const summaryRows = useMemo(() => {
@@ -428,10 +378,7 @@ const EventDrivenStudyView: React.FC = () => {
     return payload.ticker_summary.filter((r) => r.ticker === ticker);
   }, [payload, ticker]);
 
-  const reset = () => {
-    setTicker('ALL');
-    setStatus('OK');
-  };
+  const modelLabel = payload?.model?.active ?? 'ATM Bounded WLS (Active)';
 
   return (
     <div className="space-y-4">
@@ -439,14 +386,30 @@ const EventDrivenStudyView: React.FC = () => {
         <div>
           <h2 className="text-lg font-bold text-[#000066] flex items-center gap-2">
             <CalendarClock size={18} className="text-[#EAB308]" />
-            Event Driven Study
+            Event · Earnings Volatility
           </h2>
           <p className="text-[11px] text-slate-500 max-w-3xl mt-1">
-            Earnings VRP · Multi-expiry WLS strip（Dubinsky）· NDX 成分期权 · Implied vs Realized C2C ·
-            事件级 EAD / αβ / R² · 历年面板
+            Implied Earning Move (ATM Bounded WLS) vs Realised Earning Move (C2C) · NDX single-stock options ·
+            ERP / Surprise / StdMove · event-level EAD &amp; strip parameters
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
+          <label className="text-[10px] font-bold uppercase tracking-wide text-slate-500">
+            Model
+            <select
+              disabled
+              className="mt-1 block px-2 py-1.5 text-xs font-bold border border-slate-200 rounded-md bg-slate-100 text-slate-500 min-w-[220px] cursor-not-allowed"
+              value="active"
+            >
+              <option value="active">{modelLabel}</option>
+              <option value="svi" disabled>
+                SVI Wing-Adjusted (Coming Soon)
+              </option>
+              <option value="orats" disabled>
+                ORATS Power-Law Curve (Coming Soon)
+              </option>
+            </select>
+          </label>
           <button
             type="button"
             onClick={() => setShowAlgo((v) => !v)}
@@ -455,7 +418,7 @@ const EventDrivenStudyView: React.FC = () => {
             }`}
           >
             <Info size={12} />
-            算法口径
+            Formula Dictionary
           </button>
           <a
             href={HTML_URL}
@@ -464,7 +427,7 @@ const EventDrivenStudyView: React.FC = () => {
             className="inline-flex items-center gap-1.5 text-[11px] font-bold text-[#000066] border border-slate-200 bg-white px-3 py-1.5 rounded-md hover:bg-slate-50"
           >
             <ExternalLink size={12} />
-            静态页
+            Static page
           </a>
         </div>
       </div>
@@ -472,7 +435,7 @@ const EventDrivenStudyView: React.FC = () => {
       {showAlgo && (
         <div className="bg-slate-50 border border-slate-200 rounded-lg p-3 space-y-3 max-h-[420px] overflow-auto">
           <div className="text-[10px] font-bold uppercase tracking-wide text-[#000066]">
-            字段与公式辞典（与引擎一致）
+            Field &amp; Formula Dictionary (engine-aligned)
           </div>
           {GLOSSARY.map((g) => (
             <div key={g.group} className="space-y-1.5">
@@ -497,7 +460,7 @@ const EventDrivenStudyView: React.FC = () => {
               onChange={(e) => setTicker(e.target.value)}
               className="mt-1 block px-2 py-1.5 text-xs font-bold border border-slate-200 rounded-md bg-slate-50 text-[#000066] min-w-[120px]"
             >
-              <option value="ALL">全部（截面）</option>
+              <option value="ALL">All (cross-section)</option>
               {tickers.map((t) => (
                 <option key={t} value={t}>
                   {t}
@@ -507,9 +470,9 @@ const EventDrivenStudyView: React.FC = () => {
           </label>
           <div className="flex gap-1 bg-slate-100 p-1 rounded-lg">
             {([
-              ['ALL', 'All WLS'],
-              ['OK', 'OK only'],
-              ['FAIL', 'Fail'],
+              ['INVERTED', 'OK Inverted Only'],
+              ['ALL', 'Include Non-Inverted'],
+              ['NON_INVERTED', 'Non-Inverted'],
             ] as const).map(([id, label]) => (
               <button
                 key={id}
@@ -525,10 +488,13 @@ const EventDrivenStudyView: React.FC = () => {
           </div>
           <button
             type="button"
-            onClick={reset}
+            onClick={() => {
+              setTicker('ALL');
+              setStatus('INVERTED');
+            }}
             className="px-2.5 py-1.5 text-[11px] font-bold rounded-md border border-slate-200 bg-white text-slate-600 hover:bg-slate-50"
           >
-            重置
+            Reset
           </button>
         </div>
         <div className="text-[10px] text-slate-400 font-mono">
@@ -540,7 +506,7 @@ const EventDrivenStudyView: React.FC = () => {
       {loading && (
         <div className="text-xs text-slate-400 py-10 text-center flex items-center justify-center gap-2">
           <span className="inline-block h-2 w-2 rounded-full bg-[#EAB308] animate-pulse" />
-          Loading Earnings VRP panel…
+          Loading earnings ERP panel…
         </div>
       )}
       {err && (
@@ -550,44 +516,29 @@ const EventDrivenStudyView: React.FC = () => {
       {!loading && payload && (
         <>
           <div className="flex flex-wrap gap-2">
-            <Kpi label="N (OK)" value={String(kpis.n)} hint="WLS 成功事件" />
-            <Kpi label="Mean Implied" value={pct(kpis.meanImp)} hint="√max(β,0)" />
-            <Kpi label="Mean Realized C2C" value={pct(kpis.meanRv)} hint="|ln S_t1/S_t0|" />
-            <Kpi label="Mean Spread" value={pct(kpis.meanSp)} hint="imp − realized" />
-            <Kpi label="Win Rate" value={pct(kpis.win, 1)} hint="spread &gt; 0" />
-            <Kpi label="σ(std_move)" value={num(kpis.sigmaSm, 2)} hint="&lt;1 ⇒ rich" />
+            <Kpi label="N (Inverted OK)" value={String(kpis.n)} hint={ticker === 'ALL' ? 'filter' : ticker} />
+            <Kpi label="Mean IE" value={pct(kpis.meanIE)} hint="√max(β,0)" />
+            <Kpi label="Mean RE (C2C)" value={pct(kpis.meanRE)} hint="|ln S_t1/S_t0|" />
+            <Kpi label="Mean ERP" value={pct(kpis.meanERP)} hint="IE − RE" />
+            <Kpi label="Win Rate" value={pct(kpis.win, 1)} hint="ERP &gt; 0" />
+            <Kpi label="σ(StdMove)" value={num(kpis.sigmaSm, 2)} hint="&lt;1 ⇒ rich" />
           </div>
 
           <div className="grid grid-cols-1 xl:grid-cols-2 gap-3">
-            <ChartCard title="Implied vs Realized C2C (%)" note="RV = |r| C2C">
+            <ChartCard title="IE vs RE (C2C) %" note="45° = fair">
               <ResponsiveContainer width="100%" height="100%">
                 <ScatterChart margin={{ top: 8, right: 12, left: 0, bottom: 4 }}>
                   <CartesianGrid strokeDasharray="3 3" stroke="#e2e8f0" />
-                  <XAxis
-                    type="number"
-                    dataKey="x"
-                    name="Implied"
-                    tick={{ fontSize: 10 }}
-                    unit="%"
-                    label={{ value: 'Implied %', position: 'insideBottom', offset: -2, fontSize: 10 }}
-                  />
-                  <YAxis
-                    type="number"
-                    dataKey="y"
-                    name="Realized"
-                    tick={{ fontSize: 10 }}
-                    unit="%"
-                    width={40}
-                    label={{ value: 'RV %', angle: -90, position: 'insideLeft', fontSize: 10 }}
-                  />
+                  <XAxis type="number" dataKey="x" name="IE" tick={{ fontSize: 10 }} unit="%" />
+                  <YAxis type="number" dataKey="y" name="RE" tick={{ fontSize: 10 }} unit="%" width={40} />
                   <ZAxis range={[40, 40]} />
                   <Tooltip
                     cursor={{ strokeDasharray: '3 3' }}
                     contentStyle={{ fontSize: 11 }}
                     formatter={(v: number) => (v == null ? '—' : Number(v).toFixed(2))}
-                    labelFormatter={(_, payload) => {
-                      const p = payload?.[0]?.payload;
-                      return p ? `${p.ticker} · ${p.ead}` : '';
+                    labelFormatter={(_, p) => {
+                      const row = p?.[0]?.payload;
+                      return row ? `${row.ticker} · ${row.ead}` : '';
                     }}
                   />
                   <Scatter
@@ -602,7 +553,7 @@ const EventDrivenStudyView: React.FC = () => {
               </ResponsiveContainer>
             </ChartCard>
 
-            <ChartCard title="Spread (imp − rv) over time" note="%">
+            <ChartCard title="ERP (IE − RE) over time" note="%">
               <ResponsiveContainer width="100%" height="100%">
                 <LineChart data={tsData} margin={{ top: 8, right: 12, left: 0, bottom: 0 }}>
                   <CartesianGrid strokeDasharray="3 3" stroke="#e2e8f0" />
@@ -612,8 +563,8 @@ const EventDrivenStudyView: React.FC = () => {
                   <ReferenceLine y={0} stroke={MUTED} />
                   <Line
                     type="monotone"
-                    dataKey="spread"
-                    name="Spread %"
+                    dataKey="erp"
+                    name="ERP %"
                     stroke={GOLD}
                     strokeWidth={1.8}
                     dot={{ r: 2.5, fill: NAVY }}
@@ -623,7 +574,7 @@ const EventDrivenStudyView: React.FC = () => {
               </ResponsiveContainer>
             </ChartCard>
 
-            <ChartCard title="Surprise ratio distribution" note="rv / implied">
+            <ChartCard title="Surprise ratio distribution" note="RE / IE">
               <ResponsiveContainer width="100%" height="100%">
                 <BarChart data={histData} margin={{ top: 8, right: 12, left: 0, bottom: 0 }}>
                   <CartesianGrid strokeDasharray="3 3" stroke="#e2e8f0" />
@@ -636,8 +587,8 @@ const EventDrivenStudyView: React.FC = () => {
             </ChartCard>
 
             <ChartCard
-              title={ticker === 'ALL' ? 'Mean spread by ticker (%)' : 'Event β / R²'}
-              note={ticker === 'ALL' ? 'OK events' : ticker}
+              title={ticker === 'ALL' ? 'Mean ERP by ticker (%)' : 'Event β / R²'}
+              note={ticker === 'ALL' ? 'inverted OK' : ticker}
             >
               <ResponsiveContainer width="100%" height="100%">
                 <BarChart data={barData} margin={{ top: 8, right: 12, left: 0, bottom: 24 }}>
@@ -647,17 +598,17 @@ const EventDrivenStudyView: React.FC = () => {
                   <Tooltip contentStyle={{ fontSize: 11 }} />
                   <Legend wrapperStyle={{ fontSize: 11 }} />
                   {ticker === 'ALL' ? (
-                    <Bar dataKey="spread" name="Mean spread %" radius={[3, 3, 0, 0]}>
+                    <Bar dataKey="erp" name="Mean ERP %" radius={[3, 3, 0, 0]}>
                       {barData.map((row, i) => (
                         <Cell
                           key={i}
-                          fill={(row as { spread?: number }).spread != null && (row as { spread?: number }).spread! >= 0 ? NAVY : '#e11d48'}
+                          fill={(row as { erp?: number }).erp != null && (row as { erp?: number }).erp! >= 0 ? NAVY : '#e11d48'}
                         />
                       ))}
                     </Bar>
                   ) : (
                     <>
-                      <Bar dataKey="beta" name="β" fill={NAVY} radius={[3, 3, 0, 0]} />
+                      <Bar dataKey="beta" name="β jump var" fill={NAVY} radius={[3, 3, 0, 0]} />
                       <Bar dataKey="r2" name="R²" fill={GOLD} radius={[3, 3, 0, 0]} />
                     </>
                   )}
@@ -668,8 +619,8 @@ const EventDrivenStudyView: React.FC = () => {
 
           <div className="bg-white border border-slate-200 rounded-lg p-3 shadow-sm space-y-2">
             <div className="flex items-center justify-between">
-              <h3 className="text-xs font-bold text-[#000066]">历年面板（有数据以来）</h3>
-              <span className="text-[10px] text-slate-400">year · N · mean imp/rv/spread · win</span>
+              <h3 className="text-xs font-bold text-[#000066]">Annual Panel (available history)</h3>
+              <span className="text-[10px] text-slate-400">year · N · mean IE/RE/ERP · win</span>
             </div>
             <div className="h-[220px]">
               <ResponsiveContainer width="100%" height="100%">
@@ -677,14 +628,9 @@ const EventDrivenStudyView: React.FC = () => {
                   <CartesianGrid strokeDasharray="3 3" stroke="#e2e8f0" />
                   <XAxis dataKey="year" tick={{ fontSize: 11 }} />
                   <YAxis tick={{ fontSize: 10 }} width={40} unit="%" />
-                  <Tooltip
-                    contentStyle={{ fontSize: 11 }}
-                    formatter={(v: number, name: string) =>
-                      name.includes('rate') ? pct(v) : `${Number(v).toFixed(2)}%`
-                    }
-                  />
+                  <Tooltip contentStyle={{ fontSize: 11 }} />
                   <Legend wrapperStyle={{ fontSize: 11 }} />
-                  <Bar dataKey="mean_spread_pct" name="Mean spread %" fill={NAVY} radius={[3, 3, 0, 0]} />
+                  <Bar dataKey="mean_erp_pct" name="Mean ERP %" fill={NAVY} radius={[3, 3, 0, 0]} />
                 </BarChart>
               </ResponsiveContainer>
             </div>
@@ -692,7 +638,7 @@ const EventDrivenStudyView: React.FC = () => {
               <table className="w-full text-[11px] whitespace-nowrap">
                 <thead className="bg-slate-50 sticky top-0">
                   <tr className="text-left text-slate-500">
-                    {['Year', 'N', 'Mean Implied', 'Mean Realized C2C', 'Mean Spread', 'Win'].map((h) => (
+                    {['Year', 'N', 'Mean IE', 'Mean RE', 'Mean ERP', 'Win'].map((h) => (
                       <th key={h} className="px-2 py-1.5 font-bold">
                         {h}
                       </th>
@@ -704,16 +650,16 @@ const EventDrivenStudyView: React.FC = () => {
                     <tr key={r.year} className="border-t border-slate-100">
                       <td className="px-2 py-1.5 font-bold text-[#000066]">{r.year}</td>
                       <td className="px-2 py-1.5 tabular-nums">{r.n}</td>
-                      <td className="px-2 py-1.5 tabular-nums">{pct(r.mean_implied)}</td>
-                      <td className="px-2 py-1.5 tabular-nums">{pct(r.mean_realized)}</td>
-                      <td className="px-2 py-1.5 tabular-nums font-bold text-[#000066]">{pct(r.mean_spread)}</td>
+                      <td className="px-2 py-1.5 tabular-nums">{pct(r.mean_ie)}</td>
+                      <td className="px-2 py-1.5 tabular-nums">{pct(r.mean_re)}</td>
+                      <td className="px-2 py-1.5 tabular-nums font-bold text-[#000066]">{pct(r.mean_erp)}</td>
                       <td className="px-2 py-1.5 tabular-nums">{pct(r.win_rate, 1)}</td>
                     </tr>
                   ))}
                   {!yearlyData.length && (
                     <tr>
                       <td colSpan={6} className="px-2 py-4 text-center text-slate-400">
-                        无 OK 事件
+                        No inverted OK events
                       </td>
                     </tr>
                   )}
@@ -724,11 +670,11 @@ const EventDrivenStudyView: React.FC = () => {
 
           <div className="bg-white border border-slate-200 rounded-lg p-3 shadow-sm space-y-2">
             <div className="flex items-center justify-between">
-              <h3 className="text-xs font-bold text-[#000066]">事件面板（EAD · 建模参数）</h3>
+              <h3 className="text-xs font-bold text-[#000066]">Event Panel (EAD · strip parameters)</h3>
               <span className="text-[10px] text-slate-400">{filtered.length} rows</span>
             </div>
             <div className="overflow-auto max-h-[380px] border border-slate-100 rounded-md">
-              <table className="w-full min-w-[1100px] text-[11px] whitespace-nowrap">
+              <table className="w-full min-w-[1180px] text-[11px] whitespace-nowrap">
                 <thead className="bg-slate-50 sticky top-0 z-10">
                   <tr className="text-right text-slate-500">
                     {[
@@ -737,9 +683,9 @@ const EventDrivenStudyView: React.FC = () => {
                       ['Timing', 'left'],
                       ['t0', 'left'],
                       ['t1', 'left'],
-                      ['Implied', ''],
-                      ['Realized C2C', ''],
-                      ['Spread', ''],
+                      ['IE', ''],
+                      ['RE', ''],
+                      ['ERP', ''],
                       ['α', ''],
                       ['β', ''],
                       ['β-t', ''],
@@ -747,10 +693,7 @@ const EventDrivenStudyView: React.FC = () => {
                       ['N_exp', ''],
                       ['Status', 'left'],
                     ].map(([h, align]) => (
-                      <th
-                        key={h}
-                        className={`px-2 py-1.5 font-bold ${align === 'left' ? 'text-left' : ''}`}
-                      >
+                      <th key={h} className={`px-2 py-1.5 font-bold ${align === 'left' ? 'text-left' : ''}`}>
                         {h}
                       </th>
                     ))}
@@ -766,20 +709,22 @@ const EventDrivenStudyView: React.FC = () => {
                         <td className="px-2 py-1.5 text-left">{r.ead_timing ?? '—'}</td>
                         <td className="px-2 py-1.5 text-left font-mono text-slate-500">{r.t0 ?? '—'}</td>
                         <td className="px-2 py-1.5 text-left font-mono text-slate-500">{r.t1 ?? '—'}</td>
-                        <td className="px-2 py-1.5 text-right tabular-nums">{pct(r.implied_move)}</td>
-                        <td className="px-2 py-1.5 text-right tabular-nums">{pct(r.realized_c2c)}</td>
-                        <td className="px-2 py-1.5 text-right tabular-nums font-bold">{pct(r.spread_c2c)}</td>
-                        <td className="px-2 py-1.5 text-right tabular-nums">{num(r.alpha, 4)}</td>
-                        <td className="px-2 py-1.5 text-right tabular-nums">{num(r.beta, 4)}</td>
+                        <td className="px-2 py-1.5 text-right tabular-nums">{pct(r.implied_earning_move)}</td>
+                        <td className="px-2 py-1.5 text-right tabular-nums">{pct(r.realised_earning_move)}</td>
+                        <td className="px-2 py-1.5 text-right tabular-nums font-bold">{pct(r.earning_risk_premium)}</td>
+                        <td className="px-2 py-1.5 text-right tabular-nums">{num(r.alpha_bg_var, 4)}</td>
+                        <td className="px-2 py-1.5 text-right tabular-nums">{num(r.beta_jump_var, 4)}</td>
                         <td className="px-2 py-1.5 text-right tabular-nums">{num(r.beta_tstat, 2)}</td>
                         <td className="px-2 py-1.5 text-right tabular-nums">{num(r.r_squared, 3)}</td>
                         <td className="px-2 py-1.5 text-right tabular-nums">{r.num_expiries ?? '—'}</td>
                         <td className="px-2 py-1.5 text-left">
                           <span
                             className={`px-1.5 py-0.5 rounded text-[10px] font-bold ${
-                              isOkStatus(r.wls_status)
+                              isInvertedOk(r.wls_status)
                                 ? 'bg-emerald-50 text-emerald-700'
-                                : 'bg-rose-50 text-rose-700'
+                                : r.wls_status?.includes('NON_INVERTED')
+                                  ? 'bg-amber-50 text-amber-700'
+                                  : 'bg-rose-50 text-rose-700'
                             }`}
                           >
                             {r.wls_status ?? '—'}
@@ -793,12 +738,12 @@ const EventDrivenStudyView: React.FC = () => {
           </div>
 
           <div className="bg-white border border-slate-200 rounded-lg p-3 shadow-sm space-y-2">
-            <h3 className="text-xs font-bold text-[#000066]">标的汇总</h3>
+            <h3 className="text-xs font-bold text-[#000066]">Ticker Summary</h3>
             <div className="overflow-auto max-h-[280px] border border-slate-100 rounded-md">
               <table className="w-full text-[11px] whitespace-nowrap">
                 <thead className="bg-slate-50 sticky top-0">
                   <tr className="text-right text-slate-500">
-                    {['Ticker', 'N', 'OK', 'Mean Implied', 'Mean Realized C2C', 'Mean Spread', 'Win', 'Mean R²', 'σ(std)'].map(
+                    {['Ticker', 'N', 'OK', 'Mean IE', 'Mean RE', 'Mean ERP', 'Win', 'Mean R²', 'σ(Std)'].map(
                       (h, i) => (
                         <th key={h} className={`px-2 py-1.5 font-bold ${i === 0 ? 'text-left' : ''}`}>
                           {h}
@@ -817,9 +762,9 @@ const EventDrivenStudyView: React.FC = () => {
                       <td className="px-2 py-1.5 text-left font-bold text-[#000066]">{r.ticker}</td>
                       <td className="px-2 py-1.5 text-right tabular-nums">{r.n_events}</td>
                       <td className="px-2 py-1.5 text-right tabular-nums">{r.n_ok}</td>
-                      <td className="px-2 py-1.5 text-right tabular-nums">{pct(r.mean_implied)}</td>
-                      <td className="px-2 py-1.5 text-right tabular-nums">{pct(r.mean_realized_c2c)}</td>
-                      <td className="px-2 py-1.5 text-right tabular-nums font-bold">{pct(r.mean_spread_c2c)}</td>
+                      <td className="px-2 py-1.5 text-right tabular-nums">{pct(r.mean_implied_earning_move)}</td>
+                      <td className="px-2 py-1.5 text-right tabular-nums">{pct(r.mean_realised_earning_move)}</td>
+                      <td className="px-2 py-1.5 text-right tabular-nums font-bold">{pct(r.mean_earning_risk_premium)}</td>
                       <td className="px-2 py-1.5 text-right tabular-nums">{pct(r.win_rate, 1)}</td>
                       <td className="px-2 py-1.5 text-right tabular-nums">{num(r.mean_r2, 3)}</td>
                       <td className="px-2 py-1.5 text-right tabular-nums">{num(r.std_std_move, 2)}</td>
@@ -831,9 +776,10 @@ const EventDrivenStudyView: React.FC = () => {
           </div>
 
           <p className="text-[10px] text-slate-400 leading-relaxed">
-            {payload.universe_note} · full-sample mean imp {pct(payload.report?.full_sample?.mean_implied as number)} ·
-            rv {pct(payload.report?.full_sample?.mean_realized_c2c as number)} · spread{' '}
-            {pct(payload.report?.full_sample?.mean_spread_c2c as number)} · win{' '}
+            {payload.universe_note} · inverted sample mean IE{' '}
+            {pct(payload.report?.full_sample?.mean_implied_earning_move as number)} · RE{' '}
+            {pct(payload.report?.full_sample?.mean_realised_earning_move as number)} · ERP{' '}
+            {pct(payload.report?.full_sample?.mean_earning_risk_premium as number)} · win{' '}
             {pct(payload.report?.full_sample?.win_rate as number, 1)}
           </p>
         </>

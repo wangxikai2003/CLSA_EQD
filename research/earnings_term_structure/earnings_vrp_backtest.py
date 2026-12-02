@@ -1,8 +1,8 @@
-"""Earnings implied-move vs Close-to-Close realized VRP backtest engine."""
+"""Earnings Implied Earning Move (IE) vs Close-to-Close Realised Move (RE) engine."""
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import date, timedelta
 from pathlib import Path
 from typing import Any
@@ -17,8 +17,29 @@ from .earnings_alignment import (
     AlignmentConfig,
     align_events_df,
 )
-from .effective_variance_time import CalendarConfig, TradingCalendar, calendar_covering
+from .effective_variance_time import (
+    CalendarConfig,
+    TradingCalendar,
+    calendar_covering,
+    effective_variance_time_years,
+)
+from .interfaces import (
+    IE_EPS,
+    ATMInterpolatedExtractor,
+    BaseStrikeVarianceExtractor,
+    BaseTermStructureStripper,
+    DubinskyBoundedWLSStripper,
+)
 from .wls_strip import TermStructureResult, strip_earnings_from_chain
+
+
+def is_inverted_ok_status(status: str | None) -> bool:
+    """True for successful inverted strips (exclude NON_INVERTED / failures)."""
+    if not status:
+        return False
+    if "NON_INVERTED" in status:
+        return False
+    return status.startswith("OK")
 
 
 @dataclass(frozen=True)
@@ -112,7 +133,7 @@ def realized_moves(
     beta_lookback: int = 60,
 ) -> dict[str, float]:
     r = _log_ret(px, event.ticker, event.t0, event.t1)
-    realized_c2c = abs(r) if np.isfinite(r) else float("nan")
+    realised = abs(r) if np.isfinite(r) else float("nan")
     beta = rolling_beta_vs_benchmark(
         px,
         event.ticker,
@@ -123,16 +144,27 @@ def realized_moves(
     )
     r_m = _log_ret(px, benchmark, event.t0, event.t1)
     if np.isfinite(r) and np.isfinite(beta) and np.isfinite(r_m):
-        realized_idio = abs(r - beta * r_m)
+        realised_idio = abs(r - beta * r_m)
     else:
-        realized_idio = float("nan")
+        realised_idio = float("nan")
     return {
         "signed_return": float(r) if np.isfinite(r) else float("nan"),
-        "realized_c2c": float(realized_c2c),
-        "realized_idio": float(realized_idio),
+        "realised_earning_move": float(realised),
+        "realised_idio_move": float(realised_idio),
         "beta_spy": float(beta) if np.isfinite(beta) else float("nan"),
         "benchmark_return": float(r_m) if np.isfinite(r_m) else float("nan"),
     }
+
+
+def c2c_delta_t_eff(
+    calendar: TradingCalendar,
+    t0: date,
+    t1: date,
+) -> float:
+    """Annualized effective variance time across the C2C window [t0 close, t1 close]."""
+    t0_ts = calendar.session_close(t0)
+    t1_ts = calendar.session_close(t1)
+    return float(effective_variance_time_years(t0_ts, t1_ts, calendar))
 
 
 def add_historical_benchmarks(
@@ -141,20 +173,20 @@ def add_historical_benchmarks(
     window: int = 8,
     min_periods: int = 4,
 ) -> pd.DataFrame:
-    """Point-in-time rolling hist stats on prior realized_c2c (excludes current)."""
+    """Point-in-time rolling hist stats on prior realised_earning_move (excludes current)."""
     if panel.empty:
         return panel
     df = panel.sort_values(["ticker", "ead_date"]).copy()
     hist_mean: list[float] = []
     hist_med: list[float] = []
-    iv_ratio: list[float] = []
+    ie_ratio: list[float] = []
     pct_rank: list[float] = []
 
     for _, g in df.groupby("ticker", sort=False):
-        realized = g["realized_c2c"].to_numpy(dtype=float)
-        implied = g["implied_move"].to_numpy(dtype=float)
+        realised = g["realised_earning_move"].to_numpy(dtype=float)
+        implied = g["implied_earning_move"].to_numpy(dtype=float)
         for i in range(len(g)):
-            hist = realized[:i]
+            hist = realised[:i]
             hist = hist[np.isfinite(hist)]
             if len(hist) >= min_periods:
                 use = hist[-window:]
@@ -170,14 +202,41 @@ def add_historical_benchmarks(
                 mu = med = ratio = rank = float("nan")
             hist_mean.append(mu)
             hist_med.append(med)
-            iv_ratio.append(ratio)
+            ie_ratio.append(ratio)
             pct_rank.append(rank)
 
-    df["hist_realized_c2c_mean"] = hist_mean
-    df["hist_realized_c2c_median"] = hist_med
-    df["iv_to_hist_rv_ratio"] = iv_ratio
-    df["implied_move_pct_rank"] = pct_rank
+    df["hist_re_mean"] = hist_mean
+    df["hist_re_median"] = hist_med
+    df["ie_to_hist_re_ratio"] = ie_ratio
+    df["ie_pct_rank_vs_hist_re"] = pct_rank
     return df
+
+
+@dataclass
+class EarningsBacktestEngine:
+    """DI entry-point: extractor + stripper are swappable via interfaces."""
+
+    extractor: BaseStrikeVarianceExtractor = field(default_factory=ATMInterpolatedExtractor)
+    stripper: BaseTermStructureStripper = field(default_factory=DubinskyBoundedWLSStripper)
+    config: BacktestConfig = field(default_factory=BacktestConfig)
+
+    def run(
+        self,
+        options_df: pd.DataFrame,
+        events_df: pd.DataFrame,
+        stock_prices_df: pd.DataFrame,
+        rates_df: pd.DataFrame | None = None,
+    ) -> pd.DataFrame:
+        # Active path still uses strip_earnings_from_chain (ATM panel + DubinskyBoundedWLS).
+        # Extractor/stripper are retained on the engine for future model switching.
+        _ = (self.extractor, self.stripper)
+        return run_earnings_vrp_backtest(
+            options_df,
+            events_df,
+            stock_prices_df,
+            rates_df,
+            config=self.config,
+        )
 
 
 def run_earnings_vrp_backtest(
@@ -188,12 +247,11 @@ def run_earnings_vrp_backtest(
     *,
     config: BacktestConfig | None = None,
 ) -> pd.DataFrame:
-    """Full event-panel construction (ex-ante WLS + ex-post C2C)."""
+    """Full event-panel construction (ex-ante bounded WLS + ex-post C2C)."""
     cfg = config or BacktestConfig()
     events = normalize_events(events_df)
     prices = normalize_stock_panel(stock_prices_df)
     options = options_df.copy()
-    # Accept already-canonical or WRDS-like options.
     if "impl_volatility" in options.columns and "iv" not in options.columns:
         options = normalize_wrds_options(options)
     else:
@@ -233,29 +291,35 @@ def run_earnings_vrp_backtest(
             ex_div_date=ev.ex_div_date,
             atm_config=cfg.atm,
         )
-        realized = realized_moves(
+        realised = realized_moves(
             prices,
             ev,
             calendar,
             benchmark=cfg.benchmark_ticker,
             beta_lookback=cfg.beta_lookback,
         )
-        implied = strip.implied_move
-        alpha = strip.alpha
-        signed = realized["signed_return"]
-        spread = (
-            float(implied - realized["realized_c2c"])
-            if np.isfinite(implied) and np.isfinite(realized["realized_c2c"])
-            else float("nan")
-        )
-        surprise = (
-            float(realized["realized_c2c"] / implied)
-            if np.isfinite(implied) and implied > 0 and np.isfinite(realized["realized_c2c"])
-            else float("nan")
-        )
+        ie = float(strip.implied_earning_move)
+        alpha = float(strip.alpha_bg_var)
+        re = realised["realised_earning_move"]
+        signed = realised["signed_return"]
+
+        # Non-inverted / zero-IE → surprise must be NaN (never 0 or inf).
+        if not np.isfinite(ie) or ie <= IE_EPS:
+            surprise = float("nan")
+            erp = (
+                float(ie - re)
+                if np.isfinite(ie) and np.isfinite(re)
+                else float("nan")
+            )
+        else:
+            surprise = float(re / ie) if np.isfinite(re) else float("nan")
+            erp = float(ie - re) if np.isfinite(re) else float("nan")
+
+        # StdMove uses ΔT_eff(t0,t1), not a hardcoded /252.
+        dt_eff = c2c_delta_t_eff(calendar, ev.t0, ev.t1)
         denom = float("nan")
-        if np.isfinite(implied) and np.isfinite(alpha):
-            denom = float(np.sqrt(max(implied**2 + max(alpha, 0.0) / 252.0, 0.0)))
+        if np.isfinite(ie) and np.isfinite(alpha) and np.isfinite(dt_eff):
+            denom = float(np.sqrt(max(ie**2 + max(alpha, 0.0) * max(dt_eff, 0.0), 0.0)))
         std_move = (
             float(signed / denom)
             if np.isfinite(signed) and np.isfinite(denom) and denom > 0
@@ -271,20 +335,22 @@ def run_earnings_vrp_backtest(
                 "timing_notes": ev.timing_notes,
                 "t0": ev.t0,
                 "t1": ev.t1,
+                "delta_t_eff": dt_eff,
                 "spot_t0": spot,
-                "implied_move": implied,
-                "clean_vol": strip.clean_vol,
-                "alpha": alpha,
-                "beta": strip.beta,
+                "implied_earning_move": ie,
+                "background_vol": strip.background_vol,
+                "alpha_bg_var": alpha,
+                "beta_jump_var": strip.beta_jump_var,
                 "beta_tstat": strip.beta_tstat,
                 "r_squared": strip.r_squared,
                 "num_expiries": strip.num_expiries,
                 "max_std_resid": strip.max_std_resid,
                 "max_resid_expiry": strip.max_resid_expiry,
                 "wls_status": strip.status,
+                "alpha_floor_hit": strip.alpha_floor_hit,
                 "calendar_source": strip.calendar_source,
-                **realized,
-                "spread_c2c": spread,
+                **realised,
+                "earning_risk_premium": erp,
                 "surprise_ratio": surprise,
                 "std_move": std_move,
             }
@@ -299,47 +365,65 @@ def run_earnings_vrp_backtest(
     return panel.reset_index(drop=True)
 
 
-def generate_vrp_report(event_panel_df: pd.DataFrame) -> dict[str, Any]:
-    """Aggregate VRP diagnostics: full sample + iv_to_hist_rv_ratio quintiles."""
+def generate_vrp_report(
+    event_panel_df: pd.DataFrame,
+    *,
+    inverted_only: bool = True,
+) -> dict[str, Any]:
+    """Aggregate ERP diagnostics. Default excludes OK_NON_INVERTED / failed strips."""
     df = event_panel_df.copy()
-    usable = df.loc[np.isfinite(df.get("implied_move", np.nan)) & np.isfinite(df.get("realized_c2c", np.nan))]
+    m = (
+        np.isfinite(df.get("implied_earning_move", np.nan))
+        & np.isfinite(df.get("realised_earning_move", np.nan))
+    )
+    usable = df.loc[m].copy()
+    if inverted_only and "wls_status" in usable.columns:
+        usable = usable.loc[usable["wls_status"].map(is_inverted_ok_status)].copy()
 
     def _block(sub: pd.DataFrame) -> dict[str, float | int]:
         if sub.empty:
             return {
                 "n": 0,
-                "mean_implied": float("nan"),
-                "mean_realized_c2c": float("nan"),
-                "mean_spread_c2c": float("nan"),
+                "mean_implied_earning_move": float("nan"),
+                "mean_realised_earning_move": float("nan"),
+                "mean_earning_risk_premium": float("nan"),
                 "win_rate": float("nan"),
                 "std_std_move": float("nan"),
             }
-        win = (sub["realized_c2c"] < sub["implied_move"]).mean()
-        std_sm = float(np.nanstd(sub["std_move"].to_numpy(dtype=float), ddof=1)) if sub["std_move"].notna().sum() > 1 else float("nan")
+        win = (sub["earning_risk_premium"] > 0).mean()
+        std_sm = (
+            float(np.nanstd(sub["std_move"].to_numpy(dtype=float), ddof=1))
+            if sub["std_move"].notna().sum() > 1
+            else float("nan")
+        )
         return {
             "n": int(len(sub)),
-            "mean_implied": float(sub["implied_move"].mean()),
-            "mean_realized_c2c": float(sub["realized_c2c"].mean()),
-            "mean_spread_c2c": float(sub["spread_c2c"].mean()),
+            "mean_implied_earning_move": float(sub["implied_earning_move"].mean()),
+            "mean_realised_earning_move": float(sub["realised_earning_move"].mean()),
+            "mean_earning_risk_premium": float(sub["earning_risk_premium"].mean()),
             "win_rate": float(win),
             "std_std_move": std_sm,
         }
 
-    report: dict[str, Any] = {"full_sample": _block(usable)}
-    if "iv_to_hist_rv_ratio" in usable.columns and usable["iv_to_hist_rv_ratio"].notna().sum() >= 5:
+    report: dict[str, Any] = {
+        "full_sample": _block(usable),
+        "inverted_only": inverted_only,
+    }
+    ratio_col = "ie_to_hist_re_ratio"
+    if ratio_col in usable.columns and usable[ratio_col].notna().sum() >= 5:
         q = pd.qcut(
-            usable["iv_to_hist_rv_ratio"],
+            usable[ratio_col],
             5,
             labels=["Q1", "Q2", "Q3", "Q4", "Q5"],
             duplicates="drop",
         )
         tmp = usable.assign(quintile=q)
-        report["by_iv_to_hist_rv_quintile"] = {
+        report["by_ie_to_hist_re_quintile"] = {
             str(k): _block(g) for k, g in tmp.groupby("quintile", observed=False)
         }
     else:
-        report["by_iv_to_hist_rv_quintile"] = {}
-        report["quintile_note"] = "insufficient hist iv_to_hist_rv_ratio for 5 buckets"
+        report["by_ie_to_hist_re_quintile"] = {}
+        report["quintile_note"] = "insufficient hist ie_to_hist_re_ratio for 5 buckets"
     return report
 
 
@@ -355,11 +439,13 @@ def plot_vrp_diagnostics(
     df = event_panel_df.copy()
     fig, axes = plt.subplots(2, 2, figsize=(11, 9))
 
-    # 1) Implied vs realized scatter
+    # 1) IE vs RE scatter
     ax = axes[0, 0]
-    m = df["implied_move"].notna() & df["realized_c2c"].notna()
-    x = df.loc[m, "implied_move"].to_numpy(dtype=float)
-    y = df.loc[m, "realized_c2c"].to_numpy(dtype=float)
+    m = df["implied_earning_move"].notna() & df["realised_earning_move"].notna()
+    if "wls_status" in df.columns:
+        m = m & df["wls_status"].map(is_inverted_ok_status)
+    x = df.loc[m, "implied_earning_move"].to_numpy(dtype=float)
+    y = df.loc[m, "realised_earning_move"].to_numpy(dtype=float)
     ax.scatter(x * 100, y * 100, alpha=0.75, edgecolors="none")
     if len(x) >= 2:
         lim = max(float(np.nanmax(np.concatenate([x, y]))) * 100, 1.0)
@@ -368,21 +454,21 @@ def plot_vrp_diagnostics(
         xs = np.linspace(0, lim / 100, 50)
         ax.plot(xs * 100, (coef[0] * xs + coef[1]) * 100, color="C1", label="OLS")
         ax.legend(frameon=False, fontsize=8)
-    ax.set_xlabel("Implied Move (%)")
-    ax.set_ylabel("C2C Realized (%)")
-    ax.set_title("Implied vs Realized")
+    ax.set_xlabel("Implied Earning Move (%)")
+    ax.set_ylabel("Realised Earning Move C2C (%)")
+    ax.set_title("IE vs RE")
 
-    # 2) Spread time series
+    # 2) ERP time series
     ax = axes[0, 1]
-    ts = df.dropna(subset=["ead_date", "spread_c2c"]).sort_values("ead_date")
+    ts = df.dropna(subset=["ead_date", "earning_risk_premium"]).sort_values("ead_date")
     if not ts.empty:
-        ax.plot(pd.to_datetime(ts["ead_date"]), ts["spread_c2c"] * 100, marker="o", ls="-", ms=4)
-        roll = ts["spread_c2c"].rolling(4, min_periods=2).mean() * 100
+        ax.plot(pd.to_datetime(ts["ead_date"]), ts["earning_risk_premium"] * 100, marker="o", ls="-", ms=4)
+        roll = ts["earning_risk_premium"].rolling(4, min_periods=2).mean() * 100
         ax.plot(pd.to_datetime(ts["ead_date"]), roll, color="C1", label="roll-4 mean")
         ax.axhline(0.0, color="gray", ls="--", lw=0.8)
         ax.legend(frameon=False, fontsize=8)
-    ax.set_title("Spread (Implied − Realized)")
-    ax.set_ylabel("Spread (%)")
+    ax.set_title("Earning Risk Premium (IE − RE)")
+    ax.set_ylabel("ERP (%)")
 
     # 3) Surprise histogram
     ax = axes[1, 0]
@@ -392,28 +478,33 @@ def plot_vrp_diagnostics(
         for v, lab in [(1.0, "1.0x"), (2.0, "2.0x"), (3.0, "3.0x")]:
             ax.axvline(v, ls="--", color="C3", alpha=0.8)
             ax.text(v, ax.get_ylim()[1] * 0.9 if ax.get_ylim()[1] else 1.0, lab, fontsize=8, rotation=90, va="top")
-    ax.set_xlabel("Surprise Ratio")
+    ax.set_xlabel("Surprise Ratio (RE / IE)")
     ax.set_title("Surprise Ratio Distribution")
 
     # 4) Quintile bars
     ax = axes[1, 1]
     report = generate_vrp_report(df)
-    qmap = report.get("by_iv_to_hist_rv_quintile") or {}
+    qmap = report.get("by_ie_to_hist_re_quintile") or {}
     if qmap:
         labels = list(qmap.keys())
-        spreads = [qmap[k]["mean_spread_c2c"] * 100 if np.isfinite(qmap[k]["mean_spread_c2c"]) else 0 for k in labels]
+        spreads = [
+            qmap[k]["mean_earning_risk_premium"] * 100
+            if np.isfinite(qmap[k]["mean_earning_risk_premium"])
+            else 0
+            for k in labels
+        ]
         wins = [qmap[k]["win_rate"] * 100 if np.isfinite(qmap[k]["win_rate"]) else 0 for k in labels]
         xpos = np.arange(len(labels))
-        ax.bar(xpos - 0.2, spreads, width=0.4, label="Mean Spread (%)")
+        ax.bar(xpos - 0.2, spreads, width=0.4, label="Mean ERP (%)")
         ax.bar(xpos + 0.2, wins, width=0.4, label="Win Rate (%)")
         ax.set_xticks(xpos)
         ax.set_xticklabels(labels)
         ax.legend(frameon=False, fontsize=8)
     else:
         ax.text(0.5, 0.5, "Need more history\nfor quintiles", ha="center", va="center", transform=ax.transAxes)
-    ax.set_title("Quintile Spread / Win Rate")
+    ax.set_title("IE/Hist RE Quintile · ERP / Win")
 
-    fig.suptitle("Earnings VRP Diagnostics (Close-to-Close)", fontsize=12)
+    fig.suptitle("Earnings ERP Diagnostics (Close-to-Close)", fontsize=12)
     fig.tight_layout()
     if save_path is not None:
         Path(save_path).parent.mkdir(parents=True, exist_ok=True)
@@ -609,22 +700,26 @@ def build_synthetic_universe(seed: int = 7) -> dict[str, pd.DataFrame]:
 
 def _print_report(report: dict[str, Any]) -> None:
     fs = report["full_sample"]
-    print("=== Full Sample ===")
+    print("=== Full Sample (inverted only={}) ===".format(report.get("inverted_only")))
     for k, v in fs.items():
         if isinstance(v, float):
             print(f"  {k}: {v:.4f}" if np.isfinite(v) else f"  {k}: nan")
         else:
             print(f"  {k}: {v}")
-    q = report.get("by_iv_to_hist_rv_quintile") or {}
+    q = report.get("by_ie_to_hist_re_quintile") or {}
     if q:
-        print("=== By iv_to_hist_rv_ratio Quintile ===")
+        print("=== By ie_to_hist_re_ratio Quintile ===")
         for name, block in q.items():
-            print(f"  {name}: n={block['n']} spread={block['mean_spread_c2c']:.4f} win={block['win_rate']:.2%}")
+            print(
+                f"  {name}: n={block['n']} erp={block['mean_earning_risk_premium']:.4f} "
+                f"win={block['win_rate']:.2%}"
+            )
 
 
 if __name__ == "__main__":
     data = build_synthetic_universe()
-    panel = run_earnings_vrp_backtest(
+    engine = EarningsBacktestEngine()
+    panel = engine.run(
         data["options_df"],
         data["events_df"],
         data["stock_prices_df"],
@@ -636,12 +731,13 @@ if __name__ == "__main__":
         "ead_timing",
         "t0",
         "t1",
-        "implied_move",
-        "clean_vol",
-        "realized_c2c",
-        "spread_c2c",
+        "implied_earning_move",
+        "background_vol",
+        "realised_earning_move",
+        "earning_risk_premium",
         "surprise_ratio",
         "std_move",
+        "delta_t_eff",
         "wls_status",
         "num_expiries",
         "r_squared",
