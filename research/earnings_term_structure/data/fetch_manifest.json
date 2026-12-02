@@ -1,0 +1,66 @@
+{
+  "created_at": "2026-12-02T11:09:28",
+  "events_n": 373,
+  "events_overlap_n": 113,
+  "prices_n": 22048,
+  "spy_rows": 731,
+  "options_n": 16464167,
+  "options_window": [
+    "2024-09-01",
+    "2025-08-29"
+  ],
+  "rates_n": 2904,
+  "prices_tickers": [
+    "AAPL",
+    "ADI",
+    "AMAT",
+    "AMD",
+    "AMGN",
+    "AMZN",
+    "AVGO",
+    "COST",
+    "CRWD",
+    "CSCO",
+    "GILD",
+    "GOOG",
+    "GOOGL",
+    "INTC",
+    "KLAC",
+    "LIN",
+    "LRCX",
+    "META",
+    "MSFT",
+    "MU",
+    "NFLX",
+    "NVDA",
+    "PANW",
+    "PEP",
+    "PLTR",
+    "SPCX",
+    "SPY",
+    "TMUS",
+    "TSLA",
+    "TXN",
+    "WMT"
+  ],
+  "sources": {
+    "events": "CMDS Worldscope REPORTDATE + yfinance earnings dates (interim for WRDS window / BMO-AMC)",
+    "prices": "CDM.EQUITYEOD (+ SPY US)",
+    "options": "/Users/wangxikai/Desktop/CITICS CLSA/\u8bfe\u9898\uff1acorrelation/data/wrds_optionm/us_equity_option_eod_ndx30_wrds.parquet",
+    "rates": "/Users/wangxikai/Desktop/CITICS CLSA/vol_trading/data/rates_eod.parquet"
+  },
+  "files": {
+    "events": "/Users/wangxikai/Desktop/CITICS CLSA/vol_trading/CLSA_EQD/research/earnings_term_structure/data/events_df.parquet",
+    "events_overlap": "/Users/wangxikai/Desktop/CITICS CLSA/vol_trading/CLSA_EQD/research/earnings_term_structure/data/events_df_wrds_overlap.parquet",
+    "prices": "/Users/wangxikai/Desktop/CITICS CLSA/vol_trading/CLSA_EQD/research/earnings_term_structure/data/stock_prices_df.parquet",
+    "rates": "/Users/wangxikai/Desktop/CITICS CLSA/vol_trading/CLSA_EQD/research/earnings_term_structure/data/rates_df.parquet",
+    "options": "/Users/wangxikai/Desktop/CITICS CLSA/vol_trading/CLSA_EQD/research/earnings_term_structure/data/options_df.parquet"
+  },
+  "blockers": [
+    "WRDS_PASSWORD unset \u2014 local WRDS options only through 2025-08-29",
+    "Wind terminal hung on w.start \u2014 BMO/AMC from yfinance hour heuristic; set VRP_ENABLE_WIND=1 after Wind is up",
+    "CMDS Worldscope REPORTDATE coverage ends ~2024-08 for NDX names (no native overlap with WRDS options)"
+  ],
+  "events_yahoo_n": 350,
+  "updated_at": "2026-12-02T11:12:38"
+}

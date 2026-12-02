@@ -1,0 +1,658 @@
+"""Earnings implied-move vs Close-to-Close realized VRP backtest engine."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from datetime import date, timedelta
+from pathlib import Path
+from typing import Any
+
+import numpy as np
+import pandas as pd
+
+from .adapters import normalize_events, normalize_stock_panel, normalize_wrds_options
+from .atm_term_structure import ATMConfig
+from .earnings_alignment import (
+    AlignedEvent,
+    AlignmentConfig,
+    align_events_df,
+)
+from .effective_variance_time import CalendarConfig, TradingCalendar, calendar_covering
+from .wls_strip import TermStructureResult, strip_earnings_from_chain
+
+
+@dataclass(frozen=True)
+class BacktestConfig:
+    beta_lookback: int = 60
+    hist_window: int = 8
+    hist_min_periods: int = 4
+    benchmark_ticker: str = "SPY"
+    calendar: CalendarConfig = CalendarConfig()
+    alignment: AlignmentConfig = AlignmentConfig()
+    atm: ATMConfig = ATMConfig()
+
+
+def _as_date(x: Any) -> date:
+    from datetime import datetime as _dt
+
+    if isinstance(x, _dt):
+        return x.date()
+    if isinstance(x, pd.Timestamp):
+        return x.date()
+    if isinstance(x, date):
+        return x
+    return pd.Timestamp(x).date()
+
+
+def _price_on(px: pd.DataFrame, ticker: str, d: date, col: str) -> float:
+    sub = px.loc[(px["ticker"].astype(str) == str(ticker)) & (px["quote_date"] == d), col]
+    if sub.empty:
+        return float("nan")
+    v = float(sub.iloc[-1])
+    return v if np.isfinite(v) and v > 0 else float("nan")
+
+
+def _log_ret(px: pd.DataFrame, ticker: str, d0: date, d1: date) -> float:
+    a = _price_on(px, ticker, d0, "adj_close")
+    b = _price_on(px, ticker, d1, "adj_close")
+    if not (np.isfinite(a) and np.isfinite(b) and a > 0 and b > 0):
+        return float("nan")
+    return float(np.log(b / a))
+
+
+def rolling_beta_vs_benchmark(
+    px: pd.DataFrame,
+    ticker: str,
+    asof: date,
+    calendar: TradingCalendar,
+    *,
+    benchmark: str = "SPY",
+    lookback: int = 60,
+) -> float:
+    """OLS beta of ticker vs benchmark using lookback trading days ending at asof."""
+    try:
+        days = calendar.trading_days(
+            calendar.prev_trading_day(asof) - timedelta(days=lookback * 3),
+            asof,
+            inclusive="both",
+        )
+    except ValueError:
+        return float("nan")
+    days = [d.date() for d in days]
+    if asof not in days:
+        days = [d for d in days if d <= asof]
+    if len(days) < lookback + 1:
+        return float("nan")
+    window = days[-(lookback + 1) :]
+    r_i: list[float] = []
+    r_m: list[float] = []
+    for a, b in zip(window[:-1], window[1:]):
+        ri = _log_ret(px, ticker, a, b)
+        rm = _log_ret(px, benchmark, a, b)
+        if np.isfinite(ri) and np.isfinite(rm):
+            r_i.append(ri)
+            r_m.append(rm)
+    if len(r_i) < max(20, lookback // 3):
+        return float("nan")
+    y = np.asarray(r_i, dtype=float)
+    x = np.asarray(r_m, dtype=float)
+    var_x = float(np.var(x, ddof=1))
+    if var_x <= 0:
+        return float("nan")
+    cov = float(np.cov(y, x, ddof=1)[0, 1])
+    return cov / var_x
+
+
+def realized_moves(
+    px: pd.DataFrame,
+    event: AlignedEvent,
+    calendar: TradingCalendar,
+    *,
+    benchmark: str = "SPY",
+    beta_lookback: int = 60,
+) -> dict[str, float]:
+    r = _log_ret(px, event.ticker, event.t0, event.t1)
+    realized_c2c = abs(r) if np.isfinite(r) else float("nan")
+    beta = rolling_beta_vs_benchmark(
+        px,
+        event.ticker,
+        event.t0,
+        calendar,
+        benchmark=benchmark,
+        lookback=beta_lookback,
+    )
+    r_m = _log_ret(px, benchmark, event.t0, event.t1)
+    if np.isfinite(r) and np.isfinite(beta) and np.isfinite(r_m):
+        realized_idio = abs(r - beta * r_m)
+    else:
+        realized_idio = float("nan")
+    return {
+        "signed_return": float(r) if np.isfinite(r) else float("nan"),
+        "realized_c2c": float(realized_c2c),
+        "realized_idio": float(realized_idio),
+        "beta_spy": float(beta) if np.isfinite(beta) else float("nan"),
+        "benchmark_return": float(r_m) if np.isfinite(r_m) else float("nan"),
+    }
+
+
+def add_historical_benchmarks(
+    panel: pd.DataFrame,
+    *,
+    window: int = 8,
+    min_periods: int = 4,
+) -> pd.DataFrame:
+    """Point-in-time rolling hist stats on prior realized_c2c (excludes current)."""
+    if panel.empty:
+        return panel
+    df = panel.sort_values(["ticker", "ead_date"]).copy()
+    hist_mean: list[float] = []
+    hist_med: list[float] = []
+    iv_ratio: list[float] = []
+    pct_rank: list[float] = []
+
+    for _, g in df.groupby("ticker", sort=False):
+        realized = g["realized_c2c"].to_numpy(dtype=float)
+        implied = g["implied_move"].to_numpy(dtype=float)
+        for i in range(len(g)):
+            hist = realized[:i]
+            hist = hist[np.isfinite(hist)]
+            if len(hist) >= min_periods:
+                use = hist[-window:]
+                mu = float(np.mean(use))
+                med = float(np.median(use))
+                imp = implied[i]
+                ratio = float(imp / mu) if np.isfinite(imp) and mu > 0 else float("nan")
+                if np.isfinite(imp):
+                    rank = float(np.mean(use <= imp))
+                else:
+                    rank = float("nan")
+            else:
+                mu = med = ratio = rank = float("nan")
+            hist_mean.append(mu)
+            hist_med.append(med)
+            iv_ratio.append(ratio)
+            pct_rank.append(rank)
+
+    df["hist_realized_c2c_mean"] = hist_mean
+    df["hist_realized_c2c_median"] = hist_med
+    df["iv_to_hist_rv_ratio"] = iv_ratio
+    df["implied_move_pct_rank"] = pct_rank
+    return df
+
+
+def run_earnings_vrp_backtest(
+    options_df: pd.DataFrame,
+    events_df: pd.DataFrame,
+    stock_prices_df: pd.DataFrame,
+    rates_df: pd.DataFrame | None = None,
+    *,
+    config: BacktestConfig | None = None,
+) -> pd.DataFrame:
+    """Full event-panel construction (ex-ante WLS + ex-post C2C)."""
+    cfg = config or BacktestConfig()
+    events = normalize_events(events_df)
+    prices = normalize_stock_panel(stock_prices_df)
+    options = options_df.copy()
+    # Accept already-canonical or WRDS-like options.
+    if "impl_volatility" in options.columns and "iv" not in options.columns:
+        options = normalize_wrds_options(options)
+    else:
+        options["quote_date"] = pd.to_datetime(options["quote_date"]).dt.date
+        options["expiration"] = pd.to_datetime(options["expiration"]).dt.date
+        options["ticker"] = options["ticker"].astype(str).str.upper()
+        if "mid" not in options.columns:
+            options["mid"] = (
+                pd.to_numeric(options.get("bid"), errors="coerce")
+                + pd.to_numeric(options.get("ask"), errors="coerce")
+            ) / 2.0
+
+    all_dates = (
+        list(events["ead_date"])
+        + list(prices["quote_date"])
+        + list(options["quote_date"])
+    )
+    calendar = calendar_covering(all_dates, config=cfg.calendar)
+    aligned = align_events_df(
+        events, prices, calendar=calendar, config=cfg.alignment
+    )
+
+    rows: list[dict[str, Any]] = []
+    for ev in aligned:
+        spot = _price_on(prices, ev.ticker, ev.t0, "close")
+        strip: TermStructureResult = strip_earnings_from_chain(
+            options,
+            ticker=ev.ticker,
+            quote_date=ev.t0,
+            ead_date=ev.ead_date,
+            ead_timing=ev.ead_timing,
+            spot=spot,
+            calendar=calendar,
+            next_ead_date=ev.next_ead_date,
+            next_ead_timing=ev.next_ead_timing,
+            rates_df=rates_df,
+            ex_div_date=ev.ex_div_date,
+            atm_config=cfg.atm,
+        )
+        realized = realized_moves(
+            prices,
+            ev,
+            calendar,
+            benchmark=cfg.benchmark_ticker,
+            beta_lookback=cfg.beta_lookback,
+        )
+        implied = strip.implied_move
+        alpha = strip.alpha
+        signed = realized["signed_return"]
+        spread = (
+            float(implied - realized["realized_c2c"])
+            if np.isfinite(implied) and np.isfinite(realized["realized_c2c"])
+            else float("nan")
+        )
+        surprise = (
+            float(realized["realized_c2c"] / implied)
+            if np.isfinite(implied) and implied > 0 and np.isfinite(realized["realized_c2c"])
+            else float("nan")
+        )
+        denom = float("nan")
+        if np.isfinite(implied) and np.isfinite(alpha):
+            denom = float(np.sqrt(max(implied**2 + max(alpha, 0.0) / 252.0, 0.0)))
+        std_move = (
+            float(signed / denom)
+            if np.isfinite(signed) and np.isfinite(denom) and denom > 0
+            else float("nan")
+        )
+        rows.append(
+            {
+                "ticker": ev.ticker,
+                "ead_date": ev.ead_date,
+                "ead_timing": ev.ead_timing,
+                "ead_timing_raw": ev.ead_timing_raw,
+                "timing_inferred": ev.timing_inferred,
+                "timing_notes": ev.timing_notes,
+                "t0": ev.t0,
+                "t1": ev.t1,
+                "spot_t0": spot,
+                "implied_move": implied,
+                "clean_vol": strip.clean_vol,
+                "alpha": alpha,
+                "beta": strip.beta,
+                "beta_tstat": strip.beta_tstat,
+                "r_squared": strip.r_squared,
+                "num_expiries": strip.num_expiries,
+                "max_std_resid": strip.max_std_resid,
+                "max_resid_expiry": strip.max_resid_expiry,
+                "wls_status": strip.status,
+                "calendar_source": strip.calendar_source,
+                **realized,
+                "spread_c2c": spread,
+                "surprise_ratio": surprise,
+                "std_move": std_move,
+            }
+        )
+
+    panel = pd.DataFrame(rows)
+    if panel.empty:
+        return panel
+    panel = add_historical_benchmarks(
+        panel, window=cfg.hist_window, min_periods=cfg.hist_min_periods
+    )
+    return panel.reset_index(drop=True)
+
+
+def generate_vrp_report(event_panel_df: pd.DataFrame) -> dict[str, Any]:
+    """Aggregate VRP diagnostics: full sample + iv_to_hist_rv_ratio quintiles."""
+    df = event_panel_df.copy()
+    usable = df.loc[np.isfinite(df.get("implied_move", np.nan)) & np.isfinite(df.get("realized_c2c", np.nan))]
+
+    def _block(sub: pd.DataFrame) -> dict[str, float | int]:
+        if sub.empty:
+            return {
+                "n": 0,
+                "mean_implied": float("nan"),
+                "mean_realized_c2c": float("nan"),
+                "mean_spread_c2c": float("nan"),
+                "win_rate": float("nan"),
+                "std_std_move": float("nan"),
+            }
+        win = (sub["realized_c2c"] < sub["implied_move"]).mean()
+        std_sm = float(np.nanstd(sub["std_move"].to_numpy(dtype=float), ddof=1)) if sub["std_move"].notna().sum() > 1 else float("nan")
+        return {
+            "n": int(len(sub)),
+            "mean_implied": float(sub["implied_move"].mean()),
+            "mean_realized_c2c": float(sub["realized_c2c"].mean()),
+            "mean_spread_c2c": float(sub["spread_c2c"].mean()),
+            "win_rate": float(win),
+            "std_std_move": std_sm,
+        }
+
+    report: dict[str, Any] = {"full_sample": _block(usable)}
+    if "iv_to_hist_rv_ratio" in usable.columns and usable["iv_to_hist_rv_ratio"].notna().sum() >= 5:
+        q = pd.qcut(
+            usable["iv_to_hist_rv_ratio"],
+            5,
+            labels=["Q1", "Q2", "Q3", "Q4", "Q5"],
+            duplicates="drop",
+        )
+        tmp = usable.assign(quintile=q)
+        report["by_iv_to_hist_rv_quintile"] = {
+            str(k): _block(g) for k, g in tmp.groupby("quintile", observed=False)
+        }
+    else:
+        report["by_iv_to_hist_rv_quintile"] = {}
+        report["quintile_note"] = "insufficient hist iv_to_hist_rv_ratio for 5 buckets"
+    return report
+
+
+def plot_vrp_diagnostics(
+    event_panel_df: pd.DataFrame,
+    *,
+    save_path: str | Path | None = None,
+    show: bool = False,
+) -> Any:
+    """2x2 diagnostic dashboard."""
+    import matplotlib.pyplot as plt
+
+    df = event_panel_df.copy()
+    fig, axes = plt.subplots(2, 2, figsize=(11, 9))
+
+    # 1) Implied vs realized scatter
+    ax = axes[0, 0]
+    m = df["implied_move"].notna() & df["realized_c2c"].notna()
+    x = df.loc[m, "implied_move"].to_numpy(dtype=float)
+    y = df.loc[m, "realized_c2c"].to_numpy(dtype=float)
+    ax.scatter(x * 100, y * 100, alpha=0.75, edgecolors="none")
+    if len(x) >= 2:
+        lim = max(float(np.nanmax(np.concatenate([x, y]))) * 100, 1.0)
+        ax.plot([0, lim], [0, lim], ls="--", color="gray", label="45°")
+        coef = np.polyfit(x, y, 1)
+        xs = np.linspace(0, lim / 100, 50)
+        ax.plot(xs * 100, (coef[0] * xs + coef[1]) * 100, color="C1", label="OLS")
+        ax.legend(frameon=False, fontsize=8)
+    ax.set_xlabel("Implied Move (%)")
+    ax.set_ylabel("C2C Realized (%)")
+    ax.set_title("Implied vs Realized")
+
+    # 2) Spread time series
+    ax = axes[0, 1]
+    ts = df.dropna(subset=["ead_date", "spread_c2c"]).sort_values("ead_date")
+    if not ts.empty:
+        ax.plot(pd.to_datetime(ts["ead_date"]), ts["spread_c2c"] * 100, marker="o", ls="-", ms=4)
+        roll = ts["spread_c2c"].rolling(4, min_periods=2).mean() * 100
+        ax.plot(pd.to_datetime(ts["ead_date"]), roll, color="C1", label="roll-4 mean")
+        ax.axhline(0.0, color="gray", ls="--", lw=0.8)
+        ax.legend(frameon=False, fontsize=8)
+    ax.set_title("Spread (Implied − Realized)")
+    ax.set_ylabel("Spread (%)")
+
+    # 3) Surprise histogram
+    ax = axes[1, 0]
+    sr = df["surprise_ratio"].dropna().to_numpy(dtype=float)
+    if len(sr):
+        ax.hist(sr, bins=min(20, max(5, len(sr) // 2)), color="C0", alpha=0.8, edgecolor="white")
+        for v, lab in [(1.0, "1.0x"), (2.0, "2.0x"), (3.0, "3.0x")]:
+            ax.axvline(v, ls="--", color="C3", alpha=0.8)
+            ax.text(v, ax.get_ylim()[1] * 0.9 if ax.get_ylim()[1] else 1.0, lab, fontsize=8, rotation=90, va="top")
+    ax.set_xlabel("Surprise Ratio")
+    ax.set_title("Surprise Ratio Distribution")
+
+    # 4) Quintile bars
+    ax = axes[1, 1]
+    report = generate_vrp_report(df)
+    qmap = report.get("by_iv_to_hist_rv_quintile") or {}
+    if qmap:
+        labels = list(qmap.keys())
+        spreads = [qmap[k]["mean_spread_c2c"] * 100 if np.isfinite(qmap[k]["mean_spread_c2c"]) else 0 for k in labels]
+        wins = [qmap[k]["win_rate"] * 100 if np.isfinite(qmap[k]["win_rate"]) else 0 for k in labels]
+        xpos = np.arange(len(labels))
+        ax.bar(xpos - 0.2, spreads, width=0.4, label="Mean Spread (%)")
+        ax.bar(xpos + 0.2, wins, width=0.4, label="Win Rate (%)")
+        ax.set_xticks(xpos)
+        ax.set_xticklabels(labels)
+        ax.legend(frameon=False, fontsize=8)
+    else:
+        ax.text(0.5, 0.5, "Need more history\nfor quintiles", ha="center", va="center", transform=ax.transAxes)
+    ax.set_title("Quintile Spread / Win Rate")
+
+    fig.suptitle("Earnings VRP Diagnostics (Close-to-Close)", fontsize=12)
+    fig.tight_layout()
+    if save_path is not None:
+        Path(save_path).parent.mkdir(parents=True, exist_ok=True)
+        fig.savefig(save_path, dpi=140, bbox_inches="tight")
+    if show:
+        plt.show()
+    else:
+        plt.close(fig)
+    return fig
+
+
+# ---------------------------------------------------------------------------
+# Synthetic demo data
+# ---------------------------------------------------------------------------
+
+def _friday_on_or_after(d: date) -> date:
+    return d + timedelta(days=(4 - d.weekday()) % 7)
+
+
+def build_synthetic_universe(seed: int = 7) -> dict[str, pd.DataFrame]:
+    """Self-contained multi-quarter synthetic options + prices + events."""
+    rng = np.random.default_rng(seed)
+    ticker = "DEMO"
+    true_clean = 0.28
+    true_move = 0.055  # 5.5% event move
+
+    # Quarterly AMC earnings; one UNKNOWN mislabeled BMO that should flip.
+    eads = [
+        date(2024, 1, 25),
+        date(2024, 4, 25),
+        date(2024, 7, 25),
+        date(2024, 10, 24),
+        date(2025, 1, 23),
+        date(2025, 4, 24),
+        date(2025, 7, 24),
+        date(2025, 10, 23),
+    ]
+    timings = ["AMC", "AMC", "AMC", "UNKNOWN", "AMC", "BMO", "AMC", "AMC"]
+    events = pd.DataFrame(
+        {
+            "ticker": ticker,
+            "ead_date": eads,
+            "ead_timing": timings,
+            "ex_div_date": [pd.NaT] * len(eads),
+        }
+    )
+
+    cal = calendar_covering(
+        [date(2023, 12, 1), date(2026, 1, 15)],
+        config=CalendarConfig(),
+    )
+    sessions = [d.date() for d in cal.trading_days(date(2023, 12, 1), date(2026, 1, 15))]
+
+    # Price path: mild drift + noise; inject earnings jumps on correct C2C windows.
+    spot0 = 100.0
+    px_rows: list[dict] = []
+    spy_rows: list[dict] = []
+    s = spot0
+    spy = 500.0
+    ead_set = {e: t for e, t in zip(eads, timings)}
+    for i, d in enumerate(sessions):
+        # Daily diffusion
+        eps = rng.normal(0, true_clean / np.sqrt(252))
+        mkt = rng.normal(0, 0.12 / np.sqrt(252))
+        s *= np.exp(0.8 * mkt + eps)
+        spy *= np.exp(mkt)
+        # Inject jump into next open relative to alignment:
+        # For simplicity, apply jump on t1 morning via close-to-close of (t0→t1).
+        # We mark jump day as the first close that fully reflects earnings.
+        for ead, timing in ead_set.items():
+            timing_eff = "AMC" if timing == "UNKNOWN" else timing
+            if timing_eff == "AMC":
+                jump_day = cal.next_trading_day(ead)
+            else:
+                jump_day = ead
+            if d == jump_day:
+                jump = true_move * rng.choice([-1.0, 1.0]) * (0.7 + 0.6 * rng.random())
+                s *= np.exp(jump)
+        px_rows.append(
+            {"quote_date": d, "ticker": ticker, "close": s, "adj_close": s}
+        )
+        spy_rows.append(
+            {"quote_date": d, "ticker": "SPY", "close": spy, "adj_close": spy}
+        )
+    prices = pd.DataFrame(px_rows + spy_rows)
+
+    # Options on each t0: 1 pre-earnings weekly + 4 post weeklies.
+    opt_rows: list[dict] = []
+    rate = 0.045
+    for ead, timing in zip(eads, timings):
+        timing_eff = "AMC" if timing in {"UNKNOWN", "AMC"} else "BMO"
+        t0 = ead if timing_eff == "AMC" else cal.prev_trading_day(ead)
+        spot = _price_on(prices, ticker, t0, "close")
+        # Expiries: previous Friday (pre) + next 4 Fridays (post)
+        pre = _friday_on_or_after(t0 - timedelta(days=7))
+        if pre >= t0:
+            pre = cal.prev_trading_day(t0)
+            # find a Friday before t0
+            pre = t0 - timedelta(days=((t0.weekday() - 4) % 7 or 7))
+        posts = []
+        cur = _friday_on_or_after(t0 + timedelta(days=1))
+        while len(posts) < 4:
+            if cur > t0:
+                posts.append(cur)
+            cur = cur + timedelta(days=7)
+        expiries = [pre] + posts
+
+        # Local mispricing on the 2nd post expiry of the 3rd event.
+        distort_exp = posts[1] if ead == eads[2] else None
+
+        quote_ts = cal.session_close(t0)
+        from .effective_variance_time import (
+            effective_variance_time_years,
+            event_timestamp,
+        )
+
+        event_ts = event_timestamp(ead, timing_eff)
+        for exp in expiries:
+            if not cal.is_trading_day(exp):
+                # snap back
+                try:
+                    exp_use = cal.prev_trading_day(exp + timedelta(days=1))
+                except ValueError:
+                    continue
+            else:
+                exp_use = exp
+            exp_ts = cal.session_close(exp_use)
+            if exp_ts <= quote_ts:
+                continue
+            t_eff = effective_variance_time_years(quote_ts, exp_ts, cal)
+            d_flag = int(exp_ts > event_ts)
+            # Model: σ² = α + β * D / T_eff
+            atm_var = true_clean**2 + (true_move**2) * (d_flag / max(t_eff, 1e-6))
+            if distort_exp is not None and exp_use == distort_exp:
+                atm_var *= 1.18  # local term-structure dislocation
+            atm_iv = float(np.sqrt(max(atm_var, 1e-8)))
+            # Strikes around spot
+            strikes = [round(spot + k, 1) for k in (-2.0, -1.0, 0.0, 1.0, 2.0)]
+            fwd = spot * np.exp(rate * t_eff)
+            for k in strikes:
+                # Rough BS mid prices via intrinsic + vol premium proxy
+                for cp in ("C", "P"):
+                    moneyness = np.log(k / fwd)
+                    # Tiny smile
+                    iv = atm_iv * (1.0 + 0.05 * moneyness**2)
+                    # Synthetic mid ≈ discounted intrinsic + 0.4 * iv * spot * sqrt(T)
+                    if cp == "C":
+                        mid = max(fwd - k, 0.0) * np.exp(-rate * t_eff) + 0.35 * iv * spot * np.sqrt(max(t_eff, 1e-6))
+                    else:
+                        mid = max(k - fwd, 0.0) * np.exp(-rate * t_eff) + 0.35 * iv * spot * np.sqrt(max(t_eff, 1e-6))
+                    mid = max(mid, 0.05)
+                    spread = max(0.02, 0.03 * mid)
+                    bid = max(mid - spread / 2, 0.01)
+                    ask = mid + spread / 2
+                    opt_rows.append(
+                        {
+                            "quote_date": t0,
+                            "ticker": ticker,
+                            "expiration": exp_use,
+                            "strike": float(k),
+                            "option_type": cp,
+                            "bid": bid,
+                            "ask": ask,
+                            "mid": mid,
+                            "iv": iv,
+                            "volume": int(rng.integers(10, 500)),
+                            "open_interest": int(rng.integers(100, 5000)),
+                        }
+                    )
+
+    options = pd.DataFrame(opt_rows)
+    rates = pd.DataFrame(
+        {
+            "quote_date": sorted(options["quote_date"].unique()),
+            "days": 30,
+            "rate": rate,
+        }
+    )
+    # Expand a small curve per quote_date
+    rate_rows = []
+    for qd in sorted(options["quote_date"].unique()):
+        for days, r in [(7, rate - 0.002), (30, rate), (90, rate + 0.002), (365, rate + 0.005)]:
+            rate_rows.append({"quote_date": qd, "days": days, "rate": r})
+    rates = pd.DataFrame(rate_rows)
+
+    return {
+        "options_df": options,
+        "events_df": events,
+        "stock_prices_df": prices,
+        "rates_df": rates,
+    }
+
+
+def _print_report(report: dict[str, Any]) -> None:
+    fs = report["full_sample"]
+    print("=== Full Sample ===")
+    for k, v in fs.items():
+        if isinstance(v, float):
+            print(f"  {k}: {v:.4f}" if np.isfinite(v) else f"  {k}: nan")
+        else:
+            print(f"  {k}: {v}")
+    q = report.get("by_iv_to_hist_rv_quintile") or {}
+    if q:
+        print("=== By iv_to_hist_rv_ratio Quintile ===")
+        for name, block in q.items():
+            print(f"  {name}: n={block['n']} spread={block['mean_spread_c2c']:.4f} win={block['win_rate']:.2%}")
+
+
+if __name__ == "__main__":
+    data = build_synthetic_universe()
+    panel = run_earnings_vrp_backtest(
+        data["options_df"],
+        data["events_df"],
+        data["stock_prices_df"],
+        data["rates_df"],
+    )
+    print("Event panel head:")
+    cols = [
+        "ead_date",
+        "ead_timing",
+        "t0",
+        "t1",
+        "implied_move",
+        "clean_vol",
+        "realized_c2c",
+        "spread_c2c",
+        "surprise_ratio",
+        "std_move",
+        "wls_status",
+        "num_expiries",
+        "r_squared",
+    ]
+    with pd.option_context("display.width", 160, "display.max_columns", 20):
+        print(panel[cols].to_string(index=False, float_format=lambda x: f"{x:0.4f}"))
+
+    report = generate_vrp_report(panel)
+    _print_report(report)
+
+    viz_dir = Path(__file__).resolve().parent / "viz"
+    out = viz_dir / "earnings_vrp_diagnostics.png"
+    plot_vrp_diagnostics(panel, save_path=out, show=False)
+    print(f"Saved diagnostics → {out}")

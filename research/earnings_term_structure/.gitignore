@@ -1,0 +1,9 @@
+# Local research dumps — keep slim web artifacts tracked via public/event-driven/
+data/options_df.parquet
+data/stock_prices_df.csv.gz
+data/*.csv.gz
+__pycache__/
+*.pyc
+.pytest_cache/
+_assemble_vrp_parquets.py
+viz/_canvas_source.tsx

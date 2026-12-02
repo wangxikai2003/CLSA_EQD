@@ -9,7 +9,8 @@ COPY services ./services
 COPY utils ./utils
 COPY store ./store
 COPY hooks ./hooks
-RUN npm run build && test -f dist/index.html && ls -la dist
+COPY public ./public
+RUN npm run build && test -f dist/index.html && test -f dist/event-driven/earnings_vrp_dashboard.html && ls -la dist
 
 FROM python:3.11-slim
 WORKDIR /app

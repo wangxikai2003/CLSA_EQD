@@ -9,6 +9,7 @@ import BoosterResearch from './components/BoosterResearch';
 import DashboardLayout from './components/dashboard/DashboardLayout';
 import SpreadView from './components/dashboard/SpreadView';
 import QisView from './components/dashboard/QisView';
+import EventDrivenStudyView from './components/dashboard/EventDrivenStudyView';
 import { PayoffChart, GreeksChart } from './components/Charts';
 import StrikeAxisToggle from './components/StrikeAxisToggle';
 import { generateAnalysisData, calculateStrategyGreeks, calculateProbabilities } from './services/pricingEngine';
@@ -16,7 +17,7 @@ import { fitVolSurface, fitJwSviSurface, RAW_VOL_DATA, applyJwDeltas, ZERO_JW_DE
 import { fetchSurface, fetchProducts, fetchDates, ProductCode, SurfaceResponse, ProductInfo, JwParams, SurfaceSide } from './services/api';
 import JwParamPanel from './components/JwParamPanel';
 import { StrikeAxisMode } from './utils/strikeAxis';
-import { Activity, BarChart2, TrendingUp, Settings, Zap, ChevronDown, Anchor, Shield, TrendingDown, ZoomIn, Maximize2, MoveHorizontal, MoveVertical, Layers, Grid, BarChart3, Microscope, Split, RefreshCw, Calculator, Copy, Link2, Database, Globe, Server, LineChart, SplitSquareHorizontal } from 'lucide-react';
+import { Activity, BarChart2, TrendingUp, Settings, Zap, ChevronDown, Anchor, Shield, TrendingDown, ZoomIn, Maximize2, MoveHorizontal, MoveVertical, Layers, Grid, BarChart3, Microscope, Split, RefreshCw, Calculator, Copy, Link2, Database, Globe, Server, LineChart, SplitSquareHorizontal, CalendarClock } from 'lucide-react';
 
 // Tabs Enum
 enum ActiveTab {
@@ -27,6 +28,7 @@ enum ActiveTab {
     MARKET = 'Market Data',
     SPREAD = 'Spread',
     QIS = 'QIS',
+    EVENT_DRIVEN = 'Event Driven Study',
 }
 
 const PRODUCT_LABEL: Record<ProductCode, string> = {
@@ -355,8 +357,8 @@ const App: React.FC = () => {
                <p className="text-blue-200 text-xs uppercase tracking-widest font-semibold">Exotic Option Architect - Peter Xikai Wang</p>
              </div>
           </div>
-          <div className="flex bg-[#000044] rounded p-1 gap-1">
-             {[ActiveTab.VANILLA, ActiveTab.EXOTIC, ActiveTab.RESEARCH, ActiveTab.VOL_SURFACE, ActiveTab.MARKET, ActiveTab.SPREAD, ActiveTab.QIS].map(tab => (
+          <div className="flex flex-wrap bg-[#000044] rounded p-1 gap-1 max-w-[70%]">
+             {[ActiveTab.VANILLA, ActiveTab.EXOTIC, ActiveTab.RESEARCH, ActiveTab.VOL_SURFACE, ActiveTab.MARKET, ActiveTab.SPREAD, ActiveTab.QIS, ActiveTab.EVENT_DRIVEN].map(tab => (
                  <button 
                     key={tab}
                     onClick={() => setActiveTab(tab)}
@@ -366,6 +368,7 @@ const App: React.FC = () => {
                     {tab === ActiveTab.MARKET && <LineChart size={14} />}
                     {tab === ActiveTab.SPREAD && <SplitSquareHorizontal size={14} />}
                     {tab === ActiveTab.QIS && <Layers size={14} />}
+                    {tab === ActiveTab.EVENT_DRIVEN && <CalendarClock size={14} />}
                     {tab}
                  </button>
              ))}
@@ -1149,6 +1152,8 @@ const App: React.FC = () => {
         {activeTab === ActiveTab.SPREAD && <SpreadView />}
 
         {activeTab === ActiveTab.QIS && <QisView />}
+
+        {activeTab === ActiveTab.EVENT_DRIVEN && <EventDrivenStudyView />}
 
         {activeTab === ActiveTab.RESEARCH && (
              <BoosterResearch 

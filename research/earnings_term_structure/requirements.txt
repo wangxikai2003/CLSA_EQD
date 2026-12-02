@@ -1,0 +1,6 @@
+pandas>=2.0
+numpy>=1.26
+scipy>=1.11
+matplotlib>=3.7
+pandas_market_calendars>=4.0
+pyarrow>=14.0

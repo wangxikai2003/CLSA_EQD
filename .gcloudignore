@@ -22,3 +22,7 @@ data/overseas_vol.sqlite
 data/synth_tenors_cache.json.gz
 data/corr_*_implied_crp.csv
 data/*.bak*
+
+# Earnings VRP research — heavy option dumps (dashboard lives in public/)
+research/earnings_term_structure/data/options_df.parquet
+research/earnings_term_structure/data/*.csv.gz
