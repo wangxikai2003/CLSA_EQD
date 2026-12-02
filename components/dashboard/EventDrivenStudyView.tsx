@@ -9,8 +9,6 @@ import {
   CartesianGrid,
   Tooltip,
   Legend,
-  LineChart,
-  Line,
   BarChart,
   Bar,
   ReferenceLine,
@@ -534,7 +532,7 @@ const EventDrivenStudyView: React.FC = () => {
           <div className="grid grid-cols-1 xl:grid-cols-2 gap-3">
             <ChartCard title="IE vs RE (C2C) %" note="X=RE · Y=IE · above 45° = ERP&gt;0">
               <ResponsiveContainer width="100%" height="100%">
-                <ScatterChart margin={{ top: 8, right: 16, left: 8, bottom: 36 }}>
+                <ScatterChart margin={{ top: 28, right: 12, left: 14, bottom: 28 }}>
                   <CartesianGrid strokeDasharray="3 3" stroke="#e2e8f0" />
                   <XAxis
                     type="number"
@@ -542,10 +540,11 @@ const EventDrivenStudyView: React.FC = () => {
                     name="RE"
                     tick={{ fontSize: 10 }}
                     unit="%"
+                    height={42}
                     label={{
                       value: 'RE (C2C) %',
                       position: 'insideBottom',
-                      offset: -18,
+                      offset: -2,
                       fill: '#475569',
                       fontSize: 11,
                       fontWeight: 600,
@@ -557,12 +556,12 @@ const EventDrivenStudyView: React.FC = () => {
                     name="IE"
                     tick={{ fontSize: 10 }}
                     unit="%"
-                    width={52}
+                    width={48}
                     label={{
                       value: 'IE %',
                       angle: -90,
                       position: 'insideLeft',
-                      offset: 8,
+                      offset: 4,
                       fill: '#475569',
                       fontSize: 11,
                       fontWeight: 600,
@@ -581,6 +580,12 @@ const EventDrivenStudyView: React.FC = () => {
                       return row ? `${row.ticker} · ${row.ead}` : '';
                     }}
                   />
+                  <Legend
+                    verticalAlign="top"
+                    align="right"
+                    height={22}
+                    wrapperStyle={{ fontSize: 10, top: 0, right: 0 }}
+                  />
                   <Scatter
                     name="45° (IE = RE)"
                     data={[{ re: 0, ie: 0 }, { re: 40, ie: 40 }]}
@@ -590,29 +595,31 @@ const EventDrivenStudyView: React.FC = () => {
                   />
                   <Scatter name="ERP ≥ 0" data={scatterData.filter((d) => d.erpPos)} fill={NAVY} fillOpacity={0.75} />
                   <Scatter name="ERP &lt; 0" data={scatterData.filter((d) => !d.erpPos)} fill={ROSE} fillOpacity={0.8} />
-                  <Legend wrapperStyle={{ fontSize: 10 }} />
                 </ScatterChart>
               </ResponsiveContainer>
             </ChartCard>
 
-            <ChartCard title="ERP (IE − RE) over time" note="%">
+            <ChartCard title="ERP (IE − RE) over time" note="bars · %">
               <ResponsiveContainer width="100%" height="100%">
-                <LineChart data={tsData} margin={{ top: 8, right: 12, left: 0, bottom: 0 }}>
+                <BarChart data={tsData} margin={{ top: 8, right: 12, left: 0, bottom: 4 }}>
                   <CartesianGrid strokeDasharray="3 3" stroke="#e2e8f0" />
                   <XAxis dataKey="d" tick={{ fontSize: 10 }} minTickGap={28} />
-                  <YAxis tick={{ fontSize: 10 }} width={40} />
-                  <Tooltip contentStyle={{ fontSize: 11 }} />
-                  <ReferenceLine y={0} stroke={MUTED} />
-                  <Line
-                    type="monotone"
-                    dataKey="erp"
-                    name="ERP %"
-                    stroke={GOLD}
-                    strokeWidth={1.8}
-                    dot={{ r: 2.5, fill: NAVY }}
-                    connectNulls
+                  <YAxis tick={{ fontSize: 10 }} width={40} unit="%" />
+                  <Tooltip
+                    contentStyle={{ fontSize: 11 }}
+                    formatter={(v: number) => [v == null ? '—' : `${Number(v).toFixed(2)}%`, 'ERP']}
+                    labelFormatter={(label, p) => {
+                      const row = p?.[0]?.payload;
+                      return row?.ticker ? `${row.ticker} · ${label}` : String(label);
+                    }}
                   />
-                </LineChart>
+                  <ReferenceLine y={0} stroke={MUTED} />
+                  <Bar dataKey="erp" name="ERP %" radius={[2, 2, 0, 0]} maxBarSize={14}>
+                    {tsData.map((d, i) => (
+                      <Cell key={`${d.d}-${i}`} fill={d.erp >= 0 ? NAVY : ROSE} fillOpacity={0.85} />
+                    ))}
+                  </Bar>
+                </BarChart>
               </ResponsiveContainer>
             </ChartCard>
 
