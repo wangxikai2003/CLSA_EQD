@@ -23,12 +23,12 @@ import { Activity, BarChart2, TrendingUp, Settings, Zap, ChevronDown, Anchor, Sh
 enum ActiveTab {
     VANILLA = 'Vanilla',
     EXOTIC = 'Exotics',
-    RESEARCH = 'Booster - Barrier Shift',
-    VOL_SURFACE = 'Volatility Surface',
+    RESEARCH = 'Booster',
+    VOL_SURFACE = 'Vol Surface',
     MARKET = 'Market Data',
     SPREAD = 'Spread',
     QIS = 'QIS',
-    EVENT_DRIVEN = 'Event Driven Study',
+    EVENT_DRIVEN = 'Event',
 }
 
 const PRODUCT_LABEL: Record<ProductCode, string> = {
