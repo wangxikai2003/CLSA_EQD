@@ -290,11 +290,12 @@ const EventDrivenStudyView: React.FC = () => {
     };
   }, [okRows]);
 
+  // Scatter convention: X = RE (C2C) %, Y = IE % — points above 45° ⇒ IE > RE (ERP > 0).
   const scatterData = useMemo(
     () =>
       okRows.map((r) => ({
-        x: 100 * (r.implied_earning_move as number),
-        y: 100 * (r.realised_earning_move as number),
+        re: 100 * (r.realised_earning_move as number),
+        ie: 100 * (r.implied_earning_move as number),
         ticker: r.ticker,
         ead: r.ead_date,
       })),
@@ -525,25 +526,58 @@ const EventDrivenStudyView: React.FC = () => {
           </div>
 
           <div className="grid grid-cols-1 xl:grid-cols-2 gap-3">
-            <ChartCard title="IE vs RE (C2C) %" note="45° = fair">
+            <ChartCard title="IE vs RE (C2C) %" note="X=RE · Y=IE · above 45° = ERP&gt;0">
               <ResponsiveContainer width="100%" height="100%">
-                <ScatterChart margin={{ top: 8, right: 12, left: 0, bottom: 4 }}>
+                <ScatterChart margin={{ top: 12, right: 16, left: 8, bottom: 28 }}>
                   <CartesianGrid strokeDasharray="3 3" stroke="#e2e8f0" />
-                  <XAxis type="number" dataKey="x" name="IE" tick={{ fontSize: 10 }} unit="%" />
-                  <YAxis type="number" dataKey="y" name="RE" tick={{ fontSize: 10 }} unit="%" width={40} />
+                  <XAxis
+                    type="number"
+                    dataKey="re"
+                    name="RE"
+                    tick={{ fontSize: 10 }}
+                    unit="%"
+                    label={{
+                      value: 'RE (C2C) %',
+                      position: 'insideBottom',
+                      offset: -18,
+                      fill: '#475569',
+                      fontSize: 11,
+                      fontWeight: 600,
+                    }}
+                  />
+                  <YAxis
+                    type="number"
+                    dataKey="ie"
+                    name="IE"
+                    tick={{ fontSize: 10 }}
+                    unit="%"
+                    width={52}
+                    label={{
+                      value: 'IE %',
+                      angle: -90,
+                      position: 'insideLeft',
+                      offset: 8,
+                      fill: '#475569',
+                      fontSize: 11,
+                      fontWeight: 600,
+                    }}
+                  />
                   <ZAxis range={[40, 40]} />
                   <Tooltip
                     cursor={{ strokeDasharray: '3 3' }}
                     contentStyle={{ fontSize: 11 }}
-                    formatter={(v: number) => (v == null ? '—' : Number(v).toFixed(2))}
+                    formatter={(v: number, name: string) => [
+                      v == null ? '—' : `${Number(v).toFixed(2)}%`,
+                      name === 'ie' || name === 'IE' ? 'IE' : name === 're' || name === 'RE' ? 'RE' : name,
+                    ]}
                     labelFormatter={(_, p) => {
                       const row = p?.[0]?.payload;
                       return row ? `${row.ticker} · ${row.ead}` : '';
                     }}
                   />
                   <Scatter
-                    name="45°"
-                    data={[{ x: 0, y: 0 }, { x: 40, y: 40 }]}
+                    name="45° (IE = RE)"
+                    data={[{ re: 0, ie: 0 }, { re: 40, ie: 40 }]}
                     line={{ stroke: MUTED, strokeDasharray: '4 4' }}
                     shape={() => null}
                     legendType="line"
