@@ -147,10 +147,11 @@ function renderCharts(rows){
   const y = ok.map(r=>100*r.implied_move);
   const text = ok.map(r=>`${r.ticker}<br>${r.ead_date}<br>RE ${pct(r.realized_c2c)} · IE ${pct(r.implied_move)}`);
   const lim = Math.max(1, ...x, ...y) * 1.05;
+  const colors = ok.map((_,i)=> y[i] >= x[i] ? '#000066' : '#dc2626');
   const scatter = [{
     x,y,text, type:'scatter', mode:'markers',
-    marker:{size:9, color:'#000066', opacity:0.75},
-    hoverinfo:'text', name:'Events'
+    marker:{size:9, color:colors, opacity:0.8},
+    hoverinfo:'text', name:'Events (red = ERP&lt;0)'
   },{
     x:[0,lim], y:[0,lim], type:'scatter', mode:'lines',
     line:{dash:'dash', color:'#94a3b8'}, name:'45° (IE = RE)', hoverinfo:'skip'

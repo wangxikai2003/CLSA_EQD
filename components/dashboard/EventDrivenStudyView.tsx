@@ -78,6 +78,7 @@ interface Payload {
 const NAVY = '#000066';
 const GOLD = '#EAB308';
 const MUTED = '#94a3b8';
+const ROSE = '#dc2626';
 
 const GLOSSARY: { group: string; rows: { term: string; formula: string }[] }[] = [
   {
@@ -293,12 +294,17 @@ const EventDrivenStudyView: React.FC = () => {
   // Scatter convention: X = RE (C2C) %, Y = IE % — points above 45° ⇒ IE > RE (ERP > 0).
   const scatterData = useMemo(
     () =>
-      okRows.map((r) => ({
-        re: 100 * (r.realised_earning_move as number),
-        ie: 100 * (r.implied_earning_move as number),
-        ticker: r.ticker,
-        ead: r.ead_date,
-      })),
+      okRows.map((r) => {
+        const ie = 100 * (r.implied_earning_move as number);
+        const re = 100 * (r.realised_earning_move as number);
+        return {
+          re,
+          ie,
+          erpPos: ie >= re,
+          ticker: r.ticker,
+          ead: r.ead_date,
+        };
+      }),
     [okRows]
   );
 
@@ -528,7 +534,7 @@ const EventDrivenStudyView: React.FC = () => {
           <div className="grid grid-cols-1 xl:grid-cols-2 gap-3">
             <ChartCard title="IE vs RE (C2C) %" note="X=RE · Y=IE · above 45° = ERP&gt;0">
               <ResponsiveContainer width="100%" height="100%">
-                <ScatterChart margin={{ top: 12, right: 16, left: 8, bottom: 28 }}>
+                <ScatterChart margin={{ top: 8, right: 16, left: 8, bottom: 36 }}>
                   <CartesianGrid strokeDasharray="3 3" stroke="#e2e8f0" />
                   <XAxis
                     type="number"
@@ -582,7 +588,9 @@ const EventDrivenStudyView: React.FC = () => {
                     shape={() => null}
                     legendType="line"
                   />
-                  <Scatter name="Events" data={scatterData} fill={NAVY} fillOpacity={0.75} />
+                  <Scatter name="ERP ≥ 0" data={scatterData.filter((d) => d.erpPos)} fill={NAVY} fillOpacity={0.75} />
+                  <Scatter name="ERP &lt; 0" data={scatterData.filter((d) => !d.erpPos)} fill={ROSE} fillOpacity={0.8} />
+                  <Legend wrapperStyle={{ fontSize: 10 }} />
                 </ScatterChart>
               </ResponsiveContainer>
             </ChartCard>
@@ -798,7 +806,13 @@ const EventDrivenStudyView: React.FC = () => {
                       <td className="px-2 py-1.5 text-right tabular-nums">{r.n_ok}</td>
                       <td className="px-2 py-1.5 text-right tabular-nums">{pct(r.mean_implied_earning_move)}</td>
                       <td className="px-2 py-1.5 text-right tabular-nums">{pct(r.mean_realised_earning_move)}</td>
-                      <td className="px-2 py-1.5 text-right tabular-nums font-bold">{pct(r.mean_earning_risk_premium)}</td>
+                      <td
+                        className={`px-2 py-1.5 text-right tabular-nums font-bold ${
+                          (r.mean_earning_risk_premium ?? 0) < 0 ? 'text-rose-600' : 'text-[#000066]'
+                        }`}
+                      >
+                        {pct(r.mean_earning_risk_premium)}
+                      </td>
                       <td className="px-2 py-1.5 text-right tabular-nums">{pct(r.win_rate, 1)}</td>
                       <td className="px-2 py-1.5 text-right tabular-nums">{num(r.mean_r2, 3)}</td>
                       <td className="px-2 py-1.5 text-right tabular-nums">{num(r.std_std_move, 2)}</td>
