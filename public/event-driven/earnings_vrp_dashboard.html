@@ -142,9 +142,10 @@ function renderKpis(rows){
 
 function renderCharts(rows){
   const ok = rows.filter(r => r.implied_move!=null && r.realized_c2c!=null);
-  const x = ok.map(r=>100*r.implied_move);
-  const y = ok.map(r=>100*r.realized_c2c);
-  const text = ok.map(r=>`${r.ticker}<br>${r.ead_date}<br>imp ${pct(r.implied_move)} · rv ${pct(r.realized_c2c)}`);
+  // X = RE (C2C) %, Y = IE % — above 45° ⇒ IE > RE (ERP > 0)
+  const x = ok.map(r=>100*r.realized_c2c);
+  const y = ok.map(r=>100*r.implied_move);
+  const text = ok.map(r=>`${r.ticker}<br>${r.ead_date}<br>RE ${pct(r.realized_c2c)} · IE ${pct(r.implied_move)}`);
   const lim = Math.max(1, ...x, ...y) * 1.05;
   const scatter = [{
     x,y,text, type:'scatter', mode:'markers',
@@ -152,7 +153,7 @@ function renderCharts(rows){
     hoverinfo:'text', name:'Events'
   },{
     x:[0,lim], y:[0,lim], type:'scatter', mode:'lines',
-    line:{dash:'dash', color:'#94a3b8'}, name:'45°', hoverinfo:'skip'
+    line:{dash:'dash', color:'#94a3b8'}, name:'45° (IE = RE)', hoverinfo:'skip'
   }];
   if (x.length>=2){
     const n=x.length; let sxx=0,sxy=0,sx=0,sy=0;
@@ -163,9 +164,9 @@ function renderCharts(rows){
       line:{color:'#EAB308'}, name:'OLS', hoverinfo:'skip'});
   }
   Plotly.newPlot('scatter', scatter, {
-    title:'Implied Move vs Realized C2C (%)',
-    xaxis:{title:'Implied Move (%)'}, yaxis:{title:'Realized C2C (%)'},
-    margin:{t:40,r:10,b:40,l:50}, legend:{orientation:'h'}, paper_bgcolor:'rgba(0,0,0,0)', plot_bgcolor:'rgba(0,0,0,0)'
+    title:'IE vs RE (C2C) %',
+    xaxis:{title:'RE (C2C) %'}, yaxis:{title:'IE %'},
+    margin:{t:40,r:10,b:50,l:55}, legend:{orientation:'h'}, paper_bgcolor:'rgba(0,0,0,0)', plot_bgcolor:'rgba(0,0,0,0)'
   }, {responsive:true, displayModeBar:false});
 
   const sorted = [...ok].sort((a,b)=>String(a.ead_date).localeCompare(String(b.ead_date)));
