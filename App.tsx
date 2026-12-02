@@ -346,19 +346,20 @@ const App: React.FC = () => {
       <header className="bg-[#000066] border-b border-[#000066] sticky top-0 z-50 shadow-md">
         <div className="max-w-[1600px] mx-auto px-4 py-3 flex justify-between items-center">
           <div className="flex items-center gap-4">
-             <div className="flex items-baseline gap-2 select-none">
-                 <span className="text-white font-serif font-bold text-xl tracking-tight">
-                    <span className="text-[#E20000]">CITIC</span> Securities
-                 </span>
-                 <span className="h-4 w-px bg-slate-400 mx-1"></span>
-                 <span className="text-[#FFF100] font-bold text-xl tracking-wider font-sans">CLSA</span>
+             <div className="flex items-center select-none bg-white rounded px-2 py-1">
+                 <img
+                    src="/citic-clsa-logo.png"
+                    alt="CITIC Securities | CLSA"
+                    className="h-7 w-auto"
+                    draggable={false}
+                 />
              </div>
              <div className="hidden md:block">
                <p className="text-blue-200 text-xs uppercase tracking-widest font-semibold">Exotic Option Architect - Peter Xikai Wang</p>
              </div>
           </div>
           <div className="flex flex-wrap bg-[#000044] rounded p-1 gap-1 max-w-[70%]">
-             {[ActiveTab.VANILLA, ActiveTab.EXOTIC, ActiveTab.RESEARCH, ActiveTab.VOL_SURFACE, ActiveTab.MARKET, ActiveTab.SPREAD, ActiveTab.QIS, ActiveTab.EVENT_DRIVEN].map(tab => (
+             {[ActiveTab.VANILLA, ActiveTab.EXOTIC, ActiveTab.QIS, ActiveTab.RESEARCH, ActiveTab.VOL_SURFACE, ActiveTab.MARKET, ActiveTab.SPREAD, ActiveTab.EVENT_DRIVEN].map(tab => (
                  <button 
                     key={tab}
                     onClick={() => setActiveTab(tab)}
