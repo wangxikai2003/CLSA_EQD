@@ -171,14 +171,16 @@ function renderCharts(rows){
   }, {responsive:true, displayModeBar:false});
 
   const sorted = [...ok].sort((a,b)=>String(a.ead_date).localeCompare(String(b.ead_date)));
+  const erpVals = sorted.map(r=>100*r.spread_c2c);
   Plotly.newPlot('ts', [{
     x: sorted.map(r=>r.ead_date),
-    y: sorted.map(r=>100*r.spread_c2c),
-    type:'scatter', mode:'lines+markers',
-    marker:{size:6,color:'#000066'}, line:{color:'#000066'}, name:'Spread'
+    y: erpVals,
+    type:'bar',
+    marker:{color: erpVals.map(v => v >= 0 ? '#000066' : '#dc2626')},
+    name:'ERP'
   }], {
-    title:'Spread (Implied − Realized) 时序 (%)',
-    xaxis:{title:'Earnings Date'}, yaxis:{title:'Spread (%)'},
+    title:'ERP (IE − RE) over time (%)',
+    xaxis:{title:'Earnings Date'}, yaxis:{title:'ERP (%)'},
     shapes:[{type:'line',x0:sorted[0]?.ead_date,x1:sorted[sorted.length-1]?.ead_date,y0:0,y1:0,line:{color:'#94a3b8',dash:'dot'}}],
     margin:{t:40,r:10,b:40,l:50}, paper_bgcolor:'rgba(0,0,0,0)', plot_bgcolor:'rgba(0,0,0,0)'
   }, {responsive:true, displayModeBar:false});
