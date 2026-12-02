@@ -7,37 +7,35 @@
 <script src="https://cdn.plot.ly/plotly-2.35.2.min.js"></script>
 <style>
 :root {
-  --bg:#f6f3ee; --ink:#1c1917; --muted:#78716c; --line:#e7e5e4;
-  --card:#fffcf7; --accent:#0f766e; --warn:#b45309;
-  --font: "Iowan Old Style", "Palatino Linotype", Palatino, "Book Antiqua", Georgia, serif;
-  --sans: "Avenir Next", "Segoe UI", system-ui, sans-serif;
+  --bg:#f1f5f9; --ink:#0f172a; --muted:#64748b; --line:#e2e8f0;
+  --card:#ffffff; --accent:#000066; --gold:#EAB308;
+  --sans: ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
 }
 * { box-sizing: border-box; }
-body { margin:0; background: radial-gradient(1200px 600px at 10% -10%, #efe6d8 0%, var(--bg) 55%);
-  color:var(--ink); font-family:var(--sans); }
-header { padding:28px 32px 12px; max-width:1280px; margin:0 auto; }
-header h1 { font-family:var(--font); font-weight:600; font-size:28px; margin:0 0 6px; letter-spacing:-0.02em; }
-header p { margin:0; color:var(--muted); font-size:14px; max-width: 920px; }
-.wrap { max-width:1280px; margin:0 auto; padding:12px 32px 48px; }
-.algo { background:var(--card); border:1px solid var(--line); padding:16px 18px; margin:16px 0 20px; }
-.algo h2 { font-family:var(--font); font-size:16px; margin:0 0 10px; }
-.algo pre { white-space:pre-wrap; font-size:12.5px; line-height:1.45; margin:0; color:#44403c; }
+body { margin:0; background:var(--bg); color:var(--ink); font-family:var(--sans); }
+header { padding:24px 32px 8px; max-width:1600px; margin:0 auto; }
+header h1 { font-weight:700; font-size:18px; margin:0 0 6px; color:var(--accent); }
+header p { margin:0; color:var(--muted); font-size:11px; max-width: 920px; }
+.wrap { max-width:1600px; margin:0 auto; padding:12px 32px 48px; }
+.algo { background:#f8fafc; border:1px solid var(--line); border-radius:8px; padding:14px 16px; margin:12px 0 16px; }
+.algo h2 { font-size:12px; margin:0 0 8px; color:var(--accent); font-weight:700; text-transform:uppercase; letter-spacing:0.04em; }
+.algo pre { white-space:pre-wrap; font-size:11px; line-height:1.45; margin:0; color:#475569; }
 .controls { display:flex; flex-wrap:wrap; gap:12px; align-items:end; margin:8px 0 16px; }
-label { display:flex; flex-direction:column; gap:4px; font-size:12px; color:var(--muted); }
-select, button { font:inherit; padding:8px 10px; border:1px solid var(--line); background:#fff; color:var(--ink); }
+label { display:flex; flex-direction:column; gap:4px; font-size:10px; color:var(--muted); font-weight:700; text-transform:uppercase; letter-spacing:0.04em; }
+select, button { font:inherit; padding:8px 10px; border:1px solid var(--line); background:#f8fafc; color:var(--accent); border-radius:6px; font-weight:700; font-size:12px; }
 button { background:var(--accent); color:#fff; border-color:var(--accent); cursor:pointer; }
-.kpis { display:grid; grid-template-columns:repeat(5,minmax(0,1fr)); gap:10px; margin-bottom:16px; }
-.kpi { background:var(--card); border:1px solid var(--line); padding:12px 14px; }
-.kpi .v { font-family:var(--font); font-size:22px; }
-.kpi .l { font-size:11px; color:var(--muted); text-transform:uppercase; letter-spacing:0.04em; }
+.kpis { display:grid; grid-template-columns:repeat(6,minmax(0,1fr)); gap:10px; margin-bottom:16px; }
+.kpi { background:var(--card); border:1px solid var(--line); border-radius:8px; padding:12px 14px; }
+.kpi .v { font-size:20px; font-weight:700; color:var(--accent); font-variant-numeric:tabular-nums; }
+.kpi .l { font-size:10px; color:var(--muted); text-transform:uppercase; letter-spacing:0.04em; font-weight:700; }
 .grid { display:grid; grid-template-columns:1fr 1fr; gap:12px; }
-.card { background:var(--card); border:1px solid var(--line); padding:8px; min-height:320px; }
-.table-wrap { overflow:auto; max-height:420px; border:1px solid var(--line); background:var(--card); }
-table { border-collapse:collapse; width:100%; font-size:12px; }
+.card { background:var(--card); border:1px solid var(--line); border-radius:8px; padding:8px; min-height:320px; box-shadow:0 1px 2px rgb(15 23 42 / 0.04); }
+.table-wrap { overflow:auto; max-height:420px; border:1px solid var(--line); background:var(--card); border-radius:8px; }
+table { border-collapse:collapse; width:100%; font-size:11px; }
 th, td { border-bottom:1px solid var(--line); padding:6px 8px; text-align:right; white-space:nowrap; }
 th:first-child, td:first-child, th:nth-child(2), td:nth-child(2) { text-align:left; }
-th { position:sticky; top:0; background:#faf7f2; font-weight:600; }
-.note { font-size:12px; color:var(--muted); margin-top:10px; }
+th { position:sticky; top:0; background:#f8fafc; font-weight:700; color:#64748b; }
+.note { font-size:10px; color:var(--muted); margin-top:10px; }
 @media (max-width: 900px) {
   .kpis, .grid { grid-template-columns:1fr; }
   header, .wrap { padding-left:16px; padding-right:16px; }
@@ -150,11 +148,11 @@ function renderCharts(rows){
   const lim = Math.max(1, ...x, ...y) * 1.05;
   const scatter = [{
     x,y,text, type:'scatter', mode:'markers',
-    marker:{size:9, color:'#0f766e', opacity:0.75},
+    marker:{size:9, color:'#000066', opacity:0.75},
     hoverinfo:'text', name:'Events'
   },{
     x:[0,lim], y:[0,lim], type:'scatter', mode:'lines',
-    line:{dash:'dash', color:'#a8a29e'}, name:'45°', hoverinfo:'skip'
+    line:{dash:'dash', color:'#94a3b8'}, name:'45°', hoverinfo:'skip'
   }];
   if (x.length>=2){
     const n=x.length; let sxx=0,sxy=0,sx=0,sy=0;
@@ -162,7 +160,7 @@ function renderCharts(rows){
     const b=(n*sxy-sx*sy)/(n*sxx-sx*sx); const a=(sy-b*sx)/n;
     const xs=[0,lim];
     scatter.push({x:xs,y:xs.map(v=>a+b*v), type:'scatter', mode:'lines',
-      line:{color:'#b45309'}, name:'OLS', hoverinfo:'skip'});
+      line:{color:'#EAB308'}, name:'OLS', hoverinfo:'skip'});
   }
   Plotly.newPlot('scatter', scatter, {
     title:'Implied Move vs Realized C2C (%)',
@@ -175,21 +173,21 @@ function renderCharts(rows){
     x: sorted.map(r=>r.ead_date),
     y: sorted.map(r=>100*r.spread_c2c),
     type:'scatter', mode:'lines+markers',
-    marker:{size:6,color:'#0f766e'}, line:{color:'#0f766e'}, name:'Spread'
+    marker:{size:6,color:'#000066'}, line:{color:'#000066'}, name:'Spread'
   }], {
     title:'Spread (Implied − Realized) 时序 (%)',
     xaxis:{title:'Earnings Date'}, yaxis:{title:'Spread (%)'},
-    shapes:[{type:'line',x0:sorted[0]?.ead_date,x1:sorted[sorted.length-1]?.ead_date,y0:0,y1:0,line:{color:'#a8a29e',dash:'dot'}}],
+    shapes:[{type:'line',x0:sorted[0]?.ead_date,x1:sorted[sorted.length-1]?.ead_date,y0:0,y1:0,line:{color:'#94a3b8',dash:'dot'}}],
     margin:{t:40,r:10,b:40,l:50}, paper_bgcolor:'rgba(0,0,0,0)', plot_bgcolor:'rgba(0,0,0,0)'
   }, {responsive:true, displayModeBar:false});
 
   const sr = ok.map(r=>r.surprise_ratio).filter(v=>v!=null && isFinite(v));
   Plotly.newPlot('hist', [{
-    x:sr, type:'histogram', nbinsx:20, marker:{color:'#0f766e'}, name:'Surprise'
+    x:sr, type:'histogram', nbinsx:20, marker:{color:'#000066'}, name:'Surprise'
   }], {
     title:'Surprise Ratio = Realized / Implied',
     xaxis:{title:'Surprise Ratio'}, yaxis:{title:'Count'},
-    shapes:[1,2,3].map(v=>({type:'line',x0:v,x1:v,y0:0,y1:1,yref:'paper',line:{color:'#b45309',dash:'dash'}})),
+    shapes:[1,2,3].map(v=>({type:'line',x0:v,x1:v,y0:0,y1:1,yref:'paper',line:{color:'#EAB308',dash:'dash'}})),
     margin:{t:40,r:10,b:40,l:50}, paper_bgcolor:'rgba(0,0,0,0)', plot_bgcolor:'rgba(0,0,0,0)'
   }, {responsive:true, displayModeBar:false});
 
@@ -206,7 +204,7 @@ function renderCharts(rows){
     bary = ok.map(r=>100*r.implied_move);
     title = sel.value + ' 各次 Implied Move (%)';
   }
-  Plotly.newPlot('bars', [{x:barx,y:bary,type:'bar',marker:{color:'#0f766e'}}], {
+  Plotly.newPlot('bars', [{x:barx,y:bary,type:'bar',marker:{color:'#000066'}}], {
     title, xaxis:{title: sel.value==='ALL'?'Ticker':'Earnings Date'}, yaxis:{title:'%'},
     margin:{t:40,r:10,b:80,l:50}, paper_bgcolor:'rgba(0,0,0,0)', plot_bgcolor:'rgba(0,0,0,0)'
   }, {responsive:true, displayModeBar:false});
