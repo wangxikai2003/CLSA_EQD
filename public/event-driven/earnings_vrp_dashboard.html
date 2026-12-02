@@ -167,7 +167,9 @@ function renderCharts(rows){
   Plotly.newPlot('scatter', scatter, {
     title:'IE vs RE (C2C) %',
     xaxis:{title:'RE (C2C) %'}, yaxis:{title:'IE %'},
-    margin:{t:40,r:10,b:50,l:55}, legend:{orientation:'h'}, paper_bgcolor:'rgba(0,0,0,0)', plot_bgcolor:'rgba(0,0,0,0)'
+    margin:{t:48,r:10,b:50,l:55},
+    legend:{orientation:'h', y:1.12, x:1, xanchor:'right', yanchor:'bottom'},
+    paper_bgcolor:'rgba(0,0,0,0)', plot_bgcolor:'rgba(0,0,0,0)'
   }, {responsive:true, displayModeBar:false});
 
   const sorted = [...ok].sort((a,b)=>String(a.ead_date).localeCompare(String(b.ead_date)));

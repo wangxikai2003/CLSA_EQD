@@ -19,9 +19,10 @@ git switch -c cursor/<task-id> origin/main
 
 1. 在 PR 标题标明 lane：`[qis]` `[corr]` `[exotic]` `[market]` `[platform]`。
 2. 只改本 lane 的路径。越界改动在 PR 正文写 **Cross-lane**，并由 platform 负责合并。
-3. **禁止 `git stash` 跨分支搬功能。** 未完成的工作 push 到 `wip/<task-id>`。
+3. **禁止 `git stash` 跨分支搬功能。** 未完成的工作 push 到 `wip/<task-id>`。`./deploy.sh` 在 stash 非空时会拒绝部署（`ALLOW_STASH_DEPLOY=1` 可强行覆盖）。
 4. 合并前本地必跑：`npm run build` 与 `PYTHONPATH=backend pytest backend/tests -q`。
 5. 同时只允许一个部署执行者。其它 agent 只开 PR。部署后 `./deploy.sh` 会对新 revision 打 tag 做 smoke，失败则**不切流量**。
+6. **部署前必须把仍活着的功能 tip 合进 `main`。** 只改 `App.tsx` / logo / 顶栏就从 `main` 发布，会把仍停在 `cursor/<task>`、尚未合入的 Event/QIS 等提交从线上挤掉。`./deploy.sh` 会扫描近 3 天有更新、且含应用源码差异的 `origin/cursor/*` tip；发现未合入则拒绝（`ALLOW_UNMERGED_REMOTES=1` 可强行覆盖）。
 
 ## 模块所有权
 

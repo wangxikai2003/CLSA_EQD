@@ -32,6 +32,69 @@ if [[ "$BRANCH" != "main" && "${ALLOW_NON_MAIN_DEPLOY:-}" != "1" ]]; then
   exit 1
 fi
 
+# --- AGENTS.md hard gates (text-only rules previously failed to stop regressions) ---
+# 1) Never deploy while a stash exists: stash+checkout is how Event tip work was
+#    left off main while a logo/QIS deploy shipped from an older tip.
+if [[ -n "$(git stash list 2>/dev/null || true)" && "${ALLOW_STASH_DEPLOY:-}" != "1" ]]; then
+  echo "Refusing to deploy: git stash is not empty."
+  echo "AGENTS.md forbids stash-as-transport. Commit/push WIP to wip/<task>, drop or apply the stash, or set ALLOW_STASH_DEPLOY=1."
+  git stash list | head -20
+  exit 1
+fi
+
+# 2) Refuse if a recently-updated origin/cursor/* tip still has unmerged app-source
+#    commits (the Event tab rollback mode: feature lived only on cursor/VST-111).
+if [[ "${ALLOW_UNMERGED_REMOTES:-}" != "1" ]]; then
+  git fetch origin --prune --quiet 2>/dev/null || true
+  _unmerged=()
+  _cutoff_epoch="$(python3 - <<'PY'
+import time
+print(int(time.time()) - 3 * 24 * 3600)
+PY
+)"
+  while IFS=$'\t' read -r ref epoch; do
+    [[ -z "${ref:-}" ]] && continue
+    branch="${ref#refs/remotes/origin/}"
+    case "$branch" in
+      main|HEAD|cursor/HEAD) continue ;;
+      cursor/*) ;;
+      *) continue ;;
+    esac
+    [[ "${epoch:-0}" -lt "${_cutoff_epoch}" ]] && continue
+    # `git cherry` marks patch-equivalent commits with '-'; only '+' means
+    # content still missing from main (survives cherry-pick SHA mismatch).
+    _pending="$(git cherry HEAD "$ref" 2>/dev/null | awk '/^\+/ {print $2}' || true)"
+    [[ -z "${_pending}" ]] && continue
+    _hit_files=""
+    _hit_commits=""
+    while IFS= read -r _sha; do
+      [[ -z "${_sha}" ]] && continue
+      _touch="$(git diff-tree --no-commit-id --name-only -r "$_sha" -- \
+        App.tsx components public backend services index.html index.tsx 2>/dev/null || true)"
+      if [[ -n "${_touch}" ]]; then
+        _hit_commits+="${_sha}"$'\n'
+        _hit_files+="${_touch}"$'\n'
+      fi
+    done <<< "${_pending}"
+    if [[ -n "${_hit_commits}" ]]; then
+      _unmerged+=("$branch")
+      echo "==> unmerged recent tip: origin/$branch"
+      echo "$_hit_commits" | awk 'NF{print}' | while read -r _sha; do
+        git log -1 --oneline "$_sha"
+      done
+      echo "$_hit_files" | awk 'NF && !seen[$0]++' | head -20
+      echo
+    fi
+  done < <(git for-each-ref --format='%(refname)\t%(committerdate:unix)' refs/remotes/origin/cursor 2>/dev/null || true)
+
+  if ((${#_unmerged[@]})); then
+    echo "Refusing to deploy: recent origin/cursor/* tips have app-source commits not in main."
+    echo "Merge/cherry-pick them first (this is how Event tab changes were dropped), or set ALLOW_UNMERGED_REMOTES=1."
+    printf '  - %s\n' "${_unmerged[@]}"
+    exit 1
+  fi
+fi
+
 if [[ ! -f data/cffex_vol.sqlite ]]; then
   echo "Missing data/cffex_vol.sqlite (not in git; ~150MB local copy)."
   echo "From the parent vol_trading repo (one level up, not this git root):"
