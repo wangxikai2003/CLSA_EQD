@@ -19,6 +19,7 @@ from .interfaces import (
     ExpiryVariancePoint,
     ModelFreeSVIWingExtractor,
     ORATSPowerLawMultiEventStripper,
+    RuleBased5xVolStripper,
     StrippingResult,
 )
 from .wls_strip import TermStructureResult, fit_wls_term_structure, strip_earnings_from_chain
@@ -37,6 +38,7 @@ __all__ = [
     "ExpiryVariancePoint",
     "ModelFreeSVIWingExtractor",
     "ORATSPowerLawMultiEventStripper",
+    "RuleBased5xVolStripper",
     "StrippingResult",
     "TermStructureResult",
     "TradingCalendar",

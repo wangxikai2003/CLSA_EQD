@@ -338,27 +338,55 @@ def classify_expiries(
     next_ead_date: date | None,
     next_ead_timing: str | None,
     calendar: TradingCalendar,
+    *,
+    allow_multi_ead: bool = False,
+    upcoming_eads: Sequence[date | datetime | tuple[date, str] | dict] | None = None,
+    max_events: int = 4,
 ) -> pd.DataFrame:
-    """Build per-expiry T_eff, D indicator, and retention flags.
+    """Build per-expiry T_eff, D / d_vector indicators, and retention flags.
 
     Filters:
-    - drop expiries that cross the *next* earnings event (τ_{j+1})
-    - drop post-event expiries with remaining effective session-days < 1.0
+    - by default drop expiries that cross the *next* earnings event (τ_{j+1})
+    - when ``allow_multi_ead=True``, keep those expiries (multi-event strip)
+    - always drop post-first-event expiries with remaining effective session-days < 1.0
     """
     cfg = calendar.config
-    event_ts = event_timestamp(ead_date, ead_timing)
-    next_event_ts = (
+    quote_ts = _ensure_et(quote_ts)
+
+    event_specs: list[tuple[date, str]] = [(_as_date(ead_date), str(ead_timing or "AMC"))]
+    if upcoming_eads:
+        for item in upcoming_eads:
+            if isinstance(item, dict):
+                d = _as_date(item.get("ead_date") or item.get("date"))
+                t = str(item.get("ead_timing") or item.get("timing") or "AMC")
+            elif isinstance(item, tuple) and len(item) >= 1:
+                d = _as_date(item[0])
+                t = str(item[1]) if len(item) > 1 else "AMC"
+            else:
+                d = _as_date(item)  # type: ignore[arg-type]
+                t = "AMC"
+            if d <= event_specs[0][0]:
+                continue
+            if all(d != existing[0] for existing in event_specs):
+                event_specs.append((d, t))
+    elif next_ead_date is not None:
+        nd = _as_date(next_ead_date)
+        if nd > event_specs[0][0]:
+            event_specs.append((nd, str(next_ead_timing or "AMC")))
+
+    event_specs = event_specs[: max(1, int(max_events))]
+    event_ts_list = [event_timestamp(d, t) for d, t in event_specs]
+    event_ts = event_ts_list[0]
+    next_event_ts = event_ts_list[1] if len(event_ts_list) > 1 else (
         event_timestamp(next_ead_date, next_ead_timing or "AMC")
         if next_ead_date is not None
         else None
     )
-    quote_ts = _ensure_et(quote_ts)
 
     rows: list[dict] = []
     for exp in expirations:
         exp_d = _as_date(exp)
         if not calendar.is_trading_day(exp_d):
-            # Options typically expire on trading days; snap to previous close.
             try:
                 exp_d = calendar.prev_trading_day(exp_d + timedelta(days=1))
             except ValueError:
@@ -368,28 +396,35 @@ def classify_expiries(
             continue
 
         crosses_next = bool(next_event_ts is not None and exp_ts > next_event_ts)
-        d_flag = int(exp_ts > event_ts)
+        d_vector = [int(exp_ts > ets) for ets in event_ts_list]
+        d_flag = int(d_vector[0]) if d_vector else 0
         t_eff = effective_variance_time_years(quote_ts, exp_ts, calendar)
+        cal_days = max((exp_d - quote_ts.date()).days, 0)
+        t_calendar = cal_days / 365.0
         post_w = (
             effective_variance_weight(max(quote_ts, event_ts), exp_ts, calendar)
             if d_flag == 1
             else float("nan")
         )
-        # Session-day units: divide by w_session (=1.0).
         post_session_days = (
             post_w / cfg.w_session if d_flag == 1 and cfg.w_session > 0 else float("nan")
         )
         too_near = bool(
             d_flag == 1 and post_session_days < cfg.min_post_event_session_days
         )
-        keep = (not crosses_next) and (not too_near) and np.isfinite(t_eff) and t_eff > 0
+        keep = (not too_near) and np.isfinite(t_eff) and t_eff > 0
+        if not allow_multi_ead:
+            keep = keep and (not crosses_next)
 
         rows.append(
             {
                 "expiration": exp_d,
                 "expiration_ts": exp_ts,
                 "t_eff": t_eff,
+                "t_calendar": t_calendar,
+                "calendar_days": cal_days,
                 "D": d_flag,
+                "d_vector": d_vector,
                 "post_event_session_days": post_session_days,
                 "crosses_next_ead": crosses_next,
                 "too_near_post_event": too_near,
@@ -397,21 +432,22 @@ def classify_expiries(
             }
         )
 
+    cols = [
+        "expiration",
+        "expiration_ts",
+        "t_eff",
+        "t_calendar",
+        "calendar_days",
+        "D",
+        "d_vector",
+        "post_event_session_days",
+        "crosses_next_ead",
+        "too_near_post_event",
+        "keep",
+    ]
     if not rows:
-        return pd.DataFrame(
-            columns=[
-                "expiration",
-                "expiration_ts",
-                "t_eff",
-                "D",
-                "post_event_session_days",
-                "crosses_next_ead",
-                "too_near_post_event",
-                "keep",
-            ]
-        )
-    out = pd.DataFrame(rows).sort_values("expiration").reset_index(drop=True)
-    return out
+        return pd.DataFrame(columns=cols)
+    return pd.DataFrame(rows).sort_values("expiration").reset_index(drop=True)
 
 
 def _as_date(x: date | datetime | pd.Timestamp | str) -> date:

@@ -28,7 +28,7 @@ from .interfaces import (
     ATMInterpolatedExtractor,
     BaseStrikeVarianceExtractor,
     BaseTermStructureStripper,
-    DubinskyBoundedWLSStripper,
+    ORATSPowerLawMultiEventStripper,
 )
 from .wls_strip import TermStructureResult, strip_earnings_from_chain
 
@@ -38,6 +38,8 @@ def is_inverted_ok_status(status: str | None) -> bool:
     if not status:
         return False
     if "NON_INVERTED" in status:
+        return False
+    if "MISSING_" in status or "INSUFFICIENT" in status or status.startswith("NO_"):
         return False
     return status.startswith("OK")
 
@@ -212,12 +214,69 @@ def add_historical_benchmarks(
     return df
 
 
+def _upcoming_eads_for_ticker(
+    events: pd.DataFrame,
+    ticker: str,
+    ead_date: date,
+    *,
+    max_events: int = 4,
+) -> list[tuple[date, str]]:
+    """Point-in-time upcoming EADs for ticker including the current event as first."""
+    sub = events.loc[events["ticker"].astype(str).str.upper() == str(ticker).upper()].copy()
+    if sub.empty:
+        return []
+    sub["ead_date"] = pd.to_datetime(sub["ead_date"]).dt.date
+    sub = sub.sort_values("ead_date")
+    rows = []
+    for _, r in sub.iterrows():
+        d = r["ead_date"]
+        if d < ead_date:
+            continue
+        timing = str(r.get("ead_timing", "AMC") or "AMC")
+        rows.append((d, timing))
+        if len(rows) >= max_events:
+            break
+    return rows
+
+
+def _flatten_strip_diagnostics(diag: dict[str, Any] | None) -> dict[str, Any]:
+    """Lift key diagnostics onto the panel row for payload / UI."""
+    if not diag:
+        return {}
+    out: dict[str, Any] = {}
+    for key in (
+        "alpha_inf",
+        "gamma_slope",
+        "multi_betas",
+        "num_events_covered",
+        "upcoming_eads",
+        "curve_points",
+        "s0",
+        "s1",
+        "T0",
+        "T1",
+        "s_daily_1d",
+        "event_vol_5s",
+        "s_annual",
+        "bridge",
+        "exp_T0",
+        "exp_T1",
+        "total_var_T0",
+        "total_var_T1",
+        "bg_var_segment",
+        "event_var_jump",
+    ):
+        if key in diag:
+            out[key] = diag[key]
+    return out
+
+
 @dataclass
 class EarningsBacktestEngine:
     """DI entry-point: extractor + stripper are swappable via interfaces."""
 
     extractor: BaseStrikeVarianceExtractor = field(default_factory=ATMInterpolatedExtractor)
-    stripper: BaseTermStructureStripper = field(default_factory=DubinskyBoundedWLSStripper)
+    stripper: BaseTermStructureStripper = field(default_factory=ORATSPowerLawMultiEventStripper)
     config: BacktestConfig = field(default_factory=BacktestConfig)
 
     def run(
@@ -227,15 +286,14 @@ class EarningsBacktestEngine:
         stock_prices_df: pd.DataFrame,
         rates_df: pd.DataFrame | None = None,
     ) -> pd.DataFrame:
-        # Active path still uses strip_earnings_from_chain (ATM panel + DubinskyBoundedWLS).
-        # Extractor/stripper are retained on the engine for future model switching.
-        _ = (self.extractor, self.stripper)
         return run_earnings_vrp_backtest(
             options_df,
             events_df,
             stock_prices_df,
             rates_df,
             config=self.config,
+            stripper=self.stripper,
+            extractor=self.extractor,
         )
 
 
@@ -246,9 +304,13 @@ def run_earnings_vrp_backtest(
     rates_df: pd.DataFrame | None = None,
     *,
     config: BacktestConfig | None = None,
+    stripper: BaseTermStructureStripper | None = None,
+    extractor: BaseStrikeVarianceExtractor | None = None,
 ) -> pd.DataFrame:
-    """Full event-panel construction (ex-ante bounded WLS + ex-post C2C)."""
+    """Full event-panel construction (ex-ante strip + ex-post C2C)."""
     cfg = config or BacktestConfig()
+    active_stripper = stripper or ORATSPowerLawMultiEventStripper()
+    _ = extractor  # ATM path still uses build_expiry_atm_panel; extractor reserved
     events = normalize_events(events_df)
     prices = normalize_stock_panel(stock_prices_df)
     options = options_df.copy()
@@ -273,10 +335,27 @@ def run_earnings_vrp_backtest(
     aligned = align_events_df(
         events, prices, calendar=calendar, config=cfg.alignment
     )
+    # Chronological per ticker so ORATS can use rolling realized-event-variance prior.
+    aligned = sorted(aligned, key=lambda e: (str(e.ticker), e.ead_date))
 
+    hist_re2: dict[str, list[float]] = {}
+    cross_re2: list[float] = []
     rows: list[dict[str, Any]] = []
+    max_events = int(getattr(active_stripper, "max_events", 4))
+
     for ev in aligned:
         spot = _price_on(prices, ev.ticker, ev.t0, "close")
+        upcoming = _upcoming_eads_for_ticker(
+            events, ev.ticker, ev.ead_date, max_events=max_events
+        )
+        ticker_hist = hist_re2.get(str(ev.ticker), [])
+        if ticker_hist:
+            beta_prior = float(np.mean(ticker_hist))
+        elif cross_re2:
+            beta_prior = float(np.mean(cross_re2))
+        else:
+            beta_prior = None
+
         strip: TermStructureResult = strip_earnings_from_chain(
             options,
             ticker=ev.ticker,
@@ -287,9 +366,12 @@ def run_earnings_vrp_backtest(
             calendar=calendar,
             next_ead_date=ev.next_ead_date,
             next_ead_timing=ev.next_ead_timing,
+            upcoming_eads=upcoming,
             rates_df=rates_df,
             ex_div_date=ev.ex_div_date,
             atm_config=cfg.atm,
+            stripper=active_stripper,
+            beta_prior=beta_prior,
         )
         realised = realized_moves(
             prices,
@@ -303,7 +385,10 @@ def run_earnings_vrp_backtest(
         re = realised["realised_earning_move"]
         signed = realised["signed_return"]
 
-        # Non-inverted / zero-IE → surprise must be NaN (never 0 or inf).
+        if np.isfinite(re):
+            hist_re2.setdefault(str(ev.ticker), []).append(float(re) ** 2)
+            cross_re2.append(float(re) ** 2)
+
         if not np.isfinite(ie) or ie <= IE_EPS:
             surprise = float("nan")
             erp = (
@@ -315,7 +400,6 @@ def run_earnings_vrp_backtest(
             surprise = float(re / ie) if np.isfinite(re) else float("nan")
             erp = float(ie - re) if np.isfinite(re) else float("nan")
 
-        # StdMove uses ΔT_eff(t0,t1), not a hardcoded /252.
         dt_eff = c2c_delta_t_eff(calendar, ev.t0, ev.t1)
         denom = float("nan")
         if np.isfinite(ie) and np.isfinite(alpha) and np.isfinite(dt_eff):
@@ -325,36 +409,36 @@ def run_earnings_vrp_backtest(
             if np.isfinite(signed) and np.isfinite(denom) and denom > 0
             else float("nan")
         )
-        rows.append(
-            {
-                "ticker": ev.ticker,
-                "ead_date": ev.ead_date,
-                "ead_timing": ev.ead_timing,
-                "ead_timing_raw": ev.ead_timing_raw,
-                "timing_inferred": ev.timing_inferred,
-                "timing_notes": ev.timing_notes,
-                "t0": ev.t0,
-                "t1": ev.t1,
-                "delta_t_eff": dt_eff,
-                "spot_t0": spot,
-                "implied_earning_move": ie,
-                "background_vol": strip.background_vol,
-                "alpha_bg_var": alpha,
-                "beta_jump_var": strip.beta_jump_var,
-                "beta_tstat": strip.beta_tstat,
-                "r_squared": strip.r_squared,
-                "num_expiries": strip.num_expiries,
-                "max_std_resid": strip.max_std_resid,
-                "max_resid_expiry": strip.max_resid_expiry,
-                "wls_status": strip.status,
-                "alpha_floor_hit": strip.alpha_floor_hit,
-                "calendar_source": strip.calendar_source,
-                **realised,
-                "earning_risk_premium": erp,
-                "surprise_ratio": surprise,
-                "std_move": std_move,
-            }
-        )
+        row = {
+            "ticker": ev.ticker,
+            "ead_date": ev.ead_date,
+            "ead_timing": ev.ead_timing,
+            "ead_timing_raw": ev.ead_timing_raw,
+            "timing_inferred": ev.timing_inferred,
+            "timing_notes": ev.timing_notes,
+            "t0": ev.t0,
+            "t1": ev.t1,
+            "delta_t_eff": dt_eff,
+            "spot_t0": spot,
+            "implied_earning_move": ie,
+            "background_vol": strip.background_vol,
+            "alpha_bg_var": alpha,
+            "beta_jump_var": strip.beta_jump_var,
+            "beta_tstat": strip.beta_tstat,
+            "r_squared": strip.r_squared,
+            "num_expiries": strip.num_expiries,
+            "max_std_resid": strip.max_std_resid,
+            "max_resid_expiry": strip.max_resid_expiry,
+            "wls_status": strip.status,
+            "alpha_floor_hit": strip.alpha_floor_hit,
+            "calendar_source": strip.calendar_source,
+            **realised,
+            "earning_risk_premium": erp,
+            "surprise_ratio": surprise,
+            "std_move": std_move,
+            **_flatten_strip_diagnostics(strip.diagnostics),
+        }
+        rows.append(row)
 
     panel = pd.DataFrame(rows)
     if panel.empty:

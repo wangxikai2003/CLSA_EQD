@@ -19,9 +19,15 @@ from earnings_term_structure.interfaces import (
     ExpiryVariancePoint,
     ModelFreeSVIWingExtractor,
     ORATSPowerLawMultiEventStripper,
+    RuleBased5xVolStripper,
     StrippingResult,
 )
-from earnings_term_structure.wls_strip import fit_bounded_wls_from_points, fit_wls_term_structure
+from earnings_term_structure.wls_strip import (
+    fit_bounded_wls_from_points,
+    fit_orats_power_law_multi_event,
+    fit_rule_based_5x_vol,
+    fit_wls_term_structure,
+)
 from earnings_term_structure.earnings_vrp_backtest import (
     generate_vrp_report,
     is_inverted_ok_status,
@@ -122,8 +128,127 @@ def test_abc_plugin_type_checks():
 
     with pytest.raises(NotImplementedError):
         ModelFreeSVIWingExtractor().extract_expiry_variance(pd.DataFrame(), 1.0, 0.1, False)
-    with pytest.raises(NotImplementedError):
-        ORATSPowerLawMultiEventStripper().strip_earnings_variance([], [])
+    # Empty ORATS strip → insufficient expiries (implemented, not a stub).
+    empty = ORATSPowerLawMultiEventStripper().strip_earnings_variance([], [])
+    assert empty.status == "INSUFFICIENT_EXPIRIES"
+    assert issubclass(RuleBased5xVolStripper, BaseTermStructureStripper)
+
+
+def _orats_synth_points() -> list[ExpiryVariancePoint]:
+    """Synthetic multi-event curve: α=0.04, γ=0.002, β1=0.004, β2=0.003."""
+    alpha, gamma, b1, b2 = 0.04, 0.002, 0.004, 0.003
+    rows = []
+    specs = [
+        (date(2025, 1, 10), 0.04, [1, 0]),
+        (date(2025, 1, 24), 0.08, [1, 0]),
+        (date(2025, 2, 21), 0.16, [1, 0]),
+        (date(2025, 4, 18), 0.30, [1, 1]),
+        (date(2025, 5, 16), 0.40, [1, 1]),
+        (date(2025, 7, 18), 0.55, [1, 1]),
+    ]
+    for exp, t, dv in specs:
+        var = alpha + gamma * (t**-0.5) + dv[0] * b1 / t + dv[1] * b2 / t
+        rows.append(
+            ExpiryVariancePoint(
+                expiration=exp,
+                t_eff=t,
+                D=dv[0],
+                variance=var,
+                weight=1.0,
+                atm_iv=float(np.sqrt(var)),
+                metadata={"d_vector": dv, "t_calendar": t, "iv_spread": 0.01},
+            )
+        )
+    return rows
+
+
+def test_orats_recovers_front_beta():
+    pts = _orats_synth_points()
+    strip = fit_orats_power_law_multi_event(
+        pts,
+        [date(2025, 1, 8), date(2025, 4, 1)],
+        beta_prior=0.0035,
+    )
+    assert strip.status.startswith("OK")
+    assert strip.implied_earning_move == pytest.approx(0.063, abs=0.02)  # sqrt(0.004)≈0.063
+    assert strip.diagnostics["num_events_covered"] >= 1
+    assert len(strip.diagnostics["curve_points"]) == len(pts)
+
+
+def test_rule_5x_closed_form_and_fallback():
+    # Identified bridge with real T0/T1
+    s = 0.25
+    T0, T1 = 0.02, 0.05
+    s0 = s  # pre: only background
+    # total_var_T1 = s0^2*T0 + s^2*(T1-T0+24/365)
+    total1 = (s0**2) * T0 + (s**2) * (T1 - T0 + 24 / 365)
+    s1 = float(np.sqrt(total1 / T1))
+    pts = [
+        ExpiryVariancePoint(
+            expiration=date(2025, 1, 10),
+            t_eff=T0,
+            D=0,
+            variance=s0**2,
+            weight=1.0,
+            atm_iv=s0,
+            metadata={"t_calendar": T0, "post_event_session_days": np.nan, "crosses_next_ead": False},
+        ),
+        ExpiryVariancePoint(
+            expiration=date(2025, 1, 24),
+            t_eff=T1,
+            D=1,
+            variance=s1**2,
+            weight=1.0,
+            atm_iv=s1,
+            metadata={"t_calendar": T1, "post_event_session_days": 5.0, "crosses_next_ead": False},
+        ),
+    ]
+    strip = fit_rule_based_5x_vol(pts)
+    assert strip.status == "OK_RULE_5X"
+    assert strip.background_vol == pytest.approx(s, rel=1e-3)
+    assert strip.implied_earning_move == pytest.approx(5 * s / np.sqrt(365), rel=1e-3)
+    assert 0.01 <= strip.diagnostics["s_daily_1d"] <= 0.03
+    assert 0.05 <= strip.implied_earning_move <= 0.15
+    assert 0.20 <= strip.background_vol <= 0.50
+
+    # Synthetic T0 fallback (AMC-at-close, no D=0)
+    only_post = [
+        ExpiryVariancePoint(
+            expiration=date(2025, 1, 24),
+            t_eff=T1,
+            D=1,
+            variance=s1**2,
+            weight=1.0,
+            atm_iv=s1,
+            metadata={"t_calendar": T1, "post_event_session_days": 5.0, "crosses_next_ead": False},
+        )
+    ]
+    strip2 = fit_rule_based_5x_vol(only_post)
+    assert strip2.status == "OK_RULE_5X"
+    assert strip2.diagnostics.get("t0_synthetic") is True
+
+    missing = fit_rule_based_5x_vol(
+        [
+            ExpiryVariancePoint(
+                expiration=date(2025, 1, 10),
+                t_eff=0.02,
+                D=0,
+                variance=0.04,
+                weight=1.0,
+                atm_iv=0.2,
+                metadata={"t_calendar": 0.02},
+            )
+        ]
+    )
+    assert missing.status == "MISSING_T0_OR_T1"
+
+
+def test_status_helpers_include_new_ok_flags():
+    assert is_inverted_ok_status("OK_RULE_5X")
+    assert is_inverted_ok_status("OK_LOW_DOF")
+    assert is_inverted_ok_status("OK+ALPHA_FLOOR_HIT")
+    assert not is_inverted_ok_status("MISSING_T0_OR_T1")
+    assert not is_inverted_ok_status("INSUFFICIENT_EXPIRIES")
 
 
 def test_panel_fit_alpha_units_annualized():

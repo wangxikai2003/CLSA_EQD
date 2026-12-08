@@ -2,11 +2,14 @@
 
 Active implementations:
   - ATMInterpolatedExtractor
+  - ORATSPowerLawMultiEventStripper (default)
+  - RuleBased5xVolStripper
+
+Legacy:
   - DubinskyBoundedWLSStripper
 
-Reserved (stubs only — do not implement yet):
+Reserved (stubs):
   - ModelFreeSVIWingExtractor
-  - ORATSPowerLawMultiEventStripper
 """
 
 from __future__ import annotations
@@ -89,6 +92,9 @@ class BaseStrikeVarianceExtractor(ABC):
 class BaseTermStructureStripper(ABC):
     """Term-structure model that strips single-event (or multi-event) jump variance."""
 
+    allow_multi_ead: bool = False
+    max_events: int = 1
+
     @abstractmethod
     def strip_earnings_variance(
         self,
@@ -120,7 +126,6 @@ class ATMInterpolatedExtractor(BaseStrikeVarianceExtractor):
             put_only=bool(has_ex_div),
             config=self._cfg,
         )
-        # expiration filled by caller when assembling the panel
         return ExpiryVariancePoint(
             expiration=date.min,
             t_eff=float(t_eff),
@@ -138,7 +143,10 @@ class ATMInterpolatedExtractor(BaseStrikeVarianceExtractor):
 
 
 class DubinskyBoundedWLSStripper(BaseTermStructureStripper):
-    """Active Method 3: σ²(T)=α+β(D/T_eff) with physically bounded WLS."""
+    """Legacy Method 3: σ²(T)=α+β(D/T_eff) with physically bounded WLS."""
+
+    allow_multi_ead = False
+    max_events = 1
 
     def __init__(
         self,
@@ -154,7 +162,7 @@ class DubinskyBoundedWLSStripper(BaseTermStructureStripper):
         expiry_points: Sequence[ExpiryVariancePoint],
         upcoming_eads: Sequence[datetime | date],
     ) -> StrippingResult:
-        _ = upcoming_eads  # reserved for multi-event strippers
+        _ = upcoming_eads
         from .wls_strip import fit_bounded_wls_from_points
 
         return fit_bounded_wls_from_points(
@@ -162,6 +170,64 @@ class DubinskyBoundedWLSStripper(BaseTermStructureStripper):
             alpha_floor=self.alpha_floor,
             beta_floor=self.beta_floor,
         )
+
+
+class ORATSPowerLawMultiEventStripper(BaseTermStructureStripper):
+    """σ²_ATM(T)=α_∞ + γ·T^{-0.5} + (1/T)·Σ D_m·β_m (bounded ridge WLS)."""
+
+    allow_multi_ead = True
+    max_events = 4
+
+    def __init__(
+        self,
+        *,
+        alpha_floor: float = ALPHA_BG_VAR_FLOOR,
+        kappa: float = 0.5,
+        lambda_gamma: float = 1e-4,
+        lambda_beta: float = 1e-2,
+        beta_prior: float | None = None,
+        max_events: int = 4,
+    ) -> None:
+        self.alpha_floor = float(alpha_floor)
+        self.kappa = float(kappa)
+        self.lambda_gamma = float(lambda_gamma)
+        self.lambda_beta = float(lambda_beta)
+        self.beta_prior = beta_prior
+        self.max_events = int(max_events)
+
+    def strip_earnings_variance(
+        self,
+        expiry_points: Sequence[ExpiryVariancePoint],
+        upcoming_eads: Sequence[datetime | date],
+    ) -> StrippingResult:
+        from .wls_strip import fit_orats_power_law_multi_event
+
+        return fit_orats_power_law_multi_event(
+            expiry_points,
+            upcoming_eads,
+            alpha_floor=self.alpha_floor,
+            kappa=self.kappa,
+            lambda_gamma=self.lambda_gamma,
+            lambda_beta=self.lambda_beta,
+            beta_prior=self.beta_prior,
+            max_events=self.max_events,
+        )
+
+
+class RuleBased5xVolStripper(BaseTermStructureStripper):
+    """Two-point rule: event day vol = 5× daily background vol."""
+
+    allow_multi_ead = False
+    max_events = 1
+
+    def strip_earnings_variance(
+        self,
+        expiry_points: Sequence[ExpiryVariancePoint],
+        upcoming_eads: Sequence[datetime | date],
+    ) -> StrippingResult:
+        from .wls_strip import fit_rule_based_5x_vol
+
+        return fit_rule_based_5x_vol(expiry_points, upcoming_eads)
 
 
 class ModelFreeSVIWingExtractor(BaseStrikeVarianceExtractor):
@@ -177,18 +243,4 @@ class ModelFreeSVIWingExtractor(BaseStrikeVarianceExtractor):
         raise NotImplementedError(
             "ModelFreeSVIWingExtractor is reserved for a future release "
             "(SVI smile + Bakshi–Kapadia–Madan / VIX static replication)."
-        )
-
-
-class ORATSPowerLawMultiEventStripper(BaseTermStructureStripper):
-    """Reserved: ORATS-style sloping background + multi-EAD strip (not implemented)."""
-
-    def strip_earnings_variance(
-        self,
-        expiry_points: Sequence[ExpiryVariancePoint],
-        upcoming_eads: Sequence[datetime | date],
-    ) -> StrippingResult:
-        raise NotImplementedError(
-            "ORATSPowerLawMultiEventStripper is reserved for a future release "
-            "(power-law background vol + joint multi-event IE strip)."
         )

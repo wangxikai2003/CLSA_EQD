@@ -1,4 +1,6 @@
 import React, { useEffect, useMemo, useState } from 'react';
+import { useSyncAgentContext } from '../../hooks/useSyncAgentContext';
+import AskAiButton from '../agent/AskAiButton';
 import {
   ResponsiveContainer,
   ScatterChart,
@@ -11,6 +13,8 @@ import {
   Legend,
   BarChart,
   Bar,
+  Line,
+  ComposedChart,
   ReferenceLine,
   Cell,
 } from 'recharts';
@@ -20,6 +24,30 @@ const PAYLOAD_URL = '/event-driven/dashboard_payload.json';
 const HTML_URL = '/event-driven/earnings_vrp_dashboard.html';
 
 type StatusFilter = 'INVERTED' | 'ALL' | 'NON_INVERTED';
+type ModeKey = 'orats' | 'rule_5x';
+
+interface CurvePoint {
+  expiration: string;
+  t_eff: number;
+  obs_iv: number;
+  bg_iv: number;
+  fitted_iv: number;
+  weight: number;
+  d_vector?: number[];
+}
+
+interface Bridge {
+  T0: number;
+  T1: number;
+  s0: number;
+  s1: number;
+  total_var_T0: number;
+  total_var_T1: number;
+  bg_var_segment: number;
+  event_var_jump: number;
+  s_daily_1d: number;
+  event_vol_5s: number;
+}
 
 interface PanelRow {
   ticker: string;
@@ -30,19 +58,26 @@ interface PanelRow {
   wls_status?: string;
   implied_earning_move?: number | null;
   realised_earning_move?: number | null;
-  realised_idio_move?: number | null;
   earning_risk_premium?: number | null;
   surprise_ratio?: number | null;
   std_move?: number | null;
   background_vol?: number | null;
   alpha_bg_var?: number | null;
   beta_jump_var?: number | null;
-  beta_tstat?: number | null;
   r_squared?: number | null;
   num_expiries?: number | null;
-  delta_t_eff?: number | null;
-  alpha_floor_hit?: boolean;
-  calendar_source?: string;
+  alpha_inf?: number | null;
+  gamma_slope?: number | null;
+  num_events_covered?: number | null;
+  upcoming_eads?: string[];
+  curve_points?: CurvePoint[];
+  s0?: number | null;
+  s1?: number | null;
+  T0?: number | null;
+  T1?: number | null;
+  s_daily_1d?: number | null;
+  event_vol_5s?: number | null;
+  bridge?: Bridge | null;
 }
 
 interface TickerSummary {
@@ -53,165 +88,76 @@ interface TickerSummary {
   mean_realised_earning_move?: number | null;
   mean_earning_risk_premium?: number | null;
   win_rate?: number | null;
-  mean_background_vol?: number | null;
   mean_r2?: number | null;
   std_std_move?: number | null;
+}
+
+interface ModePayload {
+  label?: string;
+  description?: string;
+  report?: { full_sample?: Record<string, number | null | undefined> };
+  ticker_summary: TickerSummary[];
+  panel: PanelRow[];
+  algorithms?: Record<string, string>;
+  n_tickers?: number;
+  n_events?: number;
 }
 
 interface Payload {
   generated_at?: string;
   universe_note?: string;
+  active_default?: ModeKey;
   n_tickers?: number;
   n_events?: number;
-  model?: { active?: string; coming_soon?: string[] };
-  report?: {
-    full_sample?: Record<string, number | null | undefined>;
-    inverted_only?: boolean;
-  };
-  ticker_summary: TickerSummary[];
-  panel: PanelRow[];
+  modes?: Partial<Record<ModeKey, ModePayload>>;
+  // back-compat
+  ticker_summary?: TickerSummary[];
+  panel?: PanelRow[];
   algorithms?: Record<string, string>;
+  report?: { full_sample?: Record<string, number | null | undefined> };
+  model?: { active?: string };
 }
 
 const NAVY = '#000066';
 const GOLD = '#EAB308';
 const MUTED = '#94a3b8';
 const ROSE = '#dc2626';
-
-const GLOSSARY: { group: string; rows: { term: string; formula: string }[] }[] = [
-  {
-    group: 'Status Filters',
-    rows: [
-      {
-        term: 'OK Inverted Only',
-        formula:
-          'Default. Keeps successful inverted strips (OK / OK_TWO_POINT, optionally +ALPHA_FLOOR_HIT). Excludes OK_NON_INVERTED and fit failures so zero-IE events do not bias mean ERP / Win Rate.',
-      },
-      {
-        term: 'OK_NON_INVERTED',
-        formula:
-          'Bounded WLS yields β̂≤0 ⇒ IE=0. Surprise is NaN (never 0 or ∞). Excluded from default aggregates.',
-      },
-      {
-        term: 'ALPHA_FLOOR_HIT',
-        formula:
-          'Background variance α̂ hit the floor 0.05² (BgVol ≥ 5%). Flags leverage-seesaw protection.',
-      },
-      {
-        term: 'Win Rate (Short Vol)',
-        formula: 'P(ERP > 0) = P(IE > RE) among inverted OK events.',
-      },
-    ],
-  },
-  {
-    group: 'Event Window Alignment',
-    rows: [
-      { term: 'EAD', formula: 'Earnings announcement date (calendar day).' },
-      {
-        term: 'Timing',
-        formula: 'BMO = before the open (09:30 ET); AMC = after the close (16:00 ET).',
-      },
-      {
-        term: 't0 / t1',
-        formula:
-          'C2C endpoints. AMC: t0=EAD, t1=next session. BMO: t0=prior session, t1=EAD. Expiration timestamps are anchored at 16:00 ET so BMO on an expiry Friday still gets D=1.',
-      },
-    ],
-  },
-  {
-    group: 'Implied Earning Move (ex-ante strip)',
-    rows: [
-      {
-        term: 'Bounded WLS',
-        formula:
-          'σ²_ATM(T) = α + β·(D/T_eff). Weighted least squares with α≥0.05² (annualized) and β≥0 via scipy.optimize.lsq_linear.',
-      },
-      {
-        term: 'IE / implied_earning_move',
-        formula: '√max(β̂, 0). Single-event expected jump stdev stripped from the ATM term structure.',
-      },
-      {
-        term: 'Alpha (α) / alpha_bg_var',
-        formula:
-          'Annualized background (clean diffusive) variance — WLS intercept. Inputs σ²_ATM and T_eff are already annualized; there is no /252 inside the regression.',
-      },
-      {
-        term: 'Beta (β) / beta_jump_var',
-        formula: 'Single-event jump variance (WLS slope). Not the equity–SPY beta.',
-      },
-      {
-        term: 'BgVol / background_vol',
-        formula: '√max(α̂, 0). Annualized clean volatility stripped of the earnings jump.',
-      },
-      { term: 'β-t / R² / N_exp', formula: 'Slope t-stat, fit R², and number of expiries in the regression.' },
-    ],
-  },
-  {
-    group: 'Realised Move & Risk Premium (ex-post)',
-    rows: [
-      {
-        term: 'RE / realised_earning_move',
-        formula: 'r = ln(adj_close_t1 / adj_close_t0); RE = |r| across the aligned C2C window.',
-      },
-      {
-        term: 'RE (Idio) / realised_idio_move',
-        formula: '|r − β_SPY·r_SPY|; β_SPY = 60-day OLS vs SPY ending at t0.',
-      },
-      {
-        term: 'ERP / earning_risk_premium',
-        formula: 'IE − RE. Positive ⇒ ex-ante overpricing / favorable to short event vol.',
-      },
-      {
-        term: 'Surprise',
-        formula: 'RE / IE. NaN if IE ≤ 1e−6. Values > 1 mean realised exceeded implied.',
-      },
-      {
-        term: 'StdMove',
-        formula:
-          'r / √(IE² + max(α̂,0)·ΔT_eff(t0,t1)), where ΔT_eff is effective variance time from t0 close to t1 close (replaces hardcoded /252). Sample σ(StdMove)<1 validates positive ERP.',
-      },
-      {
-        term: 'IE / Hist RE',
-        formula: 'IE / hist_re_mean over up to 8 prior quarters (min 4) for the same ticker.',
-      },
-    ],
-  },
-];
+const EMERALD = '#059669';
 
 const isInvertedOk = (s?: string | null) =>
-  !!s && s.startsWith('OK') && !s.includes('NON_INVERTED');
+  !!s && s.startsWith('OK') && !s.includes('NON_INVERTED') && !s.includes('MISSING');
 
 const pct = (x: number | null | undefined, d = 2) =>
   x == null || !Number.isFinite(x) ? '—' : `${(100 * x).toFixed(d)}%`;
 const num = (x: number | null | undefined, d = 3) =>
-  x == null || !Number.isFinite(x) ? '—' : Number(x).toFixed(d);
-
+  x == null || !Number.isFinite(x) ? '—' : x.toFixed(d);
 const mean = (xs: number[]) => (xs.length ? xs.reduce((a, b) => a + b, 0) / xs.length : NaN);
 const stdev = (xs: number[]) => {
   if (xs.length < 2) return NaN;
   const m = mean(xs);
-  return Math.sqrt(xs.reduce((s, x) => s + (x - m) ** 2, 0) / (xs.length - 1));
+  return Math.sqrt(xs.reduce((s, v) => s + (v - m) ** 2, 0) / (xs.length - 1));
 };
 
 const Kpi: React.FC<{ label: string; value: string; hint?: string }> = ({ label, value, hint }) => (
-  <div className="bg-white border border-slate-200 rounded-lg px-3 py-2.5 min-w-[110px]">
+  <div className="bg-white border border-slate-200 rounded-lg px-3 py-2 shadow-sm min-w-[120px]">
     <div className="text-[10px] uppercase tracking-wide text-slate-500 font-bold">{label}</div>
     <div className="text-xl font-bold tabular-nums text-[#000066]">{value}</div>
     {hint ? <div className="text-[10px] text-slate-400 mt-0.5">{hint}</div> : null}
   </div>
 );
 
-const ChartCard: React.FC<{ title: string; children: React.ReactNode; note?: string }> = ({
+const ChartCard: React.FC<{ title: string; children: React.ReactNode; note?: string; tall?: boolean }> = ({
   title,
   children,
   note,
+  tall,
 }) => (
   <div className="bg-white border border-slate-200 rounded-lg p-3 shadow-sm">
     <div className="flex items-center justify-between mb-2 gap-2">
       <div className="text-xs font-bold text-[#000066]">{title}</div>
       {note ? <div className="text-[10px] text-slate-400 font-mono">{note}</div> : null}
     </div>
-    <div className="h-[280px]">{children}</div>
+    <div className={tall ? 'h-[320px]' : 'h-[280px]'}>{children}</div>
   </div>
 );
 
@@ -219,9 +165,20 @@ const EventDrivenStudyView: React.FC = () => {
   const [payload, setPayload] = useState<Payload | null>(null);
   const [err, setErr] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
+  const [mode, setMode] = useState<ModeKey>('orats');
   const [ticker, setTicker] = useState<string>('ALL');
   const [status, setStatus] = useState<StatusFilter>('INVERTED');
-  const [showAlgo, setShowAlgo] = useState(true);
+  const [showAlgo, setShowAlgo] = useState(false);
+  const [selectedKey, setSelectedKey] = useState<string | null>(null);
+
+  useSyncAgentContext({
+    viewName: 'EventDrivenStudyView',
+    moduleTag: 'event_driven',
+    activeRunId: null,
+    focusTarget: null,
+    activeParams: { mode, ticker, status },
+    kpiSummary: { loading, err: err || null },
+  });
 
   useEffect(() => {
     const ac = new AbortController();
@@ -233,7 +190,9 @@ const EventDrivenStudyView: React.FC = () => {
         return r.json() as Promise<Payload>;
       })
       .then((d) => {
-        if (!ac.signal.aborted) setPayload(d);
+        if (ac.signal.aborted) return;
+        setPayload(d);
+        setMode(d.active_default === 'rule_5x' ? 'rule_5x' : 'orats');
       })
       .catch((e) => {
         if ((e as Error)?.name === 'AbortError' || ac.signal.aborted) return;
@@ -246,14 +205,28 @@ const EventDrivenStudyView: React.FC = () => {
     return () => ac.abort();
   }, []);
 
+  const modeData: ModePayload | null = useMemo(() => {
+    if (!payload) return null;
+    if (payload.modes?.[mode]) return payload.modes[mode] as ModePayload;
+    // back-compat single-model payload
+    return {
+      label: payload.model?.active,
+      description: undefined,
+      report: payload.report,
+      ticker_summary: payload.ticker_summary || [],
+      panel: payload.panel || [],
+      algorithms: payload.algorithms,
+    };
+  }, [payload, mode]);
+
   const tickers = useMemo(() => {
-    if (!payload) return [] as string[];
-    return [...new Set(payload.panel.map((r) => r.ticker))].sort();
-  }, [payload]);
+    if (!modeData) return [] as string[];
+    return [...new Set(modeData.panel.map((r) => r.ticker))].sort();
+  }, [modeData]);
 
   const filtered = useMemo(() => {
-    if (!payload) return [] as PanelRow[];
-    return payload.panel.filter((r) => {
+    if (!modeData) return [] as PanelRow[];
+    return modeData.panel.filter((r) => {
       if (ticker !== 'ALL' && r.ticker !== ticker) return false;
       const inv = isInvertedOk(r.wls_status);
       const nonInv = !!r.wls_status && r.wls_status.includes('NON_INVERTED');
@@ -261,7 +234,7 @@ const EventDrivenStudyView: React.FC = () => {
       if (status === 'NON_INVERTED' && !nonInv) return false;
       return true;
     });
-  }, [payload, ticker, status]);
+  }, [modeData, ticker, status]);
 
   const okRows = useMemo(
     () =>
@@ -273,6 +246,27 @@ const EventDrivenStudyView: React.FC = () => {
       ),
     [filtered]
   );
+
+  const selectedEvent = useMemo(() => {
+    if (!okRows.length) return null as PanelRow | null;
+    if (selectedKey) {
+      const hit = okRows.find((r) => `${r.ticker}|${r.ead_date}` === selectedKey);
+      if (hit) return hit;
+    }
+    const pool =
+      ticker === 'ALL'
+        ? okRows
+        : okRows.filter((r) => r.ticker === ticker);
+    const sorted = [...(pool.length ? pool : okRows)].sort((a, b) =>
+      String(b.ead_date).localeCompare(String(a.ead_date))
+    );
+    return sorted[0] || null;
+  }, [okRows, selectedKey, ticker]);
+
+  useEffect(() => {
+    // Reset selection when mode/ticker changes to latest OK event.
+    setSelectedKey(null);
+  }, [mode, ticker]);
 
   const kpis = useMemo(() => {
     const ie = okRows.map((r) => r.implied_earning_move as number);
@@ -289,24 +283,47 @@ const EventDrivenStudyView: React.FC = () => {
     };
   }, [okRows]);
 
-  // Scatter convention: X = RE (C2C) %, Y = IE % — points above 45° ⇒ IE > RE (ERP > 0).
-  const scatterData = useMemo(
+  const scatterIeRe = useMemo(
     () =>
       okRows.map((r) => {
         const ie = 100 * (r.implied_earning_move as number);
         const re = 100 * (r.realised_earning_move as number);
-        return {
-          re,
-          ie,
-          erpPos: ie >= re,
-          ticker: r.ticker,
-          ead: r.ead_date,
-        };
+        return { re, ie, erpPos: ie >= re, ticker: r.ticker, ead: r.ead_date };
       }),
     [okRows]
   );
 
-  const tsData = useMemo(() => {
+  const regimeData = useMemo(
+    () =>
+      okRows
+        .filter((r) => r.background_vol != null && Number.isFinite(r.background_vol))
+        .map((r) => ({
+          bg: 100 * (r.background_vol as number),
+          ie: 100 * (r.implied_earning_move as number),
+          erpPos: (r.earning_risk_premium as number) > 0,
+          ticker: r.ticker,
+          ead: r.ead_date,
+          re: r.realised_earning_move,
+          erp: r.earning_risk_premium,
+        })),
+    [okRows]
+  );
+
+  const trackData = useMemo(() => {
+    const pool =
+      ticker === 'ALL'
+        ? okRows.filter((r) => r.ticker === (selectedEvent?.ticker || okRows[0]?.ticker))
+        : okRows.filter((r) => r.ticker === ticker);
+    return [...pool]
+      .sort((a, b) => String(a.ead_date).localeCompare(String(b.ead_date)))
+      .map((r) => ({
+        d: String(r.ead_date).slice(0, 10),
+        re: 100 * (r.realised_earning_move as number),
+        ie: 100 * (r.implied_earning_move as number),
+      }));
+  }, [okRows, ticker, selectedEvent]);
+
+  const erpBars = useMemo(() => {
     const rows = [...okRows].sort((a, b) => String(a.ead_date).localeCompare(String(b.ead_date)));
     return rows.map((r) => ({
       d: String(r.ead_date).slice(0, 10),
@@ -315,195 +332,146 @@ const EventDrivenStudyView: React.FC = () => {
     }));
   }, [okRows]);
 
-  const histData = useMemo(() => {
-    const vals = okRows.map((r) => r.surprise_ratio as number).filter((x) => Number.isFinite(x));
-    if (!vals.length) return [] as { bin: string; n: number }[];
-    const lo = Math.min(...vals);
-    const hi = Math.max(...vals);
-    const bins = 12;
-    const width = (hi - lo) / bins || 1;
-    const counts = Array.from({ length: bins }, () => 0);
-    vals.forEach((v) => {
-      let i = Math.floor((v - lo) / width);
-      if (i >= bins) i = bins - 1;
-      if (i < 0) i = 0;
-      counts[i] += 1;
-    });
-    return counts.map((n, i) => ({ bin: (lo + (i + 0.5) * width).toFixed(2), n }));
-  }, [okRows]);
+  const curveSeries = useMemo(() => {
+    const pts = selectedEvent?.curve_points || [];
+    return [...pts]
+      .filter((p) => Number.isFinite(p.t_eff))
+      .sort((a, b) => a.t_eff - b.t_eff)
+      .map((p) => ({
+        t: p.t_eff,
+        exp: String(p.expiration).slice(0, 10),
+        obs: 100 * p.obs_iv,
+        bg: 100 * p.bg_iv,
+        fit: 100 * p.fitted_iv,
+        w: p.weight,
+      }));
+  }, [selectedEvent]);
 
-  const yearlyData = useMemo(() => {
-    const by: Record<string, PanelRow[]> = {};
-    okRows.forEach((r) => {
-      const y = String(r.ead_date).slice(0, 4);
-      if (!y) return;
-      (by[y] ||= []).push(r);
-    });
-    return Object.keys(by)
-      .sort()
-      .map((y) => {
-        const rows = by[y];
-        const erp = rows.map((r) => r.earning_risk_premium as number);
-        const ie = rows.map((r) => r.implied_earning_move as number);
-        const re = rows.map((r) => r.realised_earning_move as number);
-        return {
-          year: y,
-          n: rows.length,
-          mean_ie: mean(ie),
-          mean_re: mean(re),
-          mean_erp: mean(erp),
-          win_rate: erp.filter((x) => x > 0).length / erp.length,
-          mean_erp_pct: 100 * mean(erp),
-        };
-      });
-  }, [okRows]);
-
-  const barData = useMemo(() => {
-    if (ticker !== 'ALL') {
-      return [...okRows]
-        .sort((a, b) => String(a.ead_date).localeCompare(String(b.ead_date)))
-        .map((r) => ({
-          label: String(r.ead_date).slice(5, 10),
-          beta: r.beta_jump_var,
-          r2: r.r_squared,
-        }));
-    }
-    const by: Record<string, number[]> = {};
-    okRows.forEach((r) => {
-      (by[r.ticker] ||= []).push(r.earning_risk_premium as number);
-    });
-    return Object.keys(by)
-      .sort()
-      .map((t) => ({ label: t, erp: 100 * mean(by[t]) }));
-  }, [okRows, ticker]);
+  const bridgeBars = useMemo(() => {
+    const b = selectedEvent?.bridge;
+    if (!b) return [] as { name: string; v: number; fill: string }[];
+    return [
+      { name: 'Total Var T0', v: b.total_var_T0, fill: MUTED },
+      { name: 'Bg Segment', v: b.bg_var_segment, fill: NAVY },
+      { name: 'Event Jump', v: b.event_var_jump, fill: GOLD },
+      { name: 'Total Var T1', v: b.total_var_T1, fill: EMERALD },
+    ];
+  }, [selectedEvent]);
 
   const summaryRows = useMemo(() => {
-    if (!payload) return [] as TickerSummary[];
-    if (ticker === 'ALL') return payload.ticker_summary;
-    return payload.ticker_summary.filter((r) => r.ticker === ticker);
-  }, [payload, ticker]);
+    if (!modeData) return [] as TickerSummary[];
+    if (ticker === 'ALL') return modeData.ticker_summary;
+    return modeData.ticker_summary.filter((r) => r.ticker === ticker);
+  }, [modeData, ticker]);
 
-  const modelLabel = payload?.model?.active ?? 'ATM Bounded WLS (Active)';
+  const formula =
+    modeData?.description ||
+    (mode === 'orats'
+      ? 'σ²_ATM(T) = α_∞ + γ·T^(-0.5) + (1/T)·Σ D_m·β_m'
+      : 's₁²T₁ = s₀²T₀ + s²(T₁−T₀−1/365) + (5s)²(1/365)');
 
   return (
-    <div className="space-y-4">
-      <div className="flex flex-wrap items-start justify-between gap-3">
-        <div>
-          <h2 className="text-lg font-bold text-[#000066] flex items-center gap-2">
-            <CalendarClock size={18} className="text-[#EAB308]" />
-            Event · Earnings Volatility
-          </h2>
-          <p className="text-[11px] text-slate-500 max-w-3xl mt-1">
-            Implied Earning Move (ATM Bounded WLS) vs Realised Earning Move (C2C) · NDX single-stock options ·
-            ERP / Surprise / StdMove · event-level EAD &amp; strip parameters
-          </p>
+    <div className="space-y-3">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex items-center gap-2">
+          <AskAiButton />
+          <div>
+            <div className="text-sm font-bold text-[#000066] flex items-center gap-1.5">
+              <CalendarClock className="w-4 h-4" /> Event Driven Study
+            </div>
+            <div className="text-[11px] text-slate-500">Dual-mode earnings IE vs RE (C2C)</div>
+          </div>
         </div>
-        <div className="flex flex-wrap items-center gap-2">
-          <label className="text-[10px] font-bold uppercase tracking-wide text-slate-500">
-            Model
-            <select
-              disabled
-              className="mt-1 block px-2 py-1.5 text-xs font-bold border border-slate-200 rounded-md bg-slate-100 text-slate-500 min-w-[220px] cursor-not-allowed"
-              value="active"
-            >
-              <option value="active">{modelLabel}</option>
-              <option value="svi" disabled>
-                SVI Wing-Adjusted (Coming Soon)
-              </option>
-              <option value="orats" disabled>
-                ORATS Power-Law Curve (Coming Soon)
-              </option>
-            </select>
-          </label>
+        <div className="flex items-center gap-2">
           <button
             type="button"
             onClick={() => setShowAlgo((v) => !v)}
-            className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-[11px] font-bold rounded-md border border-slate-200 ${
-              showAlgo ? 'bg-[#000066] text-white' : 'bg-white text-[#000066] hover:bg-slate-50'
-            }`}
+            className="text-[11px] px-2 py-1 rounded border border-slate-200 bg-white text-slate-600 hover:bg-slate-50 flex items-center gap-1"
           >
-            <Info size={12} />
-            Formula Dictionary
+            <Info className="w-3.5 h-3.5" /> Formula Dict
           </button>
           <a
             href={HTML_URL}
             target="_blank"
             rel="noreferrer"
-            className="inline-flex items-center gap-1.5 text-[11px] font-bold text-[#000066] border border-slate-200 bg-white px-3 py-1.5 rounded-md hover:bg-slate-50"
+            className="text-[11px] px-2 py-1 rounded border border-slate-200 bg-white text-slate-600 hover:bg-slate-50 flex items-center gap-1"
           >
-            <ExternalLink size={12} />
-            Static page
+            <ExternalLink className="w-3.5 h-3.5" /> Static page
           </a>
         </div>
       </div>
 
-      {showAlgo && (
-        <div className="bg-slate-50 border border-slate-200 rounded-lg p-3 space-y-3 max-h-[420px] overflow-auto">
-          <div className="text-[10px] font-bold uppercase tracking-wide text-[#000066]">
-            Field &amp; Formula Dictionary (engine-aligned)
-          </div>
-          {GLOSSARY.map((g) => (
-            <div key={g.group} className="space-y-1.5">
-              <div className="text-[11px] font-bold text-[#000066] border-b border-slate-200 pb-1">{g.group}</div>
-              {g.rows.map((row) => (
-                <div key={row.term} className="text-[11px] text-slate-600 grid grid-cols-1 md:grid-cols-12 gap-1">
-                  <div className="md:col-span-3 font-mono font-bold text-[#000066]">{row.term}</div>
-                  <div className="md:col-span-9 leading-relaxed">{row.formula}</div>
-                </div>
-              ))}
+      <div className="flex gap-1 p-1 bg-slate-100 rounded-lg w-fit">
+        {(
+          [
+            ['orats', 'ORATS Multi-Event'],
+            ['rule_5x', 'Rule-Based (5× Daily Vol)'],
+          ] as const
+        ).map(([k, label]) => (
+          <button
+            key={k}
+            type="button"
+            onClick={() => setMode(k)}
+            className={`text-xs px-3 py-1.5 rounded-md font-bold transition ${
+              mode === k ? 'bg-white text-[#000066] shadow-sm' : 'text-slate-500 hover:text-slate-700'
+            }`}
+          >
+            {label}
+          </button>
+        ))}
+      </div>
+
+      <div className="bg-[#000066]/[0.04] border border-[#000066]/20 rounded-lg px-3 py-2 text-[12px] text-[#000066] font-mono">
+        {formula}
+      </div>
+
+      {showAlgo && modeData?.algorithms && (
+        <div className="bg-slate-50 border border-slate-200 rounded-lg p-3 space-y-2 max-h-[240px] overflow-auto text-[11px]">
+          {Object.entries(modeData.algorithms).map(([k, v]) => (
+            <div key={k}>
+              <span className="font-bold text-[#000066]">{k}: </span>
+              <span className="text-slate-600">{v}</span>
             </div>
           ))}
         </div>
       )}
 
-      <div className="flex flex-wrap items-end justify-between gap-3">
-        <div className="flex flex-wrap gap-2 items-center">
-          <label className="text-[10px] font-bold uppercase tracking-wide text-slate-500">
-            Ticker
-            <select
-              value={ticker}
-              onChange={(e) => setTicker(e.target.value)}
-              className="mt-1 block px-2 py-1.5 text-xs font-bold border border-slate-200 rounded-md bg-slate-50 text-[#000066] min-w-[120px]"
-            >
-              <option value="ALL">All (cross-section)</option>
-              {tickers.map((t) => (
-                <option key={t} value={t}>
-                  {t}
-                </option>
-              ))}
-            </select>
-          </label>
-          <div className="flex gap-1 bg-slate-100 p-1 rounded-lg">
-            {([
-              ['INVERTED', 'OK Inverted Only'],
-              ['ALL', 'Include Non-Inverted'],
-              ['NON_INVERTED', 'Non-Inverted'],
-            ] as const).map(([id, label]) => (
-              <button
-                key={id}
-                type="button"
-                onClick={() => setStatus(id)}
-                className={`px-2.5 py-1 text-[11px] font-bold rounded-md ${
-                  status === id ? 'bg-white text-[#000066] shadow' : 'text-slate-500'
-                }`}
-              >
-                {label}
-              </button>
-            ))}
-          </div>
-          <button
-            type="button"
-            onClick={() => {
-              setTicker('ALL');
-              setStatus('INVERTED');
-            }}
-            className="px-2.5 py-1.5 text-[11px] font-bold rounded-md border border-slate-200 bg-white text-slate-600 hover:bg-slate-50"
-          >
-            Reset
-          </button>
-        </div>
-        <div className="text-[10px] text-slate-400 font-mono">
-          {payload?.n_tickers ?? '—'} tickers · {payload?.n_events ?? '—'} events · gen{' '}
+      <div className="flex flex-wrap items-center gap-2">
+        <label className="text-[11px] text-slate-500 font-bold">Ticker</label>
+        <select
+          className="text-xs border border-slate-200 rounded px-2 py-1 bg-white"
+          value={ticker}
+          onChange={(e) => setTicker(e.target.value)}
+        >
+          <option value="ALL">ALL</option>
+          {tickers.map((t) => (
+            <option key={t} value={t}>
+              {t}
+            </option>
+          ))}
+        </select>
+        <label className="text-[11px] text-slate-500 font-bold ml-2">Status</label>
+        <select
+          className="text-xs border border-slate-200 rounded px-2 py-1 bg-white"
+          value={status}
+          onChange={(e) => setStatus(e.target.value as StatusFilter)}
+        >
+          <option value="INVERTED">OK Inverted Only</option>
+          <option value="ALL">All</option>
+          <option value="NON_INVERTED">Non-Inverted</option>
+        </select>
+        <button
+          type="button"
+          className="text-[11px] text-slate-500 underline"
+          onClick={() => {
+            setTicker('ALL');
+            setStatus('INVERTED');
+          }}
+        >
+          Reset
+        </button>
+        <div className="text-[10px] text-slate-400 font-mono ml-auto">
+          {modeData?.n_tickers ?? '—'} tickers · {modeData?.n_events ?? '—'} events · gen{' '}
           {payload?.generated_at?.slice(0, 19) ?? '—'}
         </div>
       </div>
@@ -518,11 +486,11 @@ const EventDrivenStudyView: React.FC = () => {
         <div className="text-xs text-rose-600 bg-rose-50 border border-rose-100 rounded-lg px-3 py-2">{err}</div>
       )}
 
-      {!loading && payload && (
+      {!loading && modeData && (
         <>
           <div className="flex flex-wrap gap-2">
-            <Kpi label="N (Inverted OK)" value={String(kpis.n)} hint={ticker === 'ALL' ? 'filter' : ticker} />
-            <Kpi label="Mean IE" value={pct(kpis.meanIE)} hint="√max(β,0)" />
+            <Kpi label="Valid Events (N)" value={String(kpis.n)} hint={modeData.label} />
+            <Kpi label="Mean IE" value={pct(kpis.meanIE)} hint={mode === 'rule_5x' ? '5s' : '√β₁'} />
             <Kpi label="Mean RE (C2C)" value={pct(kpis.meanRE)} hint="|ln S_t1/S_t0|" />
             <Kpi label="Mean ERP" value={pct(kpis.meanERP)} hint="IE − RE" />
             <Kpi label="Win Rate" value={pct(kpis.win, 1)} hint="ERP &gt; 0" />
@@ -530,219 +498,172 @@ const EventDrivenStudyView: React.FC = () => {
           </div>
 
           <div className="grid grid-cols-1 xl:grid-cols-2 gap-3">
-            <ChartCard title="IE vs RE (C2C) %" note="X=RE · Y=IE · above 45° = ERP&gt;0">
+            <ChartCard
+              tall
+              title={
+                mode === 'orats'
+                  ? `Term Structure · ${selectedEvent ? `${selectedEvent.ticker} ${String(selectedEvent.ead_date).slice(0, 10)}` : '—'}`
+                  : `Variance Bridge · ${selectedEvent ? `${selectedEvent.ticker} ${String(selectedEvent.ead_date).slice(0, 10)}` : '—'}`
+              }
+              note={mode === 'orats' ? 'obs / bg / fitted' : 'T0→T1 decomposition'}
+            >
+              {mode === 'orats' ? (
+                curveSeries.length ? (
+                  <ResponsiveContainer width="100%" height="100%">
+                    <ComposedChart data={curveSeries} margin={{ top: 8, right: 12, left: 8, bottom: 8 }}>
+                      <CartesianGrid strokeDasharray="3 3" stroke="#e2e8f0" />
+                      <XAxis dataKey="t" tick={{ fontSize: 10 }} name="t_eff" />
+                      <YAxis tick={{ fontSize: 10 }} unit="%" width={42} />
+                      <Tooltip contentStyle={{ fontSize: 11 }} />
+                      <Legend verticalAlign="top" height={22} wrapperStyle={{ fontSize: 10 }} />
+                      <Scatter name="Obs ATM IV" dataKey="obs" fill={NAVY} fillOpacity={0.75} />
+                      <Line type="monotone" dataKey="bg" name="Bg IV" stroke={MUTED} strokeDasharray="4 4" dot={false} strokeWidth={1.6} />
+                      <Line type="stepAfter" dataKey="fit" name="Fitted IV" stroke={GOLD} dot={false} strokeWidth={1.8} />
+                    </ComposedChart>
+                  </ResponsiveContainer>
+                ) : (
+                  <div className="h-full flex items-center justify-center text-xs text-slate-400">No curve_points for selection</div>
+                )
+              ) : bridgeBars.length ? (
+                <div className="h-full flex flex-col">
+                  <div className="text-[11px] text-slate-600 mb-1 font-mono">
+                    Daily vol s={pct(selectedEvent?.s_daily_1d)} · Event 5s={pct(selectedEvent?.event_vol_5s ?? selectedEvent?.implied_earning_move)}
+                  </div>
+                  <div className="flex-1 min-h-0">
+                    <ResponsiveContainer width="100%" height="100%">
+                      <BarChart data={bridgeBars} margin={{ top: 8, right: 12, left: 8, bottom: 8 }}>
+                        <CartesianGrid strokeDasharray="3 3" stroke="#e2e8f0" />
+                        <XAxis dataKey="name" tick={{ fontSize: 10 }} />
+                        <YAxis tick={{ fontSize: 10 }} width={48} />
+                        <Tooltip contentStyle={{ fontSize: 11 }} />
+                        <Bar dataKey="v" name="Variance">
+                          {bridgeBars.map((d, i) => (
+                            <Cell key={i} fill={d.fill} />
+                          ))}
+                        </Bar>
+                      </BarChart>
+                    </ResponsiveContainer>
+                  </div>
+                </div>
+              ) : (
+                <div className="h-full flex items-center justify-center text-xs text-slate-400">No bridge for selection</div>
+              )}
+            </ChartCard>
+
+            <ChartCard title="Vol Regime · BgVol vs IE" note="green ERP&gt;0 · red ERP≤0">
               <ResponsiveContainer width="100%" height="100%">
-                <ScatterChart margin={{ top: 28, right: 12, left: 14, bottom: 28 }}>
+                <ScatterChart margin={{ top: 28, right: 12, left: 8, bottom: 28 }}>
                   <CartesianGrid strokeDasharray="3 3" stroke="#e2e8f0" />
                   <XAxis
                     type="number"
-                    dataKey="re"
-                    name="RE"
-                    tick={{ fontSize: 10 }}
+                    dataKey="bg"
+                    name="BgVol"
                     unit="%"
-                    height={42}
-                    label={{
-                      value: 'RE (C2C) %',
-                      position: 'insideBottom',
-                      offset: -2,
-                      fill: '#475569',
-                      fontSize: 11,
-                      fontWeight: 600,
-                    }}
+                    tick={{ fontSize: 10 }}
+                    label={{ value: 'BgVol %', position: 'insideBottom', offset: -2, fontSize: 11, fill: '#475569' }}
                   />
                   <YAxis
                     type="number"
                     dataKey="ie"
                     name="IE"
-                    tick={{ fontSize: 10 }}
                     unit="%"
                     width={48}
-                    label={{
-                      value: 'IE %',
-                      angle: -90,
-                      position: 'insideLeft',
-                      offset: 4,
-                      fill: '#475569',
-                      fontSize: 11,
-                      fontWeight: 600,
-                    }}
+                    tick={{ fontSize: 10 }}
+                    label={{ value: 'IE %', angle: -90, position: 'insideLeft', offset: 4, fontSize: 11, fill: '#475569' }}
                   />
                   <ZAxis range={[40, 40]} />
                   <Tooltip
-                    cursor={{ strokeDasharray: '3 3' }}
                     contentStyle={{ fontSize: 11 }}
-                    formatter={(v: number, name: string) => [
-                      v == null ? '—' : `${Number(v).toFixed(2)}%`,
-                      name === 'ie' || name === 'IE' ? 'IE' : name === 're' || name === 'RE' ? 'RE' : name,
-                    ]}
                     labelFormatter={(_, p) => {
                       const row = p?.[0]?.payload;
                       return row ? `${row.ticker} · ${row.ead}` : '';
                     }}
+                    formatter={(v: number, name: string) => [`${Number(v).toFixed(2)}%`, name === 'bg' ? 'BgVol' : 'IE']}
                   />
-                  <Legend
-                    verticalAlign="top"
-                    align="right"
-                    height={22}
-                    wrapperStyle={{ fontSize: 10, top: 0, right: 0 }}
+                  <Legend verticalAlign="top" align="right" height={22} wrapperStyle={{ fontSize: 10 }} />
+                  <Scatter name="ERP &gt; 0" data={regimeData.filter((d) => d.erpPos)} fill={EMERALD} fillOpacity={0.8} />
+                  <Scatter name="ERP ≤ 0" data={regimeData.filter((d) => !d.erpPos)} fill={ROSE} fillOpacity={0.8} />
+                </ScatterChart>
+              </ResponsiveContainer>
+            </ChartCard>
+
+            <ChartCard title={`Quarterly Track · ${trackData.length ? (ticker === 'ALL' ? selectedEvent?.ticker : ticker) : '—'}`} note="RE bars · IE line">
+              <ResponsiveContainer width="100%" height="100%">
+                <ComposedChart data={trackData} margin={{ top: 8, right: 12, left: 0, bottom: 4 }}>
+                  <CartesianGrid strokeDasharray="3 3" stroke="#e2e8f0" />
+                  <XAxis dataKey="d" tick={{ fontSize: 10 }} minTickGap={20} />
+                  <YAxis tick={{ fontSize: 10 }} unit="%" width={40} />
+                  <Tooltip contentStyle={{ fontSize: 11 }} />
+                  <Bar dataKey="re" name="RE %" fill={MUTED} radius={[2, 2, 0, 0]} maxBarSize={18} />
+                  <Line type="monotone" dataKey="ie" name="IE %" stroke={NAVY} strokeWidth={2} dot={{ r: 3, fill: GOLD }} />
+                </ComposedChart>
+              </ResponsiveContainer>
+            </ChartCard>
+
+            <ChartCard title="IE vs RE (C2C) %" note="X=RE · Y=IE">
+              <ResponsiveContainer width="100%" height="100%">
+                <ScatterChart margin={{ top: 28, right: 12, left: 8, bottom: 28 }}>
+                  <CartesianGrid strokeDasharray="3 3" stroke="#e2e8f0" />
+                  <XAxis
+                    type="number"
+                    dataKey="re"
+                    unit="%"
+                    tick={{ fontSize: 10 }}
+                    label={{ value: 'RE (C2C) %', position: 'insideBottom', offset: -2, fontSize: 11, fill: '#475569' }}
                   />
+                  <YAxis
+                    type="number"
+                    dataKey="ie"
+                    unit="%"
+                    width={48}
+                    tick={{ fontSize: 10 }}
+                    label={{ value: 'IE %', angle: -90, position: 'insideLeft', offset: 4, fontSize: 11, fill: '#475569' }}
+                  />
+                  <ZAxis range={[40, 40]} />
+                  <Tooltip contentStyle={{ fontSize: 11 }} />
+                  <Legend verticalAlign="top" align="right" height={22} wrapperStyle={{ fontSize: 10 }} />
                   <Scatter
-                    name="45° (IE = RE)"
+                    name="45°"
                     data={[{ re: 0, ie: 0 }, { re: 40, ie: 40 }]}
                     line={{ stroke: MUTED, strokeDasharray: '4 4' }}
                     shape={() => null}
                     legendType="line"
                   />
-                  <Scatter name="ERP ≥ 0" data={scatterData.filter((d) => d.erpPos)} fill={NAVY} fillOpacity={0.75} />
-                  <Scatter name="ERP &lt; 0" data={scatterData.filter((d) => !d.erpPos)} fill={ROSE} fillOpacity={0.8} />
+                  <Scatter name="ERP ≥ 0" data={scatterIeRe.filter((d) => d.erpPos)} fill={NAVY} fillOpacity={0.75} />
+                  <Scatter name="ERP &lt; 0" data={scatterIeRe.filter((d) => !d.erpPos)} fill={ROSE} fillOpacity={0.8} />
                 </ScatterChart>
               </ResponsiveContainer>
             </ChartCard>
-
-            <ChartCard title="ERP (IE − RE) over time" note="bars · %">
-              <ResponsiveContainer width="100%" height="100%">
-                <BarChart data={tsData} margin={{ top: 8, right: 12, left: 0, bottom: 4 }}>
-                  <CartesianGrid strokeDasharray="3 3" stroke="#e2e8f0" />
-                  <XAxis dataKey="d" tick={{ fontSize: 10 }} minTickGap={28} />
-                  <YAxis tick={{ fontSize: 10 }} width={40} unit="%" />
-                  <Tooltip
-                    contentStyle={{ fontSize: 11 }}
-                    formatter={(v: number) => [v == null ? '—' : `${Number(v).toFixed(2)}%`, 'ERP']}
-                    labelFormatter={(label, p) => {
-                      const row = p?.[0]?.payload;
-                      return row?.ticker ? `${row.ticker} · ${label}` : String(label);
-                    }}
-                  />
-                  <ReferenceLine y={0} stroke={MUTED} />
-                  <Bar dataKey="erp" name="ERP %" radius={[2, 2, 0, 0]} maxBarSize={14}>
-                    {tsData.map((d, i) => (
-                      <Cell key={`${d.d}-${i}`} fill={d.erp >= 0 ? NAVY : ROSE} fillOpacity={0.85} />
-                    ))}
-                  </Bar>
-                </BarChart>
-              </ResponsiveContainer>
-            </ChartCard>
-
-            <ChartCard title="Surprise ratio distribution" note="RE / IE">
-              <ResponsiveContainer width="100%" height="100%">
-                <BarChart data={histData} margin={{ top: 8, right: 12, left: 0, bottom: 0 }}>
-                  <CartesianGrid strokeDasharray="3 3" stroke="#e2e8f0" />
-                  <XAxis dataKey="bin" tick={{ fontSize: 9 }} interval={1} />
-                  <YAxis allowDecimals={false} tick={{ fontSize: 10 }} width={32} />
-                  <Tooltip contentStyle={{ fontSize: 11 }} />
-                  <Bar dataKey="n" name="Count" fill={NAVY} radius={[3, 3, 0, 0]} />
-                </BarChart>
-              </ResponsiveContainer>
-            </ChartCard>
-
-            <ChartCard
-              title={ticker === 'ALL' ? 'Mean ERP by ticker (%)' : 'Event β / R²'}
-              note={ticker === 'ALL' ? 'inverted OK' : ticker}
-            >
-              <ResponsiveContainer width="100%" height="100%">
-                <BarChart data={barData} margin={{ top: 8, right: 12, left: 0, bottom: 24 }}>
-                  <CartesianGrid strokeDasharray="3 3" stroke="#e2e8f0" />
-                  <XAxis dataKey="label" tick={{ fontSize: 9 }} interval={0} angle={-35} textAnchor="end" height={50} />
-                  <YAxis tick={{ fontSize: 10 }} width={40} />
-                  <Tooltip contentStyle={{ fontSize: 11 }} />
-                  <Legend wrapperStyle={{ fontSize: 11 }} />
-                  {ticker === 'ALL' ? (
-                    <Bar dataKey="erp" name="Mean ERP %" radius={[3, 3, 0, 0]}>
-                      {barData.map((row, i) => (
-                        <Cell
-                          key={i}
-                          fill={(row as { erp?: number }).erp != null && (row as { erp?: number }).erp! >= 0 ? NAVY : '#e11d48'}
-                        />
-                      ))}
-                    </Bar>
-                  ) : (
-                    <>
-                      <Bar dataKey="beta" name="β jump var" fill={NAVY} radius={[3, 3, 0, 0]} />
-                      <Bar dataKey="r2" name="R²" fill={GOLD} radius={[3, 3, 0, 0]} />
-                    </>
-                  )}
-                </BarChart>
-              </ResponsiveContainer>
-            </ChartCard>
           </div>
 
-          <div className="bg-white border border-slate-200 rounded-lg p-3 shadow-sm space-y-2">
-            <div className="flex items-center justify-between">
-              <h3 className="text-xs font-bold text-[#000066]">Annual Panel (available history)</h3>
-              <span className="text-[10px] text-slate-400">year · N · mean IE/RE/ERP · win</span>
-            </div>
-            <div className="h-[220px]">
-              <ResponsiveContainer width="100%" height="100%">
-                <BarChart data={yearlyData} margin={{ top: 8, right: 12, left: 0, bottom: 0 }}>
-                  <CartesianGrid strokeDasharray="3 3" stroke="#e2e8f0" />
-                  <XAxis dataKey="year" tick={{ fontSize: 11 }} />
-                  <YAxis tick={{ fontSize: 10 }} width={40} unit="%" />
-                  <Tooltip contentStyle={{ fontSize: 11 }} />
-                  <Legend wrapperStyle={{ fontSize: 11 }} />
-                  <Bar dataKey="mean_erp_pct" name="Mean ERP %" fill={NAVY} radius={[3, 3, 0, 0]} />
-                </BarChart>
-              </ResponsiveContainer>
-            </div>
-            <div className="overflow-auto border border-slate-100 rounded-md">
-              <table className="w-full text-[11px] whitespace-nowrap">
-                <thead className="bg-slate-50 sticky top-0">
-                  <tr className="text-left text-slate-500">
-                    {['Year', 'N', 'Mean IE', 'Mean RE', 'Mean ERP', 'Win'].map((h) => (
-                      <th key={h} className="px-2 py-1.5 font-bold">
-                        {h}
-                      </th>
-                    ))}
-                  </tr>
-                </thead>
-                <tbody>
-                  {yearlyData.map((r) => (
-                    <tr key={r.year} className="border-t border-slate-100">
-                      <td className="px-2 py-1.5 font-bold text-[#000066]">{r.year}</td>
-                      <td className="px-2 py-1.5 tabular-nums">{r.n}</td>
-                      <td className="px-2 py-1.5 tabular-nums">{pct(r.mean_ie)}</td>
-                      <td className="px-2 py-1.5 tabular-nums">{pct(r.mean_re)}</td>
-                      <td className="px-2 py-1.5 tabular-nums font-bold text-[#000066]">{pct(r.mean_erp)}</td>
-                      <td className="px-2 py-1.5 tabular-nums">{pct(r.win_rate, 1)}</td>
-                    </tr>
+          <ChartCard title="ERP (IE − RE) over time" note="bars · %">
+            <ResponsiveContainer width="100%" height="100%">
+              <BarChart data={erpBars} margin={{ top: 8, right: 12, left: 0, bottom: 4 }}>
+                <CartesianGrid strokeDasharray="3 3" stroke="#e2e8f0" />
+                <XAxis dataKey="d" tick={{ fontSize: 10 }} minTickGap={28} />
+                <YAxis tick={{ fontSize: 10 }} width={40} unit="%" />
+                <Tooltip contentStyle={{ fontSize: 11 }} />
+                <ReferenceLine y={0} stroke={MUTED} />
+                <Bar dataKey="erp" name="ERP %" maxBarSize={14}>
+                  {erpBars.map((d, i) => (
+                    <Cell key={i} fill={d.erp >= 0 ? NAVY : ROSE} />
                   ))}
-                  {!yearlyData.length && (
-                    <tr>
-                      <td colSpan={6} className="px-2 py-4 text-center text-slate-400">
-                        No inverted OK events
-                      </td>
-                    </tr>
-                  )}
-                </tbody>
-              </table>
-            </div>
-          </div>
+                </Bar>
+              </BarChart>
+            </ResponsiveContainer>
+          </ChartCard>
 
           <div className="bg-white border border-slate-200 rounded-lg p-3 shadow-sm space-y-2">
-            <div className="flex items-center justify-between">
-              <h3 className="text-xs font-bold text-[#000066]">Event Panel (EAD · strip parameters)</h3>
-              <span className="text-[10px] text-slate-400">{filtered.length} rows</span>
-            </div>
+            <h3 className="text-xs font-bold text-[#000066]">Event Panel · click row to inspect</h3>
             <div className="overflow-auto max-h-[380px] border border-slate-100 rounded-md">
-              <table className="w-full min-w-[1180px] text-[11px] whitespace-nowrap">
-                <thead className="bg-slate-50 sticky top-0 z-10">
+              <table className="w-full text-[11px] whitespace-nowrap min-w-[1100px]">
+                <thead className="bg-slate-50 sticky top-0">
                   <tr className="text-right text-slate-500">
-                    {[
-                      ['Ticker', 'left'],
-                      ['EAD', 'left'],
-                      ['Timing', 'left'],
-                      ['t0', 'left'],
-                      ['t1', 'left'],
-                      ['IE', ''],
-                      ['RE', ''],
-                      ['ERP', ''],
-                      ['α', ''],
-                      ['β', ''],
-                      ['β-t', ''],
-                      ['R²', ''],
-                      ['N_exp', ''],
-                      ['Status', 'left'],
-                    ].map(([h, align]) => (
-                      <th key={h} className={`px-2 py-1.5 font-bold ${align === 'left' ? 'text-left' : ''}`}>
+                    {(mode === 'orats'
+                      ? ['Ticker', 'EAD', 'Timing', 'IE', 'RE', 'ERP', 'BgVol', 'α∞', 'γ', 'Nexp', 'EADs', 'R²', 'Status']
+                      : ['Ticker', 'EAD', 'Timing', 'IE(5s)', 'RE', 'ERP', 'BgVol', 's0', 's1', 'T0', 'T1', 's_1d', 'Status']
+                    ).map((h, i) => (
+                      <th key={h} className={`px-2 py-1.5 font-bold ${i < 3 ? 'text-left' : ''}`}>
                         {h}
                       </th>
                     ))}
@@ -751,36 +672,61 @@ const EventDrivenStudyView: React.FC = () => {
                 <tbody>
                   {[...filtered]
                     .sort((a, b) => String(b.ead_date).localeCompare(String(a.ead_date)))
-                    .map((r, i) => (
-                      <tr key={`${r.ticker}-${r.ead_date}-${i}`} className="border-t border-slate-100 hover:bg-slate-50">
-                        <td className="px-2 py-1.5 text-left font-bold text-[#000066]">{r.ticker}</td>
-                        <td className="px-2 py-1.5 text-left font-mono">{r.ead_date}</td>
-                        <td className="px-2 py-1.5 text-left">{r.ead_timing ?? '—'}</td>
-                        <td className="px-2 py-1.5 text-left font-mono text-slate-500">{r.t0 ?? '—'}</td>
-                        <td className="px-2 py-1.5 text-left font-mono text-slate-500">{r.t1 ?? '—'}</td>
-                        <td className="px-2 py-1.5 text-right tabular-nums">{pct(r.implied_earning_move)}</td>
-                        <td className="px-2 py-1.5 text-right tabular-nums">{pct(r.realised_earning_move)}</td>
-                        <td className="px-2 py-1.5 text-right tabular-nums font-bold">{pct(r.earning_risk_premium)}</td>
-                        <td className="px-2 py-1.5 text-right tabular-nums">{num(r.alpha_bg_var, 4)}</td>
-                        <td className="px-2 py-1.5 text-right tabular-nums">{num(r.beta_jump_var, 4)}</td>
-                        <td className="px-2 py-1.5 text-right tabular-nums">{num(r.beta_tstat, 2)}</td>
-                        <td className="px-2 py-1.5 text-right tabular-nums">{num(r.r_squared, 3)}</td>
-                        <td className="px-2 py-1.5 text-right tabular-nums">{r.num_expiries ?? '—'}</td>
-                        <td className="px-2 py-1.5 text-left">
-                          <span
-                            className={`px-1.5 py-0.5 rounded text-[10px] font-bold ${
-                              isInvertedOk(r.wls_status)
-                                ? 'bg-emerald-50 text-emerald-700'
-                                : r.wls_status?.includes('NON_INVERTED')
-                                  ? 'bg-amber-50 text-amber-700'
-                                  : 'bg-rose-50 text-rose-700'
+                    .map((r, i) => {
+                      const key = `${r.ticker}|${r.ead_date}`;
+                      const active = selectedEvent && `${selectedEvent.ticker}|${selectedEvent.ead_date}` === key;
+                      return (
+                        <tr
+                          key={`${key}-${i}`}
+                          className={`border-t border-slate-100 cursor-pointer ${active ? 'bg-amber-50' : 'hover:bg-slate-50'}`}
+                          onClick={() => setSelectedKey(key)}
+                        >
+                          <td className="px-2 py-1.5 text-left font-bold text-[#000066]">{r.ticker}</td>
+                          <td className="px-2 py-1.5 text-left font-mono">{String(r.ead_date).slice(0, 10)}</td>
+                          <td className="px-2 py-1.5 text-left">{r.ead_timing ?? '—'}</td>
+                          <td className="px-2 py-1.5 text-right tabular-nums">{pct(r.implied_earning_move)}</td>
+                          <td className="px-2 py-1.5 text-right tabular-nums">{pct(r.realised_earning_move)}</td>
+                          <td
+                            className={`px-2 py-1.5 text-right tabular-nums font-bold ${
+                              (r.earning_risk_premium ?? 0) < 0 ? 'text-rose-600' : 'text-[#000066]'
                             }`}
                           >
-                            {r.wls_status ?? '—'}
-                          </span>
-                        </td>
-                      </tr>
-                    ))}
+                            {pct(r.earning_risk_premium)}
+                          </td>
+                          <td className="px-2 py-1.5 text-right tabular-nums">{pct(r.background_vol)}</td>
+                          {mode === 'orats' ? (
+                            <>
+                              <td className="px-2 py-1.5 text-right tabular-nums">{num(r.alpha_inf, 4)}</td>
+                              <td className="px-2 py-1.5 text-right tabular-nums">{num(r.gamma_slope, 4)}</td>
+                              <td className="px-2 py-1.5 text-right tabular-nums">{r.num_expiries ?? '—'}</td>
+                              <td className="px-2 py-1.5 text-right tabular-nums">{r.num_events_covered ?? r.upcoming_eads?.length ?? '—'}</td>
+                              <td className="px-2 py-1.5 text-right tabular-nums">{num(r.r_squared, 3)}</td>
+                            </>
+                          ) : (
+                            <>
+                              <td className="px-2 py-1.5 text-right tabular-nums">{pct(r.s0)}</td>
+                              <td className="px-2 py-1.5 text-right tabular-nums">{pct(r.s1)}</td>
+                              <td className="px-2 py-1.5 text-right tabular-nums">{num(r.T0, 4)}</td>
+                              <td className="px-2 py-1.5 text-right tabular-nums">{num(r.T1, 4)}</td>
+                              <td className="px-2 py-1.5 text-right tabular-nums">{pct(r.s_daily_1d)}</td>
+                            </>
+                          )}
+                          <td className="px-2 py-1.5 text-left">
+                            <span
+                              className={`px-1.5 py-0.5 rounded text-[10px] font-bold ${
+                                isInvertedOk(r.wls_status)
+                                  ? 'bg-emerald-50 text-emerald-700'
+                                  : r.wls_status?.includes('NON_INVERTED')
+                                    ? 'bg-amber-50 text-amber-700'
+                                    : 'bg-rose-50 text-rose-700'
+                              }`}
+                            >
+                              {r.wls_status ?? '—'}
+                            </span>
+                          </td>
+                        </tr>
+                      );
+                    })}
                 </tbody>
               </table>
             </div>
@@ -792,13 +738,11 @@ const EventDrivenStudyView: React.FC = () => {
               <table className="w-full text-[11px] whitespace-nowrap">
                 <thead className="bg-slate-50 sticky top-0">
                   <tr className="text-right text-slate-500">
-                    {['Ticker', 'N', 'OK', 'Mean IE', 'Mean RE', 'Mean ERP', 'Win', 'Mean R²', 'σ(Std)'].map(
-                      (h, i) => (
-                        <th key={h} className={`px-2 py-1.5 font-bold ${i === 0 ? 'text-left' : ''}`}>
-                          {h}
-                        </th>
-                      )
-                    )}
+                    {['Ticker', 'N', 'OK', 'Mean IE', 'Mean RE', 'Mean ERP', 'Win', 'Mean R²', 'σ(Std)'].map((h, i) => (
+                      <th key={h} className={`px-2 py-1.5 font-bold ${i === 0 ? 'text-left' : ''}`}>
+                        {h}
+                      </th>
+                    ))}
                   </tr>
                 </thead>
                 <tbody>
@@ -830,13 +774,10 @@ const EventDrivenStudyView: React.FC = () => {
             </div>
           </div>
 
-          <p className="text-[10px] text-slate-400 leading-relaxed">
-            {payload.universe_note} · inverted sample mean IE{' '}
-            {pct(payload.report?.full_sample?.mean_implied_earning_move as number)} · RE{' '}
-            {pct(payload.report?.full_sample?.mean_realised_earning_move as number)} · ERP{' '}
-            {pct(payload.report?.full_sample?.mean_earning_risk_premium as number)} · win{' '}
-            {pct(payload.report?.full_sample?.win_rate as number, 1)}
-          </p>
+          <div className="text-[10px] text-slate-400 font-mono">
+            {payload?.universe_note} · mean IE {pct(modeData.report?.full_sample?.mean_implied_earning_move as number)} ·
+            win {pct(modeData.report?.full_sample?.win_rate as number, 1)}
+          </div>
         </>
       )}
     </div>
