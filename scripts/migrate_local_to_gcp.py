@@ -111,40 +111,50 @@ def migrate_qis(dry_run: bool) -> int:
         payload_s,
     ) in rows:
         payload = json.loads(payload_s)
-        # Pull side-table ledgers if present
-        ledger_rows = conn_lite.execute(
-            """
-            SELECT * FROM qis_position_ledger
-             WHERE strategy_id=? AND z_window=? AND initial_nav=? AND tenor_pair=?
-               AND side_mode=? AND spread_mode=? AND signal_mode=?
-            """,
-            (
-                strategy_id,
-                z_window,
-                initial_nav,
-                tenor_pair,
-                side_mode,
-                spread_mode,
-                signal_mode,
-            ),
-        ).fetchall()
-        blotter_rows = conn_lite.execute(
-            """
-            SELECT * FROM qis_trade_blotter
-             WHERE strategy_id=? AND z_window=? AND initial_nav=? AND tenor_pair=?
-               AND side_mode=? AND spread_mode=? AND signal_mode=?
-             ORDER BY seq
-            """,
-            (
-                strategy_id,
-                z_window,
-                initial_nav,
-                tenor_pair,
-                side_mode,
-                spread_mode,
-                signal_mode,
-            ),
-        ).fetchall()
+        # Pull side-table ledgers if present (older sqlite caches may lack these tables).
+        tables = {
+            r[0]
+            for r in conn_lite.execute(
+                "SELECT name FROM sqlite_master WHERE type='table'"
+            ).fetchall()
+        }
+        ledger_rows = []
+        blotter_rows = []
+        if "qis_position_ledger" in tables:
+            ledger_rows = conn_lite.execute(
+                """
+                SELECT * FROM qis_position_ledger
+                 WHERE strategy_id=? AND z_window=? AND initial_nav=? AND tenor_pair=?
+                   AND side_mode=? AND spread_mode=? AND signal_mode=?
+                """,
+                (
+                    strategy_id,
+                    z_window,
+                    initial_nav,
+                    tenor_pair,
+                    side_mode,
+                    spread_mode,
+                    signal_mode,
+                ),
+            ).fetchall()
+        if "qis_trade_blotter" in tables:
+            blotter_rows = conn_lite.execute(
+                """
+                SELECT * FROM qis_trade_blotter
+                 WHERE strategy_id=? AND z_window=? AND initial_nav=? AND tenor_pair=?
+                   AND side_mode=? AND spread_mode=? AND signal_mode=?
+                 ORDER BY seq
+                """,
+                (
+                    strategy_id,
+                    z_window,
+                    initial_nav,
+                    tenor_pair,
+                    side_mode,
+                    spread_mode,
+                    signal_mode,
+                ),
+            ).fetchall()
         ledger_dicts = []
         if ledger_rows:
             cols = [d[0] for d in conn_lite.execute("SELECT * FROM qis_position_ledger LIMIT 0").description]
