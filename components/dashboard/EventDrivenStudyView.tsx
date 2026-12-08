@@ -377,7 +377,10 @@ const EventDrivenStudyView: React.FC = () => {
     <div className="space-y-3">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex items-center gap-2">
-          <AskAiButton />
+          <AskAiButton
+            prompt="解释 earnings WLS strip 与事件研究口径"
+            focus="event_driven"
+          />
           <div>
             <div className="text-sm font-bold text-[#000066] flex items-center gap-1.5">
               <CalendarClock className="w-4 h-4" /> Event Driven Study

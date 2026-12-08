@@ -223,6 +223,47 @@ def test_inspect_ui_context_and_sse_chat(monkeypatch):
     assert any("jwsvi" in str(f.get("content", "")).lower() for f in frames if f["type"] == "token")
 
 
+def test_sse_forces_final_answer_after_tool_budget():
+    """After MAX_TOOL_ROUNDS of tool calls, orchestrator must answer without tools."""
+    from agent import orchestrator as orch
+
+    calls_seen = {"n": 0, "with_tools": 0, "without_tools": 0}
+
+    def sticky_tools(**kwargs):
+        tools = kwargs.get("tools")
+        if tools:
+            calls_seen["with_tools"] += 1
+            calls_seen["n"] += 1
+            cid = f"call_{calls_seen['n']}"
+            return {
+                "content": "",
+                "tool_calls": [
+                    {
+                        "id": cid,
+                        "name": "inspect_ui_context_snapshot",
+                        "args": {},
+                    }
+                ],
+            }
+        calls_seen["without_tools"] += 1
+        return {"content": "最终答复：基于已检索上下文的 WLS strip 说明。", "tool_calls": []}
+
+    frames = []
+    for raw in orch.run_chat_sse(
+        [{"role": "user", "content": "解释 WLS 与 term structure"}],
+        {"view_name": "EventDrivenStudyView", "module_tag": "event_driven"},
+        generate_fn=sticky_tools,
+    ):
+        frames.append(json.loads(raw[len("data: ") :].strip()))
+
+    assert calls_seen["with_tools"] == orch.MAX_TOOL_ROUNDS
+    assert calls_seen["without_tools"] == 1
+    assert frames[-1]["type"] == "done"
+    tokens = "".join(str(f.get("content") or "") for f in frames if f["type"] == "token")
+    assert "最终答复" in tokens
+    assert "工具调用已达上限" not in tokens
+
+
 def test_agent_routes_exist():
     from api.v1 import agent as agent_routes
 

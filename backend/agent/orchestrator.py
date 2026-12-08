@@ -22,7 +22,12 @@ Rules:
    analyze_qis_backtest_attribution and/or query_market_and_vol_context — never invent figures.
 5. Use inspect_ui_context_snapshot when the question refers to "current", "this chart", or on-screen KPIs.
 6. Prefer concise, structured answers; lead with the conclusion, then formulas and citations.
+7. Tool budget is limited: batch related lookups into 1–2 focused search_algorithm_knowledge
+   queries, then answer. Do not keep calling tools once you have enough code/context.
 """
+
+# Tool-calling rounds before we force a final answer without tools.
+MAX_TOOL_ROUNDS = 6
 
 
 def _sse(obj: dict) -> str:
@@ -118,30 +123,35 @@ def run_chat_sse(
         gen = generate_fn or _default_gen
 
         citations: List[dict] = []
-        for _round in range(3):
-            resp = gen(messages=working, tools=tools)
-            # Support both real OpenAI response and test doubles
+
+        def _stream_answer(text: str) -> Generator[str, None, None]:
+            if citations:
+                yield _sse({"type": "citation", "sources": citations})
+            body = (text or "").strip()
+            if not body:
+                body = (
+                    "已检索到相关代码片段，但模型未生成完整答复。"
+                    "请把问题拆成更具体的一点（例如只问 WLS strip，或只问 term structure）再试。"
+                )
+            step = max(24, len(body) // 40 or 24)
+            for i in range(0, len(body), step):
+                yield _sse({"type": "token", "content": body[i : i + step]})
+            yield _sse({"type": "done"})
+
+        def _parse_gen(resp) -> tuple[Any, List[dict], str]:
             if hasattr(resp, "choices"):
                 msg = resp.choices[0].message
-                calls = _extract_tool_calls(msg)
-                text = msg.content or ""
-            elif isinstance(resp, dict):
-                calls = resp.get("tool_calls") or []
-                text = resp.get("content") or ""
-                msg = None
-            else:
-                # FakeResp from tests with .text
-                calls = []
-                text = getattr(resp, "text", None) or str(resp)
-                msg = None
+                return msg, _extract_tool_calls(msg), msg.content or ""
+            if isinstance(resp, dict):
+                return None, resp.get("tool_calls") or [], resp.get("content") or ""
+            return None, [], getattr(resp, "text", None) or str(resp)
+
+        for round_i in range(MAX_TOOL_ROUNDS):
+            resp = gen(messages=working, tools=tools)
+            msg, calls, text = _parse_gen(resp)
 
             if not calls:
-                if citations:
-                    yield _sse({"type": "citation", "sources": citations})
-                step = max(24, len(text) // 40 or 24)
-                for i in range(0, len(text), step):
-                    yield _sse({"type": "token", "content": text[i : i + step]})
-                yield _sse({"type": "done"})
+                yield from _stream_answer(text)
                 return
 
             if msg is not None:
@@ -187,15 +197,20 @@ def run_chat_sse(
                     }
                 )
 
-        if citations:
-            yield _sse({"type": "citation", "sources": citations})
-        yield _sse(
+        # Budget exhausted: one final completion with tools disabled so the model must answer.
+        yield _sse({"type": "status", "content": "检索轮次已用尽，正在根据已有结果作答…"})
+        working.append(
             {
-                "type": "token",
-                "content": "工具调用已达上限；请基于上述检索结果继续追问，或缩小问题范围。",
+                "role": "user",
+                "content": (
+                    "Stop calling tools. Using only the tool results already in this "
+                    "conversation, write the full quantitative answer now with LaTeX and citations."
+                ),
             }
         )
-        yield _sse({"type": "done"})
+        final = gen(messages=working, tools=None)
+        _, _, final_text = _parse_gen(final)
+        yield from _stream_answer(final_text)
     except Exception as e:
         log.exception("agent chat failed")
         yield _sse({"type": "status", "content": f"错误: {e}"})
