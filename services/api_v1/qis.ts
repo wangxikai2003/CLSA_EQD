@@ -59,10 +59,10 @@ export type QisHomStrategyId =
   | 'qis_short_kurtosis'
   | 'qis_kurt_corr_var_rv'
   | 'qis_kurt_term_structure';
-export type QisHomRebalance = 'weekly' | 'biweekly' | 'monthly';
+export type QisHomRebalance = 'daily' | 'weekly' | 'biweekly' | 'monthly';
 export type QisHomKurtPreset = 'S1' | 'S2' | 'S3';
 export type QisHomCorridorPreset = 'sym' | 'down';
-export type QisHomInventoryMode = 'periodic' | 'ladder';
+export type QisHomInventoryMode = 'overlapping' | 'periodic' | 'ladder';
 export type QisHedgerMode = 'eod_close' | 'intraday_curve';
 export type QisBasketMethod = 'vol_rp' | 'cvar_rp';
 export type QisBasketSignal = 'quantile' | 'garch_z' | 'regime2';

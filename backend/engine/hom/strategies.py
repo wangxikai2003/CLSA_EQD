@@ -6,6 +6,7 @@ from typing import Any, Dict, Optional
 from engine.hom.backtest_core import HomBacktestEngine
 from engine.hom.universe import (
     STRATEGY_IDS,
+    normalize_inventory_mode,
     normalize_rebalance,
     normalize_universe,
 )
@@ -154,20 +155,23 @@ def hom_cache_sig(
     shock_pct: float,
     min_moneyness: float,
     max_moneyness: float,
-    inventory_mode: str = "periodic",
+    inventory_mode: str = "overlapping",
     deferred_tenor: str = "2M",
     n_roll: int = 1,
+    vintage_frac: Optional[float] = None,
 ) -> str:
     u = normalize_universe(universe)
     rb = normalize_rebalance(rebalance)
+    inv = normalize_inventory_mode(inventory_mode, rebalance=rb)
     sp = abs(float(shock_pct))
     if sp > 1.0:
         sp /= 100.0
+    vf = "auto" if vintage_frac is None else f"{float(vintage_frac):.4f}"
     return (
         f"hom|{strategy_id}|u{u}|rb{rb}|p{preset}|"
         f"m{min_moneyness:.2f}-{max_moneyness:.2f}|"
         f"L{put_lev_cap:.1f}|S{stress_cap:.1f}|sh{sp:.2f}|"
-        f"inv{inventory_mode}|def{deferred_tenor}|nr{int(n_roll)}"
+        f"inv{inv}|def{deferred_tenor}|nr{int(n_roll)}|vf{vf}"
     )
 
 
@@ -184,10 +188,11 @@ def run_hom(
     strategy_id: str,
     *,
     universe: str = "300",
-    rebalance: str = "weekly",
+    rebalance: str = "daily",
     preset: str = "S1",
-    inventory_mode: str = "periodic",
+    inventory_mode: Optional[str] = None,
     deferred_tenor: Optional[str] = None,
+    vintage_frac: Optional[float] = None,
     initial_nav: float = 100_000_000.0,
     n_roll: int = 1,
     dte_min: int = 10,
@@ -212,6 +217,9 @@ def run_hom(
     if strategy_id not in STRATEGY_IDS:
         raise ValueError(f"unknown HOM strategy {strategy_id!r}; choose {STRATEGY_IDS}")
 
+    rb = normalize_rebalance(rebalance)
+    inv = normalize_inventory_mode(inventory_mode, rebalance=rb)
+
     resolved = resolve_depth_and_risk(
         strategy_id,
         preset,
@@ -235,22 +243,23 @@ def run_hom(
     sig = hom_cache_sig(
         strategy_id,
         universe=universe,
-        rebalance=rebalance,
+        rebalance=rb,
         preset=str(resolved["preset"]),
         put_lev_cap=float(resolved["put_lev_cap"]),
         stress_cap=float(resolved["stress_cap"]),
         shock_pct=float(resolved["shock_pct"]),
         min_moneyness=float(resolved["min_moneyness"]),
         max_moneyness=float(resolved["max_moneyness"]),
-        inventory_mode=inventory_mode,
+        inventory_mode=inv,
         deferred_tenor=str(def_tenor),
         n_roll=n_roll,
+        vintage_frac=vintage_frac,
     )
 
     eng = HomBacktestEngine(
         strategy_id=strategy_id,
         universe=universe,
-        rebalance=rebalance,
+        rebalance=rb,
         initial_nav=initial_nav,
         n_roll=n_roll,
         dte_min=dte_min,
@@ -271,7 +280,8 @@ def run_hom(
         end_date=end_date,
         corridor_lo=float(resolved["corridor_lo"]),
         corridor_hi=float(resolved["corridor_hi"]),
-        inventory_mode=inventory_mode,
+        inventory_mode=inv,
+        vintage_frac=vintage_frac,
         deferred_tenor=str(def_tenor),
         preset=str(resolved["preset"]),
         builder_name=_builder_name(strategy_id),

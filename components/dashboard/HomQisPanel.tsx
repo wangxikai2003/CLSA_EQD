@@ -188,7 +188,7 @@ const HomQisPanel: React.FC<{ data: QisBacktestResponse }> = ({ data }) => {
 
       <div className="bg-white rounded-lg border border-slate-200 p-4">
         <h3 className="font-bold text-[#000066] text-sm mb-1">Latest Strip Weights</h3>
-        <p className="text-[10px] text-slate-400 mb-2">Contract notionals nᵢ across strikes (latest rebalance).</p>
+        <p className="text-[10px] text-slate-400 mb-2">Contract notionals nᵢ across strikes (latest vintage).</p>
         <div className="h-56">
           <ResponsiveContainer width="100%" height="100%">
             <BarChart data={weights}>

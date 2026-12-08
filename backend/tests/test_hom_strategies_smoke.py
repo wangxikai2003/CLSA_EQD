@@ -35,26 +35,29 @@ def test_kurt_presets_and_cache_sig():
     a = hom_cache_sig(
         "qis_long_skew",
         universe="300",
-        rebalance="weekly",
+        rebalance="daily",
         preset="default",
         put_lev_cap=15,
         stress_cap=5,
         shock_pct=0.2,
         min_moneyness=0.85,
         max_moneyness=1.15,
+        inventory_mode="overlapping",
     )
     b = hom_cache_sig(
         "qis_long_skew",
         universe="300",
-        rebalance="weekly",
+        rebalance="daily",
         preset="default",
         put_lev_cap=15,
         stress_cap=5,
         shock_pct=0.2,
         min_moneyness=0.85,
         max_moneyness=1.15,
+        inventory_mode="overlapping",
     )
     assert a == b and a.startswith("hom|qis_long_skew|")
+    assert "invoverlapping" in a and "rbdaily" in a
 
 
 @needs_vol_db
@@ -67,14 +70,15 @@ def test_hom_smoke_csi300(strategy_id: str, universe: str):
         "qis_kurt_corr_var_rv": "sym",
         "qis_kurt_term_structure": "2M",
     }[strategy_id]
-    # Short window for speed
+    # Short window for speed; daily overlapping is the new default path
     payload = run_hom(
         strategy_id,
         universe=universe,
-        rebalance="monthly",
+        rebalance="daily",
+        inventory_mode="overlapping",
         preset=preset,
         start_date="2023-01-01",
-        end_date="2023-12-31",
+        end_date="2023-06-30",
         initial_nav=100_000_000.0,
     )
     assert payload["strategy_id"] == strategy_id
@@ -82,10 +86,31 @@ def test_hom_smoke_csi300(strategy_id: str, universe: str):
     navs = [p["nav"] for p in payload["nav"]]
     assert all(math.isfinite(float(x)) for x in navs)
     assert payload["metrics"]["max"]["n_days"] > 0
+    assert payload["params"]["inventory_mode"] == "overlapping"
+    assert payload["params"]["rebalance"] == "daily"
+    assert int(payload["params"].get("expected_concurrent") or 0) >= 2
     hom = payload.get("hom") or {}
     assert "replication_scatter" in hom
     assert "strip_weights" in hom
     assert "risk_utilization" in hom
+
+
+@needs_vol_db
+def test_hom_daily_overlap_holds_multiple_books():
+    """Daily overlapping should stack vintages (n_books > 1 mid-sample)."""
+    payload = run_hom(
+        "qis_long_skew",
+        universe="300",
+        rebalance="daily",
+        inventory_mode="overlapping",
+        start_date="2023-01-01",
+        end_date="2023-06-30",
+        initial_nav=100_000_000.0,
+    )
+    util = (payload.get("hom") or {}).get("risk_utilization") or []
+    assert len(util) >= 20
+    assert payload["params"]["inventory_mode"] == "overlapping"
+    assert int((payload.get("summary") or {}).get("max_n_books") or 0) >= 2
 
 
 @needs_vol_db
@@ -95,9 +120,10 @@ def test_hom_long_skew_other_universes(universe: str):
         payload = run_hom(
             "qis_long_skew",
             universe=universe,
-            rebalance="monthly",
+            rebalance="daily",
+            inventory_mode="overlapping",
             start_date="2023-06-01",
-            end_date="2024-06-01",
+            end_date="2023-12-01",
         )
     except (FileNotFoundError, RuntimeError, AttributeError, ImportError) as e:
         pytest.skip(str(e))

@@ -1,4 +1,4 @@
-"""Shared HOM backtest loop: downgraded rebalance, no delta hedge, diagnostics + ledger."""
+"""Shared HOM backtest loop: daily overlapping vintages (Vol RV-style), diagnostics + ledger."""
 from __future__ import annotations
 
 import math
@@ -24,6 +24,7 @@ from engine.hom.universe import (
     CACHE_SPREAD,
     STRATEGY_NAMES,
     cache_tenor_for,
+    normalize_inventory_mode,
     normalize_rebalance,
     normalize_universe,
     rebalance_every_n,
@@ -201,6 +202,9 @@ class OpenBook:
     open_value: float
     role: str = "STRIP"
     theo_kind: str = "kurt"  # skew | kurt
+    vintage_id: str = ""
+    # Expiry that triggers n_roll exit (front month for paired Kurt TS vintages).
+    exit_expiry: str = ""
     meta: Dict[str, Any] = field(default_factory=dict)
 
 
@@ -212,7 +216,7 @@ class HomBacktestEngine:
         *,
         strategy_id: str,
         universe: str = "300",
-        rebalance: str = "weekly",
+        rebalance: str = "daily",
         initial_nav: float = 100_000_000.0,
         n_roll: int = 1,
         dte_min: int = 10,
@@ -236,7 +240,8 @@ class HomBacktestEngine:
         notional_per_100: float = 100.0,
         corridor_lo: float = 0.975,
         corridor_hi: float = 1.025,
-        inventory_mode: str = "periodic",
+        inventory_mode: str = "overlapping",
+        vintage_frac: Optional[float] = None,
         deferred_tenor: str = "2M",
         preset: str = "S1",
         builder_name: str = "long_skew",
@@ -272,12 +277,33 @@ class HomBacktestEngine:
         self.notional_per_100 = float(notional_per_100)
         self.corridor_lo = float(corridor_lo)
         self.corridor_hi = float(corridor_hi)
-        self.inventory_mode = str(inventory_mode or "periodic").lower()
+        self.inventory_mode = normalize_inventory_mode(
+            inventory_mode, rebalance=self.rebalance
+        )
+        if vintage_frac is None:
+            self.vintage_frac = None
+        else:
+            self.vintage_frac = float(vintage_frac)
+            if not (0.0 < self.vintage_frac <= 1.0):
+                raise ValueError("vintage_frac must be in (0, 1]")
         self.deferred_tenor = str(deferred_tenor or "2M").upper()
         self.preset = str(preset or "S1").upper()
         self.builder_name = builder_name
         self.cache_sig = cache_sig
         self._ledger_days: List[Dict[str, Any]] = []
+
+    def _expected_concurrent(self) -> int:
+        """Expected overlapping vintages under current cadence / DTE window."""
+        hold = max(1, int(round(0.5 * (self.dte_min + self.dte_max))) - self.n_roll)
+        return max(1, int(math.ceil(hold / max(1, self.every_n))))
+
+    def _vintage_nav(self, nav: float) -> float:
+        """Per-vintage notional: split full-book risk across overlapping inventory."""
+        if self.inventory_mode != "overlapping":
+            return float(nav)
+        if self.vintage_frac is not None:
+            return float(nav) * float(self.vintage_frac)
+        return float(nav) / float(self._expected_concurrent())
 
     def _units_for_nav(self, nav: float, base_units: float) -> float:
         # Spec: target units per 100 notional → scale with NAV/100
@@ -331,9 +357,11 @@ class HomBacktestEngine:
         # re-scale units after risk
         units_eff = units * float(risk["scale"])
         open_val = sum(float(l["n"]) * float(l["mid"]) * self.m_opt for l in legs)
+        exp = str(slice_["expiry"].iloc[0])[:10]
+        vid = f"{today}_{exp}"
         return OpenBook(
             legs=legs,
-            expiry=str(slice_["expiry"].iloc[0])[:10],
+            expiry=exp,
             forward0=strip.forward,
             ivar=rep.ivar,
             iskew=rep.iskew,
@@ -343,6 +371,8 @@ class HomBacktestEngine:
             open_value=open_val,
             role="LONG_SKEW",
             theo_kind="skew",
+            vintage_id=vid,
+            exit_expiry=exp,
             meta={"risk": risk, "premium": rep.premium * self.m_opt},
         )
 
@@ -359,9 +389,11 @@ class HomBacktestEngine:
         legs, risk = self._apply_risk(legs, strip.forward, nav)
         units_eff = units * float(risk["scale"])
         open_val = sum(float(l["n"]) * float(l["mid"]) * self.m_opt for l in legs)
+        exp = str(slice_["expiry"].iloc[0])[:10]
+        vid = f"{today}_{exp}"
         return OpenBook(
             legs=legs,
-            expiry=str(slice_["expiry"].iloc[0])[:10],
+            expiry=exp,
             forward0=strip.forward,
             ivar=rep.ivar,
             iskew=float("nan"),
@@ -371,6 +403,8 @@ class HomBacktestEngine:
             open_value=open_val,
             role="SHORT_KURT",
             theo_kind="kurt",
+            vintage_id=vid,
+            exit_expiry=exp,
             meta={"risk": risk, "premium": rep.premium * self.m_opt},
         )
 
@@ -403,9 +437,11 @@ class HomBacktestEngine:
             leg["leg_role"] = "SHORT_KURT"
         legs = kurt_legs + corr_legs
         open_val = sum(float(l["n"]) * float(l["mid"]) * self.m_opt for l in legs)
+        exp = str(slice_["expiry"].iloc[0])[:10]
+        vid = f"{today}_{exp}"
         return OpenBook(
             legs=legs,
-            expiry=str(slice_["expiry"].iloc[0])[:10],
+            expiry=exp,
             forward0=strip.forward,
             ivar=kurt.ivar,
             iskew=float("nan"),
@@ -415,6 +451,8 @@ class HomBacktestEngine:
             open_value=open_val,
             role="KURT_CORR",
             theo_kind="kurt",
+            vintage_id=vid,
+            exit_expiry=exp,
             meta={
                 "risk": risk,
                 "kurt_premium": kurt_prem,
@@ -453,6 +491,10 @@ class HomBacktestEngine:
         # Long kurt = flip short-wing weights
         long_legs = strip_to_records(strip2, -rep.n_i)
         open_val = sum(float(l["n"]) * float(l["mid"]) * self.m_opt for l in long_legs)
+        vid = f"{today}_{front}"
+        # Overlapping / periodic: exit the pair when front rolls (Vol RV vintage).
+        # Ladder: deferred keeps its own expiry; only front rolls each rebalance.
+        pair_exit = front if self.inventory_mode != "ladder" else back
         long_book = OpenBook(
             legs=long_legs,
             expiry=back,
@@ -465,11 +507,86 @@ class HomBacktestEngine:
             open_value=open_val,
             role="LONG_KURT_DEF",
             theo_kind="kurt",
+            vintage_id=vid,
+            exit_expiry=pair_exit,
             meta={"deferred_tenor": self.deferred_tenor},
         )
         short_book.role = "SHORT_KURT_FRONT"
         short_book.expiry = front
+        short_book.vintage_id = vid
+        short_book.exit_expiry = front
         return [short_book, long_book]
+
+    def _realize_close(
+        self,
+        book: OpenBook,
+        day_opts: pd.DataFrame,
+        d: str,
+        dates: Sequence[str],
+        spot_px: Optional[float],
+        scatter: List[Dict[str, Any]],
+    ) -> Tuple[float, float]:
+        """Flatten one book; returns (close_cost, realized_pnl)."""
+        mtm, marked = mark_legs(book.legs, day_opts, self.m_opt)
+        trade_notional = sum(
+            abs(float(l["n"])) * float(l["mid"]) * self.m_opt for l in marked
+        )
+        close_cost = option_trade_cost(
+            trade_notional, self.option_fee_pct, self.option_slippage_pct
+        )
+        pnl = mtm - book.open_value
+        f1 = forward_from_slice(
+            day_opts[day_opts["expiry"].astype(str).str[:10] == book.expiry]
+            if "expiry" in day_opts.columns
+            else day_opts,
+            spot_px,
+        )
+        if not math.isfinite(f1) or f1 <= 0:
+            f1 = book.forward0
+        r_hold = math.log(max(f1, 1e-12) / max(book.forward0, 1e-12))
+        dt = max(trading_days_to_expiry(dates, book.open_date, d) / 252.0, 1.0 / 252.0)
+        if book.theo_kind == "skew":
+            theo = HigherOrderMomentReplicator.skewness_swap_payoff(
+                r_hold, book.ivar, dt, book.iskew, book.units
+            )
+        else:
+            theo = HigherOrderMomentReplicator.kurtosis_swap_payoff(
+                r_hold, book.ivar, dt, book.ikurt, book.units
+            )
+        theo_ccy = theo * self.m_opt
+        scatter.append(
+            {
+                "d": d,
+                "theo": round(theo_ccy, 4),
+                "actual": round(pnl, 4),
+                "role": book.role,
+                "vintage_id": book.vintage_id or f"{book.open_date}_{book.expiry}",
+            }
+        )
+        vid = book.vintage_id or f"{book.open_date}_{book.expiry}"
+        self._append_ledger_day(
+            d,
+            marked,
+            spot_px or book.forward0,
+            trades=[
+                {
+                    "ticker": str(l.get("wind_code")),
+                    "asset_type": "option",
+                    "leg_role": book.role,
+                    "action_type": "CLOSE",
+                    "vintage_id": vid,
+                    "qty": -float(l["n"]),
+                    "trade_price": float(l["mid"]),
+                    "notional": abs(float(l["n"])) * float(l["mid"]) * self.m_opt,
+                    "multiplier": self.m_opt,
+                }
+                for l in marked
+                if abs(float(l["n"])) > 1e-12
+            ],
+            positions=[],
+            gross_pnl=pnl,
+        )
+        return close_cost, pnl
 
     def run(self) -> Dict[str, Any]:
         opt, spot, _fut, _cfg = load_option_panel(self.universe)
@@ -495,6 +612,7 @@ class HomBacktestEngine:
         scatter: List[Dict[str, Any]] = []
         risk_util: List[Dict[str, Any]] = []
         last_strip_weights: List[Dict[str, Any]] = []
+        max_n_books = 0
         self._ledger_days = []
 
         for i, d in enumerate(dates):
@@ -502,108 +620,50 @@ class HomBacktestEngine:
             spot_px = float(spot.loc[d]) if d in spot.index and pd.notna(spot.loc[d]) else None
             prev_nav = nav
 
-            # Force close books near expiry
+            # Force close books near exit_expiry (paired vintages share exit_expiry).
+            close_vids = set()
+            for book in books:
+                exit_exp = book.exit_expiry or book.expiry
+                if trading_days_to_expiry(dates, d, exit_exp) <= self.n_roll:
+                    close_vids.add(book.vintage_id or f"{book.open_date}_{book.expiry}")
+
             still: List[OpenBook] = []
             close_cost = 0.0
             realized_pnl = 0.0
             for book in books:
-                dte = trading_days_to_expiry(dates, d, book.expiry)
-                must_close = dte <= self.n_roll
-                # Also close front books on rebalance for periodic mode
+                vid = book.vintage_id or f"{book.open_date}_{book.expiry}"
+                must_close = vid in close_vids
                 if must_close:
-                    mtm, marked = mark_legs(book.legs, day_opts, self.m_opt)
-                    # Close trade: flatten
-                    trade_notional = sum(
-                        abs(float(l["n"])) * float(l["mid"]) * self.m_opt for l in marked
+                    close_cost_i, pnl_i = self._realize_close(
+                        book, day_opts, d, dates, spot_px, scatter
                     )
-                    close_cost += option_trade_cost(
-                        trade_notional, self.option_fee_pct, self.option_slippage_pct
-                    )
-                    pnl = mtm - book.open_value
-                    realized_pnl += pnl
-                    # Theoretical payoff over hold
-                    f1 = forward_from_slice(
-                        day_opts[day_opts["expiry"].astype(str).str[:10] == book.expiry]
-                        if "expiry" in day_opts.columns
-                        else day_opts,
-                        spot_px,
-                    )
-                    if not math.isfinite(f1) or f1 <= 0:
-                        f1 = book.forward0
-                    r_hold = math.log(max(f1, 1e-12) / max(book.forward0, 1e-12))
-                    dt = max(
-                        trading_days_to_expiry(dates, book.open_date, d) / 252.0, 1.0 / 252.0
-                    )
-                    if book.theo_kind == "skew":
-                        theo = HigherOrderMomentReplicator.skewness_swap_payoff(
-                            r_hold, book.ivar, dt, book.iskew, book.units
-                        )
-                    else:
-                        theo = HigherOrderMomentReplicator.kurtosis_swap_payoff(
-                            r_hold, book.ivar, dt, book.ikurt, book.units
-                        )
-                    # Convert theo (unitless moment) into currency proxy via open notional scale
-                    theo_ccy = theo * self.m_opt
-                    scatter.append(
-                        {
-                            "d": d,
-                            "theo": round(theo_ccy, 4),
-                            "actual": round(pnl, 4),
-                            "role": book.role,
-                        }
-                    )
-                    # ledger close trades
-                    self._append_ledger_day(
-                        d,
-                        marked,
-                        spot_px or book.forward0,
-                        trades=[
-                            {
-                                "ticker": str(l.get("wind_code")),
-                                "asset_type": "option",
-                                "leg_role": book.role,
-                                "action_type": "CLOSE",
-                                "vintage_id": f"{book.open_date}_{book.expiry}",
-                                "qty": -float(l["n"]),
-                                "trade_price": float(l["mid"]),
-                                "notional": abs(float(l["n"])) * float(l["mid"]) * self.m_opt,
-                                "multiplier": self.m_opt,
-                            }
-                            for l in marked
-                            if abs(float(l["n"])) > 1e-12
-                        ],
-                        positions=[],  # flat after close
-                        gross_pnl=pnl,
-                    )
+                    close_cost += close_cost_i
+                    realized_pnl += pnl_i
                 else:
                     still.append(book)
             books = still
             nav += realized_pnl - close_cost
 
-            # Rebalance decision
-            need_open = (i - last_rebalance_i) >= self.every_n or not books
-            # Term-structure ladder: keep deferred books; only roll front
-            if self.builder_name == "kurt_ts" and self.inventory_mode == "ladder":
+            # Rebalance / open decision
+            is_overlapping = self.inventory_mode == "overlapping"
+            is_ladder = self.builder_name == "kurt_ts" and self.inventory_mode == "ladder"
+            spaced = (i - last_rebalance_i) >= self.every_n
+            if is_overlapping:
+                # Vol RV style: keep stacking vintages on cadence; do not require empty book.
+                need_open = spaced or last_rebalance_i < 0
+            elif is_ladder:
                 has_front = any(b.role.startswith("SHORT_KURT") for b in books)
-                need_open = (i - last_rebalance_i) >= self.every_n or not has_front
+                need_open = spaced or not has_front
+            else:
+                # Periodic single-book replace
+                need_open = spaced or not books
 
             opened_today = False
             open_cost = 0.0
             if need_open:
-                # Periodic: close remaining before reopen
-                if self.inventory_mode != "ladder" or self.builder_name != "kurt_ts":
-                    for book in list(books):
-                        mtm, marked = mark_legs(book.legs, day_opts, self.m_opt)
-                        trade_notional = sum(
-                            abs(float(l["n"])) * float(l["mid"]) * self.m_opt for l in marked
-                        )
-                        open_cost += option_trade_cost(
-                            trade_notional, self.option_fee_pct, self.option_slippage_pct
-                        )
-                        nav += mtm - book.open_value
-                        books.remove(book)
-                elif self.builder_name == "kurt_ts":
-                    # Ladder: close only front short books
+                if is_overlapping:
+                    pass  # leave existing vintages open
+                elif is_ladder:
                     for book in list(books):
                         if not book.role.startswith("SHORT_KURT"):
                             continue
@@ -616,10 +676,23 @@ class HomBacktestEngine:
                         )
                         nav += mtm - book.open_value
                         books.remove(book)
+                else:
+                    # Periodic: close remaining before reopen
+                    for book in list(books):
+                        mtm, marked = mark_legs(book.legs, day_opts, self.m_opt)
+                        trade_notional = sum(
+                            abs(float(l["n"])) * float(l["mid"]) * self.m_opt for l in marked
+                        )
+                        open_cost += option_trade_cost(
+                            trade_notional, self.option_fee_pct, self.option_slippage_pct
+                        )
+                        nav += mtm - book.open_value
+                        books.remove(book)
 
+                vnav = self._vintage_nav(nav)
                 new_books: List[OpenBook] = []
                 if self.builder_name == "kurt_ts":
-                    built = self.build_kurt_ts(day_opts, dates, d, spot_px, nav)
+                    built = self.build_kurt_ts(day_opts, dates, d, spot_px, vnav)
                     if built:
                         new_books = built
                 else:
@@ -629,15 +702,16 @@ class HomBacktestEngine:
                     if exp is not None:
                         sl = slice_expiry(day_opts, exp)
                         if self.builder_name == "long_skew":
-                            b = self.build_long_skew(sl, spot_px, nav, d)
+                            b = self.build_long_skew(sl, spot_px, vnav, d)
                         elif self.builder_name == "short_kurt":
-                            b = self.build_short_kurt(sl, spot_px, nav, d)
+                            b = self.build_short_kurt(sl, spot_px, vnav, d)
                         elif self.builder_name == "kurt_corr":
-                            b = self.build_kurt_corr(sl, spot_px, nav, d)
+                            b = self.build_kurt_corr(sl, spot_px, vnav, d)
                         else:
                             b = None
                         if b is not None:
                             b.expiry = exp
+                            b.exit_expiry = b.exit_expiry or exp
                             new_books = [b]
 
                 for book in new_books:
@@ -688,6 +762,7 @@ class HomBacktestEngine:
                             "role": book.role,
                         }
                     )
+                    vid = book.vintage_id or f"{book.open_date}_{book.expiry}"
                     self._append_ledger_day(
                         d,
                         book.legs,
@@ -698,7 +773,7 @@ class HomBacktestEngine:
                                 "asset_type": "option",
                                 "leg_role": book.role,
                                 "action_type": "OPEN",
-                                "vintage_id": f"{book.open_date}_{book.expiry}",
+                                "vintage_id": vid,
                                 "qty": float(l["n"]),
                                 "trade_price": float(l["mid"]),
                                 "notional": abs(float(l["n"])) * float(l["mid"]) * self.m_opt,
@@ -751,6 +826,9 @@ class HomBacktestEngine:
             daily_ret = (nav / prev_nav - 1.0) if prev_nav > 0 else 0.0
             peak_so_far = max((r["nav"] for r in rows), default=nav)
             dd = nav / peak_so_far - 1.0 if peak_so_far > 0 else 0.0
+            n_books = len(books)
+            if n_books > max_n_books:
+                max_n_books = n_books
             rows.append(
                 {
                     "d": d,
@@ -758,7 +836,7 @@ class HomBacktestEngine:
                     "ret": daily_ret,
                     "dd": dd,
                     "transaction_cost": close_cost + open_cost,
-                    "n_books": len(books),
+                    "n_books": n_books,
                     "position": 1 if books else 0,
                 }
             )
@@ -771,6 +849,7 @@ class HomBacktestEngine:
             last_strip_weights,
             risk_util,
             scaling_events,
+            max_n_books=max_n_books,
         )
 
     def _append_ledger_day(
@@ -824,6 +903,7 @@ class HomBacktestEngine:
         strip_weights: List[Dict[str, Any]],
         risk_util: List[Dict[str, Any]],
         scaling_events: List[Dict[str, Any]],
+        max_n_books: int = 0,
     ) -> Dict[str, Any]:
         if first_open_i is None or first_open_i + 1 >= len(rows):
             raise RuntimeError(f"No {self.strategy_id} vintage opened for {self.product}")
@@ -922,6 +1002,7 @@ class HomBacktestEngine:
             "total_cost": round(sum(float(r["transaction_cost"]) for r in perf), 2),
             "total_pnl": round(float(perf[-1]["nav"]) - base_nav, 2),
             "first_open": rows[first_open_i]["d"],
+            "max_n_books": int(max_n_books),
         }
 
         # Ledger
@@ -933,7 +1014,8 @@ class HomBacktestEngine:
             "strategy_name": f"{name} · {self.cfg['label']} · {self.preset}",
             "description": (
                 f"{self.cfg['label']} ({self.product}) higher-order moment QIS; "
-                f"rebalance={self.rebalance}; depth=[{self.min_moneyness:.2f},{self.max_moneyness:.2f}]; "
+                f"rebalance={self.rebalance}/{self.inventory_mode}; "
+                f"depth=[{self.min_moneyness:.2f},{self.max_moneyness:.2f}]; "
                 f"put_lev_cap={self.put_lev_cap}x; stress_cap={self.stress_cap}x @ -{self.shock_pct:.0%}."
             ),
             "legs": [
@@ -970,6 +1052,10 @@ class HomBacktestEngine:
                 "corridor_lo": self.corridor_lo,
                 "corridor_hi": self.corridor_hi,
                 "inventory_mode": self.inventory_mode,
+                "vintage_frac": self.vintage_frac,
+                "expected_concurrent": self._expected_concurrent()
+                if self.inventory_mode == "overlapping"
+                else 1,
                 "deferred_tenor": self.deferred_tenor,
                 "option_fee_pct": self.option_fee_pct,
                 "option_slippage_pct": self.option_slippage_pct,

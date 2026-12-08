@@ -52,6 +52,7 @@ def _ensure_hom(
         STRATEGY_IDS,
         cache_tenor_for,
         hom_cache_sig,
+        normalize_inventory_mode,
         normalize_rebalance,
         normalize_universe,
         run_hom,
@@ -63,6 +64,7 @@ def _ensure_hom(
     try:
         uni = normalize_universe(universe)
         rb = normalize_rebalance(rebalance)
+        inv = normalize_inventory_mode(inventory_mode, rebalance=rb)
         resolved = resolve_depth_and_risk(
             strategy_id,
             preset,
@@ -88,7 +90,7 @@ def _ensure_hom(
         shock_pct=float(resolved["shock_pct"]),
         min_moneyness=float(resolved["min_moneyness"]),
         max_moneyness=float(resolved["max_moneyness"]),
-        inventory_mode=inventory_mode,
+        inventory_mode=inv,
         deferred_tenor=str(def_tenor),
         n_roll=int(n_roll),
     )
@@ -136,7 +138,7 @@ def _ensure_hom(
             universe=uni,
             rebalance=rb,
             preset=preset,
-            inventory_mode=inventory_mode,
+            inventory_mode=inv,
             deferred_tenor=def_tenor,
             n_roll=int(n_roll),
             dte_min=int(dte_min),
@@ -420,7 +422,7 @@ def list_strategies():
     ]
     hom_defaults = {
         "universe": "300",
-        "rebalance": "weekly",
+        "rebalance": "daily",
         "n_roll": 1,
         "dte_min": 10,
         "dte_max": 38,
@@ -430,9 +432,10 @@ def list_strategies():
         "put_lev_cap": 15.0,
         "stress_cap": 5.0,
         "shock_pct": 0.20,
-        "inventory_mode": "periodic",
+        "inventory_mode": "overlapping",
         "deferred_tenor": "2M",
     }
+    hom_rebalances = ["daily", "weekly", "biweekly", "monthly"]
     hom_catalog = [
         {
             "id": "qis_long_skew",
@@ -440,11 +443,12 @@ def list_strategies():
             "status": "live",
             "blurb": (
                 "Front-month moderate-depth long synthetic skewness strip; "
-                "weekly/biweekly/monthly rebalance; no delta hedge; two-tier risk caps"
+                "daily overlapping vintages (Vol RV-style); no delta hedge; two-tier risk caps"
             ),
             "family": "qis_long_skew",
             "universes": hom_universes,
-            "rebalances": ["weekly", "biweekly", "monthly"],
+            "rebalances": hom_rebalances,
+            "inventory_modes": ["overlapping", "periodic"],
             "defaults": {**hom_defaults, "preset": "default", "target_skew_units": 0.05},
         },
         {
@@ -452,8 +456,8 @@ def list_strategies():
             "name": STRATEGY_NAMES["qis_short_kurtosis"],
             "status": "live",
             "blurb": (
-                "Front-month short synthetic kurtosis; presets S1/S2/S3 "
-                "(depth + put leverage / stress caps)"
+                "Front-month short synthetic kurtosis; daily overlapping vintages; "
+                "presets S1/S2/S3 (depth + put leverage / stress caps)"
             ),
             "family": "qis_short_kurtosis",
             "universes": hom_universes,
@@ -463,7 +467,8 @@ def list_strategies():
                 )}}
                 for k, v in KURT_PRESETS.items()
             ],
-            "rebalances": ["weekly", "biweekly", "monthly"],
+            "rebalances": hom_rebalances,
+            "inventory_modes": ["overlapping", "periodic"],
             "defaults": {**hom_defaults, "preset": "S1", "target_kurt_units": 0.005},
         },
         {
@@ -472,7 +477,7 @@ def list_strategies():
             "status": "live",
             "blurb": (
                 "Short kurtosis funded premium-neutral long corridor variance; "
-                "corridors 97.5-102.5 or 95-100"
+                "daily overlapping vintages; corridors 97.5-102.5 or 95-100"
             ),
             "family": "qis_kurt_corr_var_rv",
             "universes": hom_universes,
@@ -480,7 +485,8 @@ def list_strategies():
                 {"key": "sym", "label": "97.5-102.5"},
                 {"key": "down", "label": "95-100"},
             ],
-            "rebalances": ["weekly", "biweekly", "monthly"],
+            "rebalances": hom_rebalances,
+            "inventory_modes": ["overlapping", "periodic"],
             "defaults": {
                 **hom_defaults,
                 "preset": "sym",
@@ -494,14 +500,14 @@ def list_strategies():
             "status": "live",
             "blurb": (
                 "Short front-month kurtosis vs long deferred (2M/3M); "
-                "periodic roll or overlapping ladder inventory"
+                "daily overlapping paired vintages (or ladder / periodic)"
             ),
             "family": "qis_kurt_term_structure",
             "universes": hom_universes,
             "presets": [{"key": "2M", "label": "1M vs 2M"}, {"key": "3M", "label": "1M vs 3M"}],
-            "inventory_modes": ["periodic", "ladder"],
-            "rebalances": ["weekly", "biweekly", "monthly"],
-            "defaults": {**hom_defaults, "preset": "2M", "inventory_mode": "periodic"},
+            "inventory_modes": ["overlapping", "periodic", "ladder"],
+            "rebalances": hom_rebalances,
+            "defaults": {**hom_defaults, "preset": "2M", "inventory_mode": "overlapping"},
         },
     ]
 
@@ -597,7 +603,7 @@ def list_strategies():
         "hom_kurt_presets": list(KURT_PRESETS.keys()),
         "hom_corridor_presets": ["sym", "down"],
         "hom_shock_choices": list(SHOCK_CHOICES),
-        "hom_rebalances": ["weekly", "biweekly", "monthly"],
+        "hom_rebalances": ["daily", "weekly", "biweekly", "monthly"],
         "basket_methods": list(METHODS),
         "basket_signals": list(BASKET_SIGNAL_CHOICES),
         "basket_vol_rv_assets": list(VOL_RV_UNIVERSES.keys()),
@@ -709,14 +715,15 @@ def backtest(
     ),
     # Higher-order moment (HOM) pillars
     hom_rebalance: str = Query(
-        "weekly", description="HOM rebalance: weekly | biweekly | monthly"
+        "daily", description="HOM rebalance: daily | weekly | biweekly | monthly"
     ),
     hom_preset: str = Query(
         "S1",
         description="HOM preset: S1/S2/S3 (kurt), sym/down (corridor), 2M/3M (term structure)",
     ),
     hom_inventory_mode: str = Query(
-        "periodic", description="Kurt term structure inventory: periodic | ladder"
+        "overlapping",
+        description="HOM inventory: overlapping (Vol RV-style) | periodic | ladder",
     ),
     hom_deferred_tenor: str = Query("2M", description="Kurt TS deferred tenor: 2M | 3M"),
     hom_n_roll: int = Query(1, ge=1, le=10, description="HOM sessions before expiry to roll"),
@@ -1218,9 +1225,9 @@ def download_ledger(
     option_slippage_pct: float = Query(0.0, ge=0.0, le=0.05),
     futures_fee_pct: float = Query(0.0, ge=0.0, le=0.05),
     futures_slippage_pct: float = Query(0.0, ge=0.0, le=0.05),
-    hom_rebalance: str = Query("weekly"),
+    hom_rebalance: str = Query("daily"),
     hom_preset: str = Query("S1"),
-    hom_inventory_mode: str = Query("periodic"),
+    hom_inventory_mode: str = Query("overlapping"),
     hom_deferred_tenor: str = Query("2M"),
     hom_n_roll: int = Query(1, ge=1, le=10),
     hom_dte_min: int = Query(10, ge=1, le=60),

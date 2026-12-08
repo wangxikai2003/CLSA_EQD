@@ -152,6 +152,7 @@ const HOM_UNIVERSES: { key: QisHomUniverse; label: string }[] = [
 ];
 
 const HOM_REBALANCES: { key: QisHomRebalance; label: string }[] = [
+  { key: 'daily', label: 'Daily' },
   { key: 'weekly', label: 'Weekly' },
   { key: 'biweekly', label: 'Bi-Weekly' },
   { key: 'monthly', label: 'Monthly' },
@@ -174,8 +175,9 @@ const HOM_TS_PRESETS: { key: '2M' | '3M'; label: string }[] = [
 ];
 
 const HOM_INVENTORY: { key: QisHomInventoryMode; label: string }[] = [
-  { key: 'periodic', label: 'Periodic Roll' },
-  { key: 'ladder', label: 'Overlapping Ladder' },
+  { key: 'overlapping', label: 'Daily Overlap' },
+  { key: 'periodic', label: 'Periodic Replace' },
+  { key: 'ladder', label: 'Ladder (TS)' },
 ];
 
 const BASKET_METHODS: { key: QisBasketMethod; label: string }[] = [
@@ -327,11 +329,11 @@ const QisView: React.FC = () => {
   const [optFeePct, setOptFeePct] = useState(0);
   const [optSlipPct, setOptSlipPct] = useState(0);
   const [homUniverse, setHomUniverse] = useState<QisHomUniverse>('300');
-  const [homRebalance, setHomRebalance] = useState<QisHomRebalance>('weekly');
+  const [homRebalance, setHomRebalance] = useState<QisHomRebalance>('daily');
   const [homKurtPreset, setHomKurtPreset] = useState<QisHomKurtPreset>('S1');
   const [homCorridorPreset, setHomCorridorPreset] = useState<QisHomCorridorPreset>('sym');
   const [homTsPreset, setHomTsPreset] = useState<'2M' | '3M'>('2M');
-  const [homInventory, setHomInventory] = useState<QisHomInventoryMode>('periodic');
+  const [homInventory, setHomInventory] = useState<QisHomInventoryMode>('overlapping');
   const [homPutLevCap, setHomPutLevCap] = useState(15);
   const [homStressCap, setHomStressCap] = useState(5);
   const [homShockPct, setHomShockPct] = useState(0.2);
@@ -1724,7 +1726,10 @@ const QisView: React.FC = () => {
                         key={r.key}
                         type="button"
                         disabled={loading}
-                        onClick={() => setHomRebalance(r.key)}
+                        onClick={() => {
+                          setHomRebalance(r.key);
+                          if (r.key === 'daily') setHomInventory('overlapping');
+                        }}
                         className={segBtnClass(homRebalance === r.key, loading)}
                       >
                         {r.label}
@@ -1787,41 +1792,42 @@ const QisView: React.FC = () => {
                   </div>
                 )}
                 {family === 'qis_kurt_term_structure' && (
-                  <>
-                    <div className="flex items-center gap-1.5">
-                      <span className="text-[9px] font-bold uppercase tracking-wide text-slate-400">Tenor</span>
-                      <div className="flex rounded-md border border-slate-200 overflow-hidden">
-                        {HOM_TS_PRESETS.map((p) => (
-                          <button
-                            key={p.key}
-                            type="button"
-                            disabled={loading}
-                            onClick={() => setHomTsPreset(p.key)}
-                            className={segBtnClass(homTsPreset === p.key, loading)}
-                          >
-                            {p.label}
-                          </button>
-                        ))}
-                      </div>
+                  <div className="flex items-center gap-1.5">
+                    <span className="text-[9px] font-bold uppercase tracking-wide text-slate-400">Tenor</span>
+                    <div className="flex rounded-md border border-slate-200 overflow-hidden">
+                      {HOM_TS_PRESETS.map((p) => (
+                        <button
+                          key={p.key}
+                          type="button"
+                          disabled={loading}
+                          onClick={() => setHomTsPreset(p.key)}
+                          className={segBtnClass(homTsPreset === p.key, loading)}
+                        >
+                          {p.label}
+                        </button>
+                      ))}
                     </div>
-                    <div className="flex items-center gap-1.5">
-                      <span className="text-[9px] font-bold uppercase tracking-wide text-slate-400">Inventory</span>
-                      <div className="flex rounded-md border border-slate-200 overflow-hidden">
-                        {HOM_INVENTORY.map((p) => (
-                          <button
-                            key={p.key}
-                            type="button"
-                            disabled={loading}
-                            onClick={() => setHomInventory(p.key)}
-                            className={segBtnClass(homInventory === p.key, loading)}
-                          >
-                            {p.label}
-                          </button>
-                        ))}
-                      </div>
-                    </div>
-                  </>
+                  </div>
                 )}
+                <div className="flex items-center gap-1.5">
+                  <span className="text-[9px] font-bold uppercase tracking-wide text-slate-400">Inventory</span>
+                  <div className="flex rounded-md border border-slate-200 overflow-hidden">
+                    {(family === 'qis_kurt_term_structure'
+                      ? HOM_INVENTORY
+                      : HOM_INVENTORY.filter((p) => p.key !== 'ladder')
+                    ).map((p) => (
+                      <button
+                        key={p.key}
+                        type="button"
+                        disabled={loading}
+                        onClick={() => setHomInventory(p.key)}
+                        className={segBtnClass(homInventory === p.key, loading)}
+                      >
+                        {p.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
               </div>
               <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5 justify-end">
                 <label className="flex items-center gap-1 text-[10px] text-slate-500">
