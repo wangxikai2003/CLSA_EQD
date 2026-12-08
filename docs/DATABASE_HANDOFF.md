@@ -319,8 +319,20 @@ GCS_BUCKET_NAME=clsa-eqd-data DATABASE_URL='…' \
 `deploy.sh` 在设置了 `CLOUDSQL_INSTANCE` / `DATABASE_URL` / `GCS_BUCKET_NAME` 时会附加：
 
 - `--add-cloudsql-instances $CLOUDSQL_INSTANCE`
-- `--set-env-vars DATABASE_URL=…,GCS_BUCKET_NAME=…,…`
+- `--update-env-vars` / `--update-secrets`（`DATABASE_URL` 建议挂 Secret Manager）
 
 未配置时行为与升级前一致（镜像内 bake sqlite/parquet + `qis_results.sqlite`）。
+
+### 已上线实例（2026-12-08）
+
+| 项 | 值 |
+|----|-----|
+| Cloud SQL | `gen-lang-client-0215204802:us-west1:clsa-eqd-pg`（POSTGRES_15 + pgvector schema） |
+| DB / user | `clsa_eqd` / `clsa_eqd` |
+| Secret | `clsa-eqd-database-url`、`clsa-eqd-db-password`（口令只在 Secret Manager） |
+| GCS bucket | `ai-studio-bucket-1028820556246-us-west1` |
+| Market prefix | `clsa-eqd-data/` |
+| Cache prefix | `clsa-eqd-data/qis_cache/` |
+| Cloud Run | revision 带 `--add-cloudsql-instances` + 上述 env/secret |
 
 相关代码：`backend/config/storage_config.py`、`backend/db/schema.sql`、`backend/storage/gcs_client.py`、`backend/storage/qis_hot_cache.py`、`backend/data_paths.py`。
