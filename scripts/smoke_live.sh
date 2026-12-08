@@ -64,7 +64,8 @@ if "ablation" not in data:
     sys.exit("vol_rv missing ablation")
 print("OK  csi300_vol_rv balanced u=300")
 PY
-curl_ok "/api/v1/qis/backtest/csi300_vol_rv?tilt=balanced&universe=AU"
+# AU/SC smoke without ablation to keep cold-start under memory/time budget.
+curl_ok "/api/v1/qis/backtest/csi300_vol_rv?tilt=balanced&universe=AU&ablation=false"
 python3 - "$BASE" <<'PY'
 import json, sys
 body = open("/tmp/clsa_smoke_body").read()
@@ -74,7 +75,7 @@ if u != "AU":
     sys.exit(f"vol_rv AU universe={u!r}")
 print("OK  csi300_vol_rv balanced u=AU")
 PY
-curl_ok "/api/v1/qis/backtest/csi300_vol_rv?tilt=balanced&universe=SC"
+curl_ok "/api/v1/qis/backtest/csi300_vol_rv?tilt=balanced&universe=SC&ablation=false"
 python3 - "$BASE" <<'PY'
 import json, sys
 body = open("/tmp/clsa_smoke_body").read()
