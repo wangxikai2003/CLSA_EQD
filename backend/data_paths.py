@@ -1,8 +1,9 @@
-"""Central data-file resolution with optional live overlay (GCS hot-reload).
+"""Central data-file resolution with optional live overlay + GCS fallback.
 
 Priority for each file:
   1. LIVE_DATA_DIR / name   (writable; hot-updated from GCS)
   2. bundled candidates      (/app/data, CLSA_EQD/data, repo data/)
+  3. GCS market prefix → LOCAL_CACHE_DIR (when GCS_BUCKET_NAME is set)
 """
 from __future__ import annotations
 
@@ -51,6 +52,22 @@ def bundled_dirs() -> List[Path]:
     return [p for p in _BUNDLED_DIRS]
 
 
+def _gcs_resolve(name: str) -> Optional[Path]:
+    try:
+        from config.storage_config import get_storage_settings
+        from storage.gcs_client import get_gcs_manager
+
+        settings = get_storage_settings()
+        if not settings.use_gcs:
+            return None
+        mgr = get_gcs_manager(settings)
+        return mgr.resolve_dataset_path(name)
+    except FileNotFoundError:
+        return None
+    except Exception:
+        return None
+
+
 def resolve(name: str, *, required: bool = False) -> Optional[Path]:
     """Return first existing path for `name` (live overlay wins)."""
     live = LIVE_DATA_DIR / name
@@ -60,6 +77,9 @@ def resolve(name: str, *, required: bool = False) -> Optional[Path]:
         p = d / name
         if p.exists():
             return p
+    gcs_path = _gcs_resolve(name)
+    if gcs_path is not None and gcs_path.exists():
+        return gcs_path
     if required:
         raise FileNotFoundError(name)
     return None
@@ -186,8 +206,28 @@ def describe() -> dict:
             "live": bool(p is not None and p.parent.resolve() == LIVE_DATA_DIR.resolve()),
             "size_mb": round(p.stat().st_size / 1e6, 2) if p and p.exists() else None,
         }
+    try:
+        from config.storage_config import get_storage_settings
+
+        settings = get_storage_settings()
+        gcs_bucket = settings.GCS_BUCKET_NAME
+        gcs_market = settings.GCS_MARKET_PREFIX
+        gcs_cache = settings.GCS_CACHE_PREFIX
+        local_cache = settings.LOCAL_CACHE_DIR
+        use_pg = settings.use_postgres
+    except Exception:
+        gcs_bucket = os.environ.get("GCS_BUCKET_NAME")
+        gcs_market = os.environ.get("GCS_MARKET_PREFIX", "market/")
+        gcs_cache = os.environ.get("GCS_CACHE_PREFIX", "qis_cache/")
+        local_cache = os.environ.get("LOCAL_CACHE_DIR", "/tmp/clsa_eqd_cache")
+        use_pg = bool(os.environ.get("DATABASE_URL"))
     return {
         "live_data_dir": str(LIVE_DATA_DIR),
-        "gcs_prefix": os.environ.get("GCS_DATA_PREFIX") or None,
+        "gcs_prefix": os.environ.get("GCS_DATA_PREFIX") or gcs_market,
+        "gcs_bucket": gcs_bucket,
+        "gcs_market_prefix": gcs_market,
+        "gcs_cache_prefix": gcs_cache,
+        "local_cache_dir": local_cache,
+        "database_url_configured": use_pg,
         "files": files,
     }

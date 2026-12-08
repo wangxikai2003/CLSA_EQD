@@ -20,3 +20,13 @@ data/us_equity_eod_corr.parquet
 data/overseas_vol.sqlite
 data/synth_tenors_cache.json.gz
 data/corr_*_implied_crp.csv
+
+# --- GCS mode (optional) ---
+# When Cloud Run reads market data from GCS (GCS_BUCKET_NAME set) and QIS
+# results live in Cloud SQL, you can slim the build context by uncommenting:
+#   data/*.sqlite
+#   data/*.parquet
+# Keep corr_*.json / corr_mark_universe.csv / research/correlation in the image.
+# Do NOT uncomment while USE_GCS_DATA is still 0 — Dockerfile COPY will fail.
+# data/commodity_vol.sqlite
+# data/exports/

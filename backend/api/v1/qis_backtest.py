@@ -153,8 +153,18 @@ def _ensure_hom(
             corridor_preset=corridor_preset,
         )
     except FileNotFoundError as e:
+        qrs.mark_cache_failed(
+            strategy_id, 252, _INITIAL_NAV, src,
+            tenor_pair=cache_tenor, side_mode=CACHE_SIDE,
+            spread_mode=CACHE_SPREAD, signal_mode=sig,
+        )
         raise HTTPException(503, str(e)) from e
     except Exception as e:
+        qrs.mark_cache_failed(
+            strategy_id, 252, _INITIAL_NAV, src,
+            tenor_pair=cache_tenor, side_mode=CACHE_SIDE,
+            spread_mode=CACHE_SPREAD, signal_mode=sig,
+        )
         raise HTTPException(500, f"{strategy_id} failed: {e}") from e
     qrs.put_cached(
         strategy_id,
@@ -181,6 +191,7 @@ def _ensure_hom(
         side_mode=CACHE_SIDE,
         spread_mode=CACHE_SPREAD,
         signal_mode=sig,
+        data_watermark=src,
     )
 
 
@@ -292,8 +303,18 @@ def _ensure_vol_rv(
             run_ablation=bool(ablation),
         )
     except FileNotFoundError as e:
+        qrs.mark_cache_failed(
+            strategy_id, 252, _INITIAL_NAV, src,
+            tenor_pair=cache_tenor, side_mode=CACHE_SIDE,
+            spread_mode=CACHE_SPREAD, signal_mode=sig,
+        )
         raise HTTPException(503, str(e)) from e
     except Exception as e:
+        qrs.mark_cache_failed(
+            strategy_id, 252, _INITIAL_NAV, src,
+            tenor_pair=cache_tenor, side_mode=CACHE_SIDE,
+            spread_mode=CACHE_SPREAD, signal_mode=sig,
+        )
         raise HTTPException(500, f"csi300_vol_rv failed: {e}") from e
     qrs.put_cached(
         strategy_id,
@@ -850,10 +871,25 @@ def backtest(
                 refresh=bool(refresh),
             )
         except FileNotFoundError as e:
+            qrs.mark_cache_failed(
+                "qis_basket", z_window, _INITIAL_NAV, src,
+                tenor_pair="basket", side_mode="n/a",
+                spread_mode="n/a", signal_mode=sig,
+            )
             raise HTTPException(503, str(e)) from e
         except ValueError as e:
+            qrs.mark_cache_failed(
+                "qis_basket", z_window, _INITIAL_NAV, src,
+                tenor_pair="basket", side_mode="n/a",
+                spread_mode="n/a", signal_mode=sig,
+            )
             raise HTTPException(400, str(e)) from e
         except Exception as e:
+            qrs.mark_cache_failed(
+                "qis_basket", z_window, _INITIAL_NAV, src,
+                tenor_pair="basket", side_mode="n/a",
+                spread_mode="n/a", signal_mode=sig,
+            )
             raise HTTPException(500, f"qis_basket failed: {e}") from e
 
         qrs.put_cached(
@@ -956,8 +992,28 @@ def backtest(
                 short_min_dte=int(carry_short_min_dte),
             )
         except FileNotFoundError as e:
+            qrs.mark_cache_failed(
+                strategy_id,
+                qrs.CROSS_Z_WINDOW,
+                _INITIAL_NAV,
+                src,
+                tenor_pair=qrs.CROSS_TENOR,
+                side_mode=qrs.CROSS_SIDE,
+                spread_mode=qrs.CROSS_SPREAD,
+                signal_mode=cs,
+            )
             raise HTTPException(503, str(e)) from e
         except (RuntimeError, ValueError) as e:
+            qrs.mark_cache_failed(
+                strategy_id,
+                qrs.CROSS_Z_WINDOW,
+                _INITIAL_NAV,
+                src,
+                tenor_pair=qrs.CROSS_TENOR,
+                side_mode=qrs.CROSS_SIDE,
+                spread_mode=qrs.CROSS_SPREAD,
+                signal_mode=cs,
+            )
             raise HTTPException(400, str(e)) from e
         qrs.put_cached(
             strategy_id,
@@ -1045,18 +1101,32 @@ def backtest(
                 signal_mode=sig,
             )
 
-        payload = run_by_strategy_id(
-            strategy_id,
-            _INITIAL_NAV,
-            z_window=z_window,
-            tenor_pair=tp,
-            side_mode=sm,
-            spread_mode=spm,
-            signal_mode=sig,
-            stop_loss=use_stop,
-            max_drawdown_target=max_drawdown_target,
-            rebound_ratio=rebound_ratio,
-        )
+        try:
+            payload = run_by_strategy_id(
+                strategy_id,
+                _INITIAL_NAV,
+                z_window=z_window,
+                tenor_pair=tp,
+                side_mode=sm,
+                spread_mode=spm,
+                signal_mode=sig,
+                stop_loss=use_stop,
+                max_drawdown_target=max_drawdown_target,
+                rebound_ratio=rebound_ratio,
+            )
+        except Exception:
+            if not use_stop:
+                qrs.mark_cache_failed(
+                    strategy_id,
+                    z_window,
+                    _INITIAL_NAV,
+                    src,
+                    tenor_pair=tp,
+                    side_mode=sm,
+                    spread_mode=spm,
+                    signal_mode=sig,
+                )
+            raise
         if not use_stop:
             qrs.put_cached(
                 strategy_id,

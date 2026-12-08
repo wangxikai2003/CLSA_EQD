@@ -1,4 +1,4 @@
-"""Persistent SQLite cache for QIS backtest JSON payloads."""
+"""Persistent QIS backtest cache (SQLite local fallback + Cloud SQL/GCS tier)."""
 from __future__ import annotations
 
 import json
@@ -24,6 +24,15 @@ _DEFAULT_TENOR = "3M-6M"
 _DEFAULT_SIDE = "both"
 _DEFAULT_SPREAD = "iv"
 _DEFAULT_SIGNAL = "quantile"
+
+
+def _postgres_enabled() -> bool:
+    try:
+        from config.storage_config import get_storage_settings
+
+        return bool(get_storage_settings().use_postgres)
+    except Exception:
+        return False
 
 # Cross Calendar Carry sentinel PK fields (cost + engine + knobs in signal_mode).
 CROSS_Z_WINDOW = 0
@@ -67,9 +76,18 @@ def attach_cache_meta(
     spread_mode: str = _DEFAULT_SPREAD,
     signal_mode: str = _DEFAULT_SIGNAL,
     db: Optional[str] = None,
+    run_id: Optional[str] = None,
+    data_watermark: Optional[str] = None,
+    cache_hit: Optional[bool] = None,
 ) -> Dict[str, Any]:
+    pg_meta = {}
+    clean_payload = payload
+    if isinstance(payload, dict) and "_pg_meta" in payload:
+        clean_payload = {k: v for k, v in payload.items() if k != "_pg_meta"}
+        pg_meta = payload.get("_pg_meta") or {}
     meta: Dict[str, Any] = {
         "hit": bool(hit),
+        "cache_hit": bool(hit if cache_hit is None else cache_hit),
         "source": source,
         "source_key": source_key,
         "tenor_pair": tenor_pair,
@@ -77,11 +95,17 @@ def attach_cache_meta(
         "spread_mode": spread_mode,
         "signal_mode": signal_mode,
     }
+    wm = data_watermark or pg_meta.get("data_watermark") or source_key
+    rid = run_id or pg_meta.get("run_id")
+    if wm is not None:
+        meta["data_watermark"] = wm
+    if rid is not None:
+        meta["run_id"] = str(rid)
     if persisted:
         meta["persisted"] = True
     if db:
         meta["db"] = db
-    return {**payload, "_cache": meta}
+    return {**clean_payload, "_cache": meta}
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS qis_backtest_cache (
@@ -336,6 +360,37 @@ def get_cached(
     spread_mode: str = _DEFAULT_SPREAD,
     signal_mode: str = _DEFAULT_SIGNAL,
 ) -> Optional[Dict[str, Any]]:
+    if _postgres_enabled():
+        from storage.qis_hot_cache import pg_get_cached
+
+        data = pg_get_cached(
+            strategy_id=strategy_id,
+            z_window=int(z_window),
+            initial_nav=float(initial_nav),
+            src_key=src_key,
+            tenor_pair=str(tenor_pair),
+            side_mode=str(side_mode),
+            spread_mode=str(spread_mode),
+            signal_mode=str(signal_mode),
+        )
+        if data is None:
+            return None
+        pg_meta = data.get("_pg_meta") or {}
+        source = "memory" if pg_meta.get("l1") else "db"
+        return attach_cache_meta(
+            data,
+            hit=True,
+            source=source,
+            source_key=src_key,
+            tenor_pair=tenor_pair,
+            side_mode=side_mode,
+            spread_mode=spread_mode,
+            signal_mode=signal_mode,
+            run_id=pg_meta.get("run_id"),
+            data_watermark=pg_meta.get("data_watermark") or src_key,
+            db="postgresql",
+        )
+
     path = results_db_path(create_parent=False)
     if not path.exists():
         return None
@@ -372,6 +427,7 @@ def get_cached(
             side_mode=side_mode,
             spread_mode=spread_mode,
             signal_mode=signal_mode,
+            data_watermark=stored_src,
             db=str(path),
         )
     finally:
@@ -389,6 +445,22 @@ def put_cached(
     spread_mode: str = _DEFAULT_SPREAD,
     signal_mode: str = _DEFAULT_SIGNAL,
 ) -> Path:
+    if _postgres_enabled():
+        from storage.qis_hot_cache import pg_put_cached
+
+        run_id = pg_put_cached(
+            strategy_id=strategy_id,
+            z_window=int(z_window),
+            initial_nav=float(initial_nav),
+            src_key=src_key,
+            payload=payload,
+            tenor_pair=str(tenor_pair),
+            side_mode=str(side_mode),
+            spread_mode=str(spread_mode),
+            signal_mode=str(signal_mode),
+        )
+        return Path(f"postgresql://qis_backtest_runs/{run_id}")
+
     path = results_db_path(create_parent=True)
     conn = connect(create=True)
     try:
@@ -443,7 +515,38 @@ def put_cached(
     return path
 
 
+def mark_cache_failed(
+    strategy_id: str,
+    z_window: int,
+    initial_nav: float,
+    src_key: str,
+    tenor_pair: str = _DEFAULT_TENOR,
+    side_mode: str = _DEFAULT_SIDE,
+    spread_mode: str = _DEFAULT_SPREAD,
+    signal_mode: str = _DEFAULT_SIGNAL,
+) -> None:
+    """Mark a RUNNING PG placeholder as FAILED so it never poisons the hot cache."""
+    if not _postgres_enabled():
+        return
+    from storage.qis_hot_cache import pg_mark_failed
+
+    pg_mark_failed(
+        strategy_id=strategy_id,
+        z_window=int(z_window),
+        initial_nav=float(initial_nav),
+        src_key=src_key,
+        tenor_pair=str(tenor_pair),
+        side_mode=str(side_mode),
+        spread_mode=str(spread_mode),
+        signal_mode=str(signal_mode),
+    )
+
+
 def list_cached() -> list:
+    if _postgres_enabled():
+        from storage.qis_hot_cache import pg_list_cached
+
+        return pg_list_cached()
     path = results_db_path(create_parent=False)
     if not path.exists():
         return []
@@ -592,6 +695,30 @@ def _rows_to_dicts(cur: sqlite3.Cursor) -> list:
     return [dict(zip(cols, row)) for row in cur.fetchall()]
 
 
+def _pg_ledger_rows(
+    strategy_id: str,
+    z_window: int,
+    initial_nav: float,
+    tenor_pair: str,
+    side_mode: str,
+    spread_mode: str,
+    signal_mode: str,
+) -> Optional[Dict[str, Any]]:
+    if not _postgres_enabled():
+        return None
+    from storage.qis_hot_cache import pg_ledger_bundle
+
+    return pg_ledger_bundle(
+        strategy_id=strategy_id,
+        z_window=z_window,
+        initial_nav=initial_nav,
+        tenor_pair=tenor_pair,
+        side_mode=side_mode,
+        spread_mode=spread_mode,
+        signal_mode=signal_mode,
+    )
+
+
 def ledger_dates(
     strategy_id: str,
     z_window: int,
@@ -601,6 +728,19 @@ def ledger_dates(
     spread_mode: str,
     signal_mode: str,
 ) -> list:
+    bundle = _pg_ledger_rows(
+        strategy_id, z_window, initial_nav, tenor_pair, side_mode, spread_mode, signal_mode
+    )
+    if bundle is not None:
+        dates = sorted(
+            {
+                str(r.get("trade_date") or "")[:10]
+                for r in (bundle.get("position_pnl_ledger") or [])
+                if r.get("trade_date")
+            }
+        )
+        return dates
+
     conn = connect(create=True)
     try:
         key = _key_args(strategy_id, z_window, initial_nav, tenor_pair, side_mode, spread_mode, signal_mode)
@@ -628,11 +768,28 @@ def ledger_day(
     signal_mode: str,
     trade_date: str,
 ) -> Dict[str, Any]:
+    day = str(trade_date)[:10]
+    bundle = _pg_ledger_rows(
+        strategy_id, z_window, initial_nav, tenor_pair, side_mode, spread_mode, signal_mode
+    )
+    if bundle is not None:
+        rows = [
+            r
+            for r in (bundle.get("position_pnl_ledger") or [])
+            if str(r.get("trade_date") or "")[:10] == day
+        ]
+        blotter = [
+            r
+            for r in (bundle.get("trade_blotter") or [])
+            if str(r.get("trade_date") or "")[:10] == day
+        ]
+        return {"rows": rows, "blotter": blotter}
+
     conn = connect(create=True)
     try:
         key = _key_args(
             strategy_id, z_window, initial_nav, tenor_pair, side_mode, spread_mode, signal_mode
-        ) + (str(trade_date)[:10],)
+        ) + (day,)
         where = (
             "strategy_id=? AND z_window=? AND initial_nav=? AND tenor_pair=? "
             "AND side_mode=? AND spread_mode=? AND signal_mode=? AND trade_date=?"
@@ -663,6 +820,58 @@ def ledger_aggregate(
     spread_mode: str,
     signal_mode: str,
 ) -> list:
+    bundle = _pg_ledger_rows(
+        strategy_id, z_window, initial_nav, tenor_pair, side_mode, spread_mode, signal_mode
+    )
+    if bundle is not None:
+        from collections import defaultdict
+
+        ledger = list(bundle.get("position_pnl_ledger") or [])
+        sums: dict = defaultdict(
+            lambda: {
+                "holding_pnl": 0.0,
+                "trading_pnl": 0.0,
+                "total_pnl": 0.0,
+                "trade_days": 0,
+            }
+        )
+        last: dict = {}
+        for rec in sorted(ledger, key=lambda r: str(r.get("trade_date") or "")):
+            t = str(rec.get("ticker") or "")
+            if not t:
+                continue
+            s = sums[t]
+            for k in ("holding_pnl", "trading_pnl", "total_pnl"):
+                try:
+                    s[k] += float(rec.get(k) or 0.0)
+                except (TypeError, ValueError):
+                    pass
+            try:
+                if abs(float(rec.get("trade_qty") or 0.0)) > 1e-12:
+                    s["trade_days"] += 1
+            except (TypeError, ValueError):
+                pass
+            last[t] = rec
+        out = []
+        for t, s in sums.items():
+            l = last.get(t) or {}
+            out.append(
+                {
+                    "ticker": t,
+                    "asset_type": l.get("asset_type"),
+                    "leg_role": l.get("leg_role"),
+                    "multiplier": l.get("multiplier"),
+                    "curr_pos": l.get("curr_pos"),
+                    "close_price": l.get("close_price"),
+                    "strike": l.get("strike"),
+                    "cp": l.get("cp"),
+                    "expiry": l.get("expiry"),
+                    **s,
+                }
+            )
+        out.sort(key=lambda r: float(r.get("total_pnl") or 0.0))
+        return out
+
     conn = connect(create=True)
     try:
         key = _key_args(strategy_id, z_window, initial_nav, tenor_pair, side_mode, spread_mode, signal_mode)

@@ -366,8 +366,14 @@ export interface QisBacktestResponse {
   /** Result-store reuse: hit=true means engine was skipped. */
   _cache?: {
     hit: boolean;
+    /** Alias of hit; present on cloud-tier responses. */
+    cache_hit?: boolean;
     source?: 'db' | 'memory' | 'miss' | string;
     source_key?: string;
+    /** Data fingerprint / latest trade-date watermark. */
+    data_watermark?: string;
+    /** Cloud SQL run id when persisted to Postgres. */
+    run_id?: string;
     persisted?: boolean;
     db?: string;
     tenor_pair?: string;

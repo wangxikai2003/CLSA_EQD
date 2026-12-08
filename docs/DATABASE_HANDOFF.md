@@ -276,3 +276,51 @@ API 入口见根 `README.md`（`/api/products`, `/api/dates`, surface, qis, exot
 | `scripts/sync_db_to_app.sh` | 同步到 CLSA_EQD |
 | `data/README.md` | data/ 文件清单 |
 | `README.md` | 项目总览与命令 |
+
+---
+
+## 10. Cloud SQL + GCS（三层 QIS 热缓存）
+
+应用层仍可读本地 `data/*.sqlite` / `*.parquet`。当配置了云后端后：
+
+```
+L1 TTLCache (process) → L2 Cloud SQL qis_backtest_runs / qis_daily_nav
+                      → L3 GCS qis_cache/{run_id}/ledger.json.gz
+Market files          → GCS market/{filename} → LOCAL_CACHE_DIR
+```
+
+### 环境变量
+
+| Var | 说明 |
+|-----|------|
+| `DATABASE_URL` | `postgresql+asyncpg://user:pass@/db?host=/cloudsql/PROJECT:REGION:INSTANCE`（或 TCP） |
+| `GCS_BUCKET_NAME` | 如 `clsa-eqd-data` |
+| `GCS_MARKET_PREFIX` | 默认 `market/` |
+| `GCS_CACHE_PREFIX` | 默认 `qis_cache/` |
+| `ENGINE_VERSION` | 默认 `v1.0.0`； bump 使热缓存全部失效 |
+| `LOCAL_CACHE_DIR` | 默认 `/tmp/clsa_eqd_cache` |
+| `ENABLE_LOCAL_FALLBACK` | 默认 `true`；未配 DB/GCS 时回退本地 `data/` |
+
+口令只放 Secret Manager / Cloud Run 环境，**禁止**写入仓库或本 handoff。
+
+### 一次性初始化
+
+```bash
+# 1) Schema（需 Cloud SQL Auth Proxy 或 Unix socket）
+DATABASE_URL='postgresql+psycopg://…' PYTHONPATH=backend python scripts/init_db.py
+
+# 2) 本地文件 → GCS + qis_results.sqlite → Postgres
+GCS_BUCKET_NAME=clsa-eqd-data DATABASE_URL='…' \
+  PYTHONPATH=backend python scripts/migrate_local_to_gcp.py
+```
+
+### Cloud Run
+
+`deploy.sh` 在设置了 `CLOUDSQL_INSTANCE` / `DATABASE_URL` / `GCS_BUCKET_NAME` 时会附加：
+
+- `--add-cloudsql-instances $CLOUDSQL_INSTANCE`
+- `--set-env-vars DATABASE_URL=…,GCS_BUCKET_NAME=…,…`
+
+未配置时行为与升级前一致（镜像内 bake sqlite/parquet + `qis_results.sqlite`）。
+
+相关代码：`backend/config/storage_config.py`、`backend/db/schema.sql`、`backend/storage/gcs_client.py`、`backend/storage/qis_hot_cache.py`、`backend/data_paths.py`。

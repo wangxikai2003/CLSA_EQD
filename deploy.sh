@@ -122,6 +122,39 @@ fi
 
 PREV="$(gcloud run services describe "$SERVICE" --region "$REGION" --project "$PROJECT" --format='value(status.latestReadyRevisionName)' 2>/dev/null || true)"
 
+# --- Optional Cloud SQL + GCS (3-tier QIS hot cache) ---
+# Set these before deploy when Postgres / GCS are provisioned:
+#   CLOUDSQL_INSTANCE=PROJECT:REGION:INSTANCE
+#   DATABASE_URL='postgresql+asyncpg://USER:PASS@/DBNAME?host=/cloudsql/PROJECT:REGION:INSTANCE'
+#   GCS_BUCKET_NAME=clsa-eqd-data
+#   GCS_MARKET_PREFIX=market/
+#   GCS_CACHE_PREFIX=qis_cache/
+#   ENGINE_VERSION=v1.0.0
+#   ENABLE_LOCAL_FALLBACK=true
+# Init schema once:  DATABASE_URL=... PYTHONPATH=backend python scripts/init_db.py
+# Migrate local:     PYTHONPATH=backend python scripts/migrate_local_to_gcp.py
+_DEPLOY_EXTRA=()
+if [[ -n "${CLOUDSQL_INSTANCE:-}" ]]; then
+  _DEPLOY_EXTRA+=(--add-cloudsql-instances "${CLOUDSQL_INSTANCE}")
+fi
+# Only touch env when cloud storage is configured (avoid wiping unrelated service env).
+if [[ -n "${DATABASE_URL:-}" || -n "${GCS_BUCKET_NAME:-}" ]]; then
+  _ENV_PAIRS=()
+  [[ -n "${DATABASE_URL:-}" ]] && _ENV_PAIRS+=("DATABASE_URL=${DATABASE_URL}")
+  if [[ -n "${GCS_BUCKET_NAME:-}" ]]; then
+    _ENV_PAIRS+=("GCS_BUCKET_NAME=${GCS_BUCKET_NAME}")
+    _ENV_PAIRS+=("GCS_MARKET_PREFIX=${GCS_MARKET_PREFIX:-market/}")
+    _ENV_PAIRS+=("GCS_CACHE_PREFIX=${GCS_CACHE_PREFIX:-qis_cache/}")
+  fi
+  _ENV_PAIRS+=("ENGINE_VERSION=${ENGINE_VERSION:-v1.0.0}")
+  _ENV_PAIRS+=("LOCAL_CACHE_DIR=${LOCAL_CACHE_DIR:-/tmp/clsa_eqd_cache}")
+  _ENV_PAIRS+=("ENABLE_LOCAL_FALLBACK=${ENABLE_LOCAL_FALLBACK:-true}")
+  _IFS_SAVE=$IFS
+  IFS=,
+  _DEPLOY_EXTRA+=(--update-env-vars "${_ENV_PAIRS[*]}")
+  IFS=$_IFS_SAVE
+fi
+
 echo "==> Deploying $SERVICE to $REGION (project=$PROJECT) with no traffic shift"
 gcloud run deploy "$SERVICE" \
   --source . \
@@ -132,6 +165,7 @@ gcloud run deploy "$SERVICE" \
   --cpu 2 \
   --concurrency 40 \
   --timeout 600 \
+  "${_DEPLOY_EXTRA[@]}" \
   --no-traffic \
   --quiet
 
