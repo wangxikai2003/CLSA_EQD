@@ -12,12 +12,17 @@ curl_ok() {
   local code body
   local attempt
   for attempt in 1 2 3 4 5 6; do
-    code="$(curl -sS -o /tmp/clsa_smoke_body -w '%{http_code}' --max-time 120 "$url" || true)"
+    # Vol RV / calendar cold starts often need >120s on a fresh revision.
+    local max_t=120
+    case "$path" in
+      */qis/backtest/*) max_t=300 ;;
+    esac
+    code="$(curl -sS -o /tmp/clsa_smoke_body -w '%{http_code}' --max-time "$max_t" "$url" || true)"
     if [[ "$code" == "200" ]]; then
       echo "OK  $path"
       return 0
     fi
-    echo "WAIT $path -> ${code:-curl-fail} (attempt $attempt)"
+    echo "WAIT $path -> ${code:-curl-fail} (attempt $attempt, max-time=${max_t}s)"
     sleep $((attempt * 3))
   done
   echo "FAIL $path -> ${code:-curl-fail}"
