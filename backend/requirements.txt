@@ -19,4 +19,5 @@ asyncpg>=0.29.0
 psycopg[binary]>=3.1.18
 pgvector>=0.3.0
 google-cloud-storage>=2.16.0
+openai>=1.40.0
 cachetools>=5.3.3

@@ -6,6 +6,8 @@ import {
 } from 'lucide-react';
 import StrikeAxisToggle from './StrikeAxisToggle';
 import { StrikeAxisMode, paddedDomain } from '../utils/strikeAxis';
+import { useSyncAgentContext } from '../hooks/useSyncAgentContext';
+import AskAiButton from './agent/AskAiButton';
 
 export type SurfaceSide = 'otm' | 'call' | 'put';
 
@@ -143,6 +145,21 @@ const VolatilitySurfaceChart: React.FC<Props> = ({
   const [xDomain, setXDomain] = useState<[number, number] | undefined>(undefined);
   const sideMeta = SIDE_META[side];
 
+  useSyncAgentContext({
+    viewName: 'VolatilitySurface',
+    moduleTag: 'vol_surface',
+    activeRunId: null,
+    focusTarget: null,
+    activeParams: {
+      method: String(method),
+      side,
+      product: product || null,
+      tradeDate: tradeDate || null,
+      spot,
+    },
+    kpiSummary: { nMarketPts: marketPoints.length, xAxisMode },
+  });
+
   const filteredMkt = useMemo(() => {
     const pts = filterMarket(side, marketPoints, spot);
     if (pts.length <= 800) return pts;
@@ -278,6 +295,7 @@ const VolatilitySurfaceChart: React.FC<Props> = ({
     <div className="w-full h-full bg-white rounded-lg shadow-sm border border-slate-200 flex flex-col min-h-0">
       <div className="px-4 py-3 border-b border-slate-100 flex justify-between items-center gap-3 shrink-0">
         <h3 className="font-bold text-[#000066] flex items-center gap-2 min-w-0">
+          <AskAiButton prompt="解释当前曲面参数口径与 JWSVI 公式" focus="vol_surface" />
           <Layers size={18} />
           <span className="truncate">Implied Volatility Surface</span>
         </h3>

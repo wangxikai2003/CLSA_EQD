@@ -737,3 +737,59 @@ def pg_ledger_bundle(
     if isinstance(blob, dict):
         return blob
     return {"position_pnl_ledger": blob, "trade_blotter": []}
+
+
+def pg_get_run_by_id(run_id: str) -> Optional[Dict[str, Any]]:
+    """Load READY/FAILED run header + daily NAV by UUID (read-only)."""
+    if not _use_postgres() or not run_id:
+        return None
+    from db.session import get_sync_engine
+
+    engine = get_sync_engine()
+    with engine.connect() as conn:
+        row = conn.execute(
+            text(
+                """
+                SELECT run_id, cache_key, strategy_type, universe_code,
+                       start_date, end_date, data_watermark, engine_version,
+                       params_json, summary_metrics, status, payload_json
+                  FROM qis_backtest_runs
+                 WHERE run_id = CAST(:rid AS uuid)
+                 LIMIT 1
+                """
+            ),
+            {"rid": str(run_id)},
+        ).mappings().fetchone()
+        if row is None:
+            return None
+        nav = _fetch_nav(conn, str(row["run_id"]))
+        params = row["params_json"]
+        summary = row["summary_metrics"]
+        payload = row["payload_json"]
+        if isinstance(params, str):
+            import json as _json
+
+            params = _json.loads(params)
+        if isinstance(summary, str):
+            import json as _json
+
+            summary = _json.loads(summary)
+        if isinstance(payload, str):
+            import json as _json
+
+            payload = _json.loads(payload)
+        return {
+            "run_id": str(row["run_id"]),
+            "cache_key": row["cache_key"],
+            "strategy_type": row["strategy_type"],
+            "universe_code": row["universe_code"],
+            "start_date": str(row["start_date"]),
+            "end_date": str(row["end_date"]),
+            "data_watermark": row["data_watermark"],
+            "engine_version": row["engine_version"],
+            "params": params or {},
+            "summary": summary or {},
+            "status": row["status"],
+            "payload": payload or {},
+            "nav_rows": nav,
+        }

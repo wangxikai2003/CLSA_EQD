@@ -12,6 +12,8 @@ import {
   type GreeksTermStructureResponse,
   type UniversalExoticProductDTO,
 } from '../../services/api_v1';
+import { useSyncAgentContext } from '../../hooks/useSyncAgentContext';
+import AskAiButton from '../agent/AskAiButton';
 
 interface Props {
   spot: number;
@@ -78,6 +80,24 @@ const ExoticWorkbench: React.FC<Props> = ({ spot, r, vol, computePaused = false 
       vol_mode: 'flat' as const,
     };
   }, [product, spot, r, vol]);
+
+  useSyncAgentContext({
+    viewName: 'ExoticWorkbench',
+    moduleTag: 'exotic_pricer',
+    activeRunId: null,
+    focusTarget: null,
+    activeParams: {
+      productName: product.name || 'custom',
+      mode,
+      spot,
+      vol,
+    },
+    kpiSummary: {
+      loading,
+      gtsLoading,
+      hasRisk: !!risk,
+    },
+  });
 
   const loadPreset = useCallback(async (name: string) => {
     try {
@@ -213,7 +233,13 @@ const ExoticWorkbench: React.FC<Props> = ({ spot, r, vol, computePaused = false 
     <div className={`bg-white rounded-lg border border-slate-200 shadow-sm overflow-hidden ${computePaused ? 'opacity-90' : ''}`}>
       <div className="bg-slate-50 px-4 py-3 border-b border-slate-200 flex items-center justify-between">
         <div>
-          <h3 className="font-bold text-[#000066] text-lg">Universal Exotic Workbench</h3>
+          <div className="flex items-center gap-2">
+            <h3 className="font-bold text-[#000066] text-lg">Universal Exotic Workbench</h3>
+            <AskAiButton
+              prompt="解释当前产品定价路径与关键 Greeks"
+              focus="exotic_workbench"
+            />
+          </div>
           <p className="text-[10px] text-slate-400">
             Lego legs · Solve-For · Before/After KI term structure · Desk risk pack
           </p>

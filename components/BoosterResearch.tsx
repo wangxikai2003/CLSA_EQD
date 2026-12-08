@@ -8,6 +8,8 @@ import { PayoffChart, GreeksChart } from './Charts';
 import { Settings, RefreshCw, BarChart2, Layers, Edit3, Eye, Move3d, Compass, Grid3X3, Sun, AlignJustify, TrendingUp, Calculator, Sigma, Info, Activity, Maximize2, ZoomIn, MoveVertical, Shield, Clock, RotateCcw, Monitor, Split, EyeOff, Link2 } from 'lucide-react';
 import { JwParams } from '../services/api';
 import JwParamPanel from './JwParamPanel';
+import { useSyncAgentContext } from '../hooks/useSyncAgentContext';
+import AskAiButton from './agent/AskAiButton';
 
 interface Props {
   // Removed spot and r from props to decouple
@@ -76,6 +78,21 @@ const BoosterResearch: React.FC<Props> = ({ volModel, volMethod, onMethodChange,
 
   // Maturity
   const [maturity, setMaturity] = useState(0.25);
+
+  useSyncAgentContext({
+    viewName: 'BoosterResearch',
+    moduleTag: 'exotic_pricer',
+    activeRunId: null,
+    focusTarget: null,
+    activeParams: {
+      structureMode,
+      volMode,
+      maturity,
+      rho,
+      spot,
+    },
+    kpiSummary: { qty1, qty2, iv },
+  });
 
   // Decomposition State
   const [showDecomposition, setShowDecomposition] = useState(false);
@@ -706,7 +723,7 @@ const BoosterResearch: React.FC<Props> = ({ volModel, volMethod, onMethodChange,
         {/* LEFT: Structure Config (Editable) */}
         <div className="xl:col-span-3 space-y-6">
             <div className="bg-white rounded-lg shadow-md border border-slate-200 p-6">
-                 <h2 className="text-xl font-bold text-[#000066] mb-4 flex items-center gap-2">
+                 <h2 className="text-xl font-bold text-[#000066] mb-4 flex items-center gap-2"><AskAiButton prompt="解释 Booster 结构与关键 Greeks" focus="booster" />
                     <Edit3 size={20} />
                     Structure Setup
                 </h2>

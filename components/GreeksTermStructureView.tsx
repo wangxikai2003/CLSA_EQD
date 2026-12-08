@@ -11,6 +11,8 @@ import {
   YAxis,
 } from 'recharts';
 import type { GreeksTermStructureResponse, GreeksTermSlice } from '../services/api_v1';
+import { useSyncAgentContext } from '../hooks/useSyncAgentContext';
+import AskAiButton from './agent/AskAiButton';
 
 type Metric = 'delta' | 'gamma' | 'pv';
 export type DeskVariantId = 'baseline' | 'shift' | 'smooth' | 'desk';
@@ -127,6 +129,20 @@ const GreeksTermStructureView: React.FC<Props> = ({
     desk: true,
   });
   const [activeSliceLabel, setActiveSliceLabel] = useState<string | null>(null);
+
+  useSyncAgentContext({
+    viewName: 'GreeksTermStructureView',
+    moduleTag: 'greeks',
+    activeRunId: null,
+    focusTarget: activeSliceLabel,
+    activeParams: {
+      metric,
+      spot,
+      barrierShiftBps,
+      smoothingPct,
+    },
+    kpiSummary: { loading: !!loading, hasData: !!data },
+  });
 
   const hasVariants = useMemo(() => {
     if (!variants) return false;
@@ -277,8 +293,9 @@ const GreeksTermStructureView: React.FC<Props> = ({
   return (
     <div className={`bg-white rounded border border-slate-100 p-3 space-y-3 ${className || ''}`}>
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <h4 className="text-xs font-bold text-slate-500 uppercase tracking-wide">
+        <h4 className="text-xs font-bold text-slate-500 uppercase tracking-wide flex items-center gap-2">
           Greeks Term Structure
+          <AskAiButton prompt="解释 Greeks term structure 的计算约定" focus="greeks" />
           <span className="ml-2 font-mono text-[10px] text-slate-400 normal-case">
             {hasVariants
               ? `desk compare · ${activeSliceLabel || '—'}`

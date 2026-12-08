@@ -11,6 +11,8 @@ import sys
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
+from contextlib import asynccontextmanager
+
 from fastapi import FastAPI, HTTPException, Query
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
@@ -29,7 +31,55 @@ _DB_CANDIDATES = [
 DB_PATH = next((p for p in _DB_CANDIDATES if p.exists()), _DB_CANDIDATES[0])
 DIST = ROOT / "dist"
 
-app = FastAPI(title="CLSA EQD Vol Surface API", version="2.0.0")
+
+def _warmup_vectorized_engine() -> None:
+    """Compile Numba kernels once so first /greeks-term-structure stays <800ms."""
+    try:
+        import numpy as np
+        from engine.vectorized_engine import price_dual_grid_at_t
+
+        spots = np.linspace(80.0, 120.0, 5)
+        price_dual_grid_at_t(
+            "snowball", 100.0, spots, 0.0, 1.0, 0.02, 0.0, 0.2,
+            1.03, 0.75, 1.0, 0.15, n_paths=200, steps_per_year=24, seed=0,
+        )
+    except Exception:
+        pass
+
+
+def _warmup_synth_tenors_cache() -> None:
+    """Load disk cache or build synth-tenors so Spread tab avoids cold 429/503."""
+    import logging
+    import threading
+
+    log = logging.getLogger("clsa")
+
+    def _run() -> None:
+        try:
+            from api.v1 import synth_tenors as st
+
+            payload = st.get_cached_payload(refresh=False)
+            log.info("synth-tenors cache ready (%d products)", len(payload.get("products", [])))
+        except Exception as e:  # pragma: no cover
+            log.warning("synth-tenors warmup skipped: %s", e)
+
+    threading.Thread(target=_run, name="warmup-synth-tenors", daemon=True).start()
+
+
+@asynccontextmanager
+async def _lifespan(_app: FastAPI):
+    _warmup_vectorized_engine()
+    _warmup_synth_tenors_cache()
+    yield
+    try:
+        from db.session import dispose_engines
+
+        dispose_engines()
+    except Exception:
+        pass
+
+
+app = FastAPI(title="CLSA EQD Vol Surface API", version="2.0.0", lifespan=_lifespan)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["*"],
@@ -49,6 +99,7 @@ try:
     from api.v1 import synth_tenors as synth_tenor_routes
     from api.v1 import vol_spreads as vol_spread_routes
     from api.v1 import correlation as corr_routes
+    from api.v1 import agent as agent_routes
 
     app.add_middleware(TimingMiddleware)
     app.include_router(pricing_routes.router)
@@ -60,46 +111,11 @@ try:
     app.include_router(qis_routes.router, prefix="/api/v1/qis")
     app.include_router(exotic_routes.router)
     app.include_router(corr_routes.router, prefix="/api/v1/correlation")
+    app.include_router(agent_routes.router, prefix="/api/v1/agent")
 except Exception as _v1_err:  # pragma: no cover
     import logging
 
     logging.getLogger("clsa").warning("api v1 routers not loaded: %s", _v1_err)
-
-
-@app.on_event("startup")
-def _warmup_vectorized_engine() -> None:
-    """Compile Numba kernels once so first /greeks-term-structure stays <800ms."""
-    try:
-        import numpy as np
-        from engine.vectorized_engine import price_dual_grid_at_t
-
-        spots = np.linspace(80.0, 120.0, 5)
-        price_dual_grid_at_t(
-            "snowball", 100.0, spots, 0.0, 1.0, 0.02, 0.0, 0.2,
-            1.03, 0.75, 1.0, 0.15, n_paths=200, steps_per_year=24, seed=0,
-        )
-    except Exception:
-        pass
-
-
-@app.on_event("startup")
-def _warmup_synth_tenors_cache() -> None:
-    """Load disk cache or build synth-tenors so Spread tab avoids cold 429/503."""
-    import logging
-    import threading
-
-    log = logging.getLogger("clsa")
-
-    def _run() -> None:
-        try:
-            from api.v1 import synth_tenors as st
-
-            payload = st.get_cached_payload(refresh=False)
-            log.info("synth-tenors cache ready (%d products)", len(payload.get("products", [])))
-        except Exception as e:  # pragma: no cover
-            log.warning("synth-tenors warmup skipped: %s", e)
-
-    threading.Thread(target=_run, name="warmup-synth-tenors", daemon=True).start()
 
 
 def connect() -> sqlite3.Connection:

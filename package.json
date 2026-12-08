@@ -9,12 +9,16 @@
     "preview": "vite preview"
   },
   "dependencies": {
+    "katex": "^0.19.1",
     "lucide-react": "^0.562.0",
     "picomatch": "^4.0.2",
     "react": "^19.2.3",
     "react-dom": "^19.2.3",
+    "react-markdown": "^10.1.0",
     "react-plotly.js": "^2.6.0",
-    "recharts": "^3.6.0"
+    "recharts": "^3.6.0",
+    "rehype-katex": "^7.0.1",
+    "remark-math": "^6.0.0"
   },
   "devDependencies": {
     "@types/node": "^22.14.0",

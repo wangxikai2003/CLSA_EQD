@@ -85,16 +85,25 @@ CREATE TABLE IF NOT EXISTS qis_daily_nav (
 CREATE TABLE IF NOT EXISTS rag_knowledge_chunks (
   chunk_id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
   source_path TEXT NOT NULL,
-  symbol_name TEXT,
-  module_tag VARCHAR(48),
+  symbol_name TEXT NOT NULL DEFAULT '',
+  module_tag VARCHAR(48) NOT NULL DEFAULT 'general',
   content_hash CHAR(64) NOT NULL,
   semantic_summary TEXT NOT NULL,
-  latex_formulas TEXT,
+  latex_formulas TEXT NOT NULL DEFAULT '',
   raw_code TEXT NOT NULL,
   embedding vector(768),
   tsv tsvector,
-  updated_at TIMESTAMPTZ DEFAULT NOW()
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
+
+-- Idempotent harden for DBs created before NOT NULL defaults
+ALTER TABLE rag_knowledge_chunks ALTER COLUMN symbol_name SET DEFAULT '';
+ALTER TABLE rag_knowledge_chunks ALTER COLUMN module_tag SET DEFAULT 'general';
+ALTER TABLE rag_knowledge_chunks ALTER COLUMN latex_formulas SET DEFAULT '';
+ALTER TABLE rag_knowledge_chunks ALTER COLUMN updated_at SET DEFAULT NOW();
+UPDATE rag_knowledge_chunks SET symbol_name = '' WHERE symbol_name IS NULL;
+UPDATE rag_knowledge_chunks SET module_tag = 'general' WHERE module_tag IS NULL;
+UPDATE rag_knowledge_chunks SET latex_formulas = '' WHERE latex_formulas IS NULL;
 
 CREATE UNIQUE INDEX IF NOT EXISTS idx_rag_source_symbol
   ON rag_knowledge_chunks (source_path, COALESCE(symbol_name, ''));

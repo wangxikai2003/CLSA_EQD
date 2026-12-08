@@ -41,6 +41,37 @@ class StorageSettings(BaseSettings):
     LOCAL_CACHE_DIR: str = Field(default="/tmp/clsa_eqd_cache")
     ENABLE_LOCAL_FALLBACK: bool = Field(default=True)
 
+    # Quant Copilot — xAI Grok (OpenAI-compatible). Cursor chat does NOT provide this key.
+    XAI_API_KEY: Optional[str] = Field(
+        default=None,
+        description="xAI Grok API key from https://console.x.ai (Secret Manager in Cloud Run)",
+    )
+    XAI_BASE_URL: str = Field(default="https://api.x.ai/v1")
+    AGENT_MODEL_NAME: str = Field(default="grok-4.7")
+    INDEXER_MODEL_NAME: str = Field(default="grok-4.3")
+    EMBEDDING_MODEL_NAME: str = Field(
+        default="local:sentence-transformers/all-mpnet-base-v2",
+        description=(
+            "xAI embedding id (e.g. v1) if team has access; otherwise "
+            "local:sentence-transformers/all-mpnet-base-v2 (768-d)"
+        ),
+    )
+    EMBEDDING_DIMS: int = Field(
+        default=768,
+        description="Embedding dims must match rag_knowledge_chunks.embedding vector(N)",
+    )
+    # Optional legacy alias (ignored if XAI_API_KEY set)
+    GEMINI_API_KEY: Optional[str] = Field(default=None)
+
+    @property
+    def grok_ready(self) -> bool:
+        return bool((self.XAI_API_KEY or "").strip())
+
+    @property
+    def gemini_ready(self) -> bool:
+        """Deprecated alias — same as grok_ready for older health clients."""
+        return self.grok_ready
+
     @property
     def use_postgres(self) -> bool:
         url = (self.DATABASE_URL or "").strip()

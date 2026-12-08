@@ -8,6 +8,7 @@ from __future__ import annotations
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
+from api.v1 import agent as agent_routes
 from api.v1 import correlation as corr_routes
 from api.v1 import exotic_workbench as exotic_routes
 from api.v1 import market as market_routes
@@ -36,6 +37,9 @@ def test_correlation_market_exotic_qis_routes_exist():
     assert any(p.endswith("/presets") for p in exotic), exotic
     assert any(p == "/strategies" or p.endswith("/strategies") for p in qis), qis
     assert any("backtest/{strategy_id}" in p for p in qis), qis
+    agent = _route_paths(agent_routes.router)
+    assert "/chat" in agent, agent
+    assert "/health" in agent, agent
 
 
 def test_strategies_route_is_mounted():

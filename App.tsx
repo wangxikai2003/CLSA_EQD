@@ -17,7 +17,9 @@ import { fitVolSurface, fitJwSviSurface, RAW_VOL_DATA, applyJwDeltas, ZERO_JW_DE
 import { fetchSurface, fetchProducts, fetchDates, ProductCode, SurfaceResponse, ProductInfo, JwParams, SurfaceSide } from './services/api';
 import JwParamPanel from './components/JwParamPanel';
 import { StrikeAxisMode } from './utils/strikeAxis';
-import { Activity, BarChart2, TrendingUp, Settings, Zap, ChevronDown, Anchor, Shield, TrendingDown, ZoomIn, Maximize2, MoveHorizontal, MoveVertical, Layers, Grid, BarChart3, Microscope, Split, RefreshCw, Calculator, Copy, Link2, Database, Globe, Server, LineChart, SplitSquareHorizontal, CalendarClock } from 'lucide-react';
+import QuantCopilotDrawer from './components/agent/QuantCopilotDrawer';
+import { setAgentContext, setCopilotDrawerOpen } from './store/agentContextStore';
+import { Activity, BarChart2, TrendingUp, Settings, Zap, ChevronDown, Anchor, Shield, TrendingDown, ZoomIn, Maximize2, MoveHorizontal, MoveVertical, Layers, Grid, BarChart3, Microscope, Split, RefreshCw, Calculator, Copy, Link2, Database, Globe, Server, LineChart, SplitSquareHorizontal, CalendarClock, Sparkles } from 'lucide-react';
 
 // Tabs Enum
 enum ActiveTab {
@@ -74,6 +76,40 @@ const App: React.FC = () => {
   const [showLegacyExotic, setShowLegacyExotic] = useState(false);
   // Bumped when entering Volatility Surface so dates/surface re-fetch after GCS hot updates
   const [surfaceDataEpoch, setSurfaceDataEpoch] = useState(0);
+
+  const appModuleTag =
+    activeTab === ActiveTab.QIS
+      ? 'qis'
+      : activeTab === ActiveTab.EXOTIC
+        ? 'exotic_pricer'
+        : activeTab === ActiveTab.VOL_SURFACE
+          ? 'vol_surface'
+          : activeTab === ActiveTab.SPREAD
+            ? 'vol_spread'
+            : activeTab === ActiveTab.EVENT_DRIVEN
+              ? 'event_driven'
+              : activeTab === ActiveTab.MARKET
+                ? 'correlation'
+                : activeTab === ActiveTab.RESEARCH
+                  ? 'exotic_pricer'
+                  : 'general';
+
+  // Shell-level context — tab switch clears run/focus; views refill via useSyncAgentContext.
+  useEffect(() => {
+    setAgentContext({
+      viewName: String(activeTab),
+      moduleTag: appModuleTag as any,
+      activeRunId: null,
+      focusTarget: null,
+    });
+  }, [activeTab, appModuleTag]);
+
+  useEffect(() => {
+    setAgentContext({
+      activeParams: { product, tradeDate, volMethod },
+      kpiSummary: { spotPrice, flatVol, apiStatus },
+    });
+  }, [product, tradeDate, volMethod, spotPrice, flatVol, apiStatus]);
 
   // Load product catalog once
   useEffect(() => {
@@ -374,8 +410,19 @@ const App: React.FC = () => {
                  </button>
              ))}
           </div>
+          <button
+            type="button"
+            onClick={() => setCopilotDrawerOpen(true)}
+            className="ml-2 inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-bold rounded bg-[#FFF100] text-[#000066] hover:brightness-95"
+            title="Quant Copilot"
+          >
+            <Sparkles size={14} />
+            Ask AI
+          </button>
         </div>
       </header>
+
+      <QuantCopilotDrawer />
 
       <main className="max-w-[1600px] mx-auto px-4 py-8">
         

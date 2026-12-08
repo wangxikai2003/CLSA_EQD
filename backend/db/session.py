@@ -80,6 +80,20 @@ def reset_engines() -> None:
     get_async_engine.cache_clear()
 
 
+def dispose_engines() -> None:
+    """Dispose pooled connections then clear LRU caches (app shutdown)."""
+    for getter in (get_sync_engine, get_async_engine):
+        try:
+            eng = getter()
+        except Exception:
+            continue
+        try:
+            eng.dispose()
+        except Exception:
+            pass
+    reset_engines()
+
+
 def get_sync_connection():
     """Return a SQLAlchemy Connection (caller must close / context-manage)."""
     return get_sync_engine().connect()

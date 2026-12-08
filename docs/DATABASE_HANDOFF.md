@@ -300,8 +300,14 @@ Market files          → GCS market/{filename} → LOCAL_CACHE_DIR
 | `ENGINE_VERSION` | 默认 `v1.0.0`； bump 使热缓存全部失效 |
 | `LOCAL_CACHE_DIR` | 默认 `/tmp/clsa_eqd_cache` |
 | `ENABLE_LOCAL_FALLBACK` | 默认 `true`；未配 DB/GCS 时回退本地 `data/` |
+| `XAI_API_KEY` | Quant Copilot（xAI Grok）；Cursor 聊天密钥**不可用** |
+| `AGENT_MODEL_NAME` | 默认 `grok-4.7` |
+| `INDEXER_MODEL_NAME` | 默认 `grok-4.3` |
+| `EMBEDDING_MODEL_NAME` | 默认 `local:sentence-transformers/all-mpnet-base-v2`（索引机）；Cloud Run 无 ST 时检索走 FTS |
+| `EMBEDDING_DIMS` | 默认 `768`（与 `rag_knowledge_chunks.embedding` 对齐） |
 
-口令只放 Secret Manager / Cloud Run 环境，**禁止**写入仓库或本 handoff。
+口令只放 Secret Manager / Cloud Run 环境，**禁止**写入仓库或本 handoff。  
+Grok：`scripts/set_xai_secret.sh`（先本地 `export XAI_API_KEY=…`，勿贴进聊天）。
 
 ### 一次性初始化
 
