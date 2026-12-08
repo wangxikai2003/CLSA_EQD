@@ -17,7 +17,8 @@ curl_ok() {
     case "$path" in
       */qis/backtest/*) max_t=300 ;;
     esac
-    code="$(curl -sS -o /tmp/clsa_smoke_body -w '%{http_code}' --max-time "$max_t" "$url" || true)"
+    # Prefer HTTP/1.1: Cloud Run + long QIS responses occasionally trip curl HTTP/2 framing errors.
+    code="$(curl -sS --http1.1 -o /tmp/clsa_smoke_body -w '%{http_code}' --max-time "$max_t" "$url" || true)"
     if [[ "$code" == "200" ]]; then
       echo "OK  $path"
       return 0
