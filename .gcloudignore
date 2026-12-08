@@ -8,6 +8,7 @@ node_modules/
 __pycache__/
 *.pyc
 .venv/
+.venv-rag/
 venv/
 dist/
 exports
@@ -19,10 +20,10 @@ data/us_equity_option_meta_*.parquet
 data/us_equity_eod_corr.parquet
 data/us_corr_universe_*.csv
 data/overseas_vol.sqlite
+data/qis_results.sqlite
 data/synth_tenors_cache.json.gz
 data/corr_*_implied_crp.csv
 data/*.bak*
 
-# Earnings VRP research — heavy option dumps (dashboard lives in public/)
-research/earnings_term_structure/data/options_df.parquet
-research/earnings_term_structure/data/*.csv.gz
+# Research tree not COPY'd by Dockerfile (payload lives in public/)
+research/
