@@ -156,6 +156,7 @@ if [[ -n "${DATABASE_URL:-}" || -n "${GCS_BUCKET_NAME:-}" ]]; then
 fi
 
 echo "==> Deploying $SERVICE to $REGION (project=$PROJECT) with no traffic shift"
+# Bash 3.2 + set -u: empty "${arr[@]}" is unbound; use ${arr[@]+...} guard.
 gcloud run deploy "$SERVICE" \
   --source . \
   --region "$REGION" \
@@ -165,7 +166,7 @@ gcloud run deploy "$SERVICE" \
   --cpu 2 \
   --concurrency 40 \
   --timeout 600 \
-  "${_DEPLOY_EXTRA[@]}" \
+  ${_DEPLOY_EXTRA[@]+"${_DEPLOY_EXTRA[@]}"} \
   --no-traffic \
   --quiet
 
