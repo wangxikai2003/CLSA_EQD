@@ -121,8 +121,9 @@ interface Payload {
 const NAVY = '#000066';
 const GOLD = '#EAB308';
 const MUTED = '#94a3b8';
+const SLATE = '#64748b';
 const ROSE = '#dc2626';
-const EMERALD = '#059669';
+const AXIS = '#475569';
 
 const isInvertedOk = (s?: string | null) =>
   !!s && s.startsWith('OK') && !s.includes('NON_INVERTED') && !s.includes('MISSING');
@@ -338,12 +339,14 @@ const EventDrivenStudyView: React.FC = () => {
       .filter((p) => Number.isFinite(p.t_eff))
       .sort((a, b) => a.t_eff - b.t_eff)
       .map((p) => ({
-        t: p.t_eff,
-        exp: String(p.expiration).slice(0, 10),
+        // Category axis = expiration (ordered by t_eff). Keep t_eff for tooltip.
+        exp: String(p.expiration).slice(5, 10), // MM-DD for readability
+        expFull: String(p.expiration).slice(0, 10),
+        tEff: p.t_eff,
         obs: 100 * p.obs_iv,
         bg: 100 * p.bg_iv,
         fit: 100 * p.fitted_iv,
-        w: p.weight,
+        w: Math.max(p.weight || 1, 0.1),
       }));
   }, [selectedEvent]);
 
@@ -354,7 +357,7 @@ const EventDrivenStudyView: React.FC = () => {
       { name: 'Total Var T0', v: b.total_var_T0, fill: MUTED },
       { name: 'Bg Segment', v: b.bg_var_segment, fill: NAVY },
       { name: 'Event Jump', v: b.event_var_jump, fill: GOLD },
-      { name: 'Total Var T1', v: b.total_var_T1, fill: EMERALD },
+      { name: 'Total Var T1', v: b.total_var_T1, fill: SLATE },
     ];
   }, [selectedEvent]);
 
@@ -505,20 +508,46 @@ const EventDrivenStudyView: React.FC = () => {
                   ? `Term Structure · ${selectedEvent ? `${selectedEvent.ticker} ${String(selectedEvent.ead_date).slice(0, 10)}` : '—'}`
                   : `Variance Bridge · ${selectedEvent ? `${selectedEvent.ticker} ${String(selectedEvent.ead_date).slice(0, 10)}` : '—'}`
               }
-              note={mode === 'orats' ? 'obs / bg / fitted' : 'T0→T1 decomposition'}
+              note={mode === 'orats' ? 'X=Expiration · Y=ATM IV%' : 'X=component · Y=variance'}
             >
               {mode === 'orats' ? (
                 curveSeries.length ? (
                   <ResponsiveContainer width="100%" height="100%">
-                    <ComposedChart data={curveSeries} margin={{ top: 8, right: 12, left: 8, bottom: 8 }}>
+                    <ComposedChart data={curveSeries} margin={{ top: 28, right: 12, left: 8, bottom: 28 }}>
                       <CartesianGrid strokeDasharray="3 3" stroke="#e2e8f0" />
-                      <XAxis dataKey="t" tick={{ fontSize: 10 }} name="t_eff" />
-                      <YAxis tick={{ fontSize: 10 }} unit="%" width={42} />
-                      <Tooltip contentStyle={{ fontSize: 11 }} />
-                      <Legend verticalAlign="top" height={22} wrapperStyle={{ fontSize: 10 }} />
-                      <Scatter name="Obs ATM IV" dataKey="obs" fill={NAVY} fillOpacity={0.75} />
-                      <Line type="monotone" dataKey="bg" name="Bg IV" stroke={MUTED} strokeDasharray="4 4" dot={false} strokeWidth={1.6} />
-                      <Line type="stepAfter" dataKey="fit" name="Fitted IV" stroke={GOLD} dot={false} strokeWidth={1.8} />
+                      <XAxis
+                        dataKey="exp"
+                        type="category"
+                        tick={{ fontSize: 9, fill: AXIS }}
+                        interval="preserveStartEnd"
+                        minTickGap={8}
+                        angle={-30}
+                        textAnchor="end"
+                        height={48}
+                        label={{ value: 'Expiration (ordered by T_eff)', position: 'insideBottom', offset: -16, fontSize: 11, fill: AXIS, fontWeight: 600 }}
+                      />
+                      <YAxis
+                        tick={{ fontSize: 10, fill: AXIS }}
+                        unit="%"
+                        width={48}
+                        label={{ value: 'ATM IV %', angle: -90, position: 'insideLeft', offset: 4, fontSize: 11, fill: AXIS, fontWeight: 600 }}
+                      />
+                      <ZAxis dataKey="w" range={[36, 120]} />
+                      <Tooltip
+                        contentStyle={{ fontSize: 11 }}
+                        formatter={(v: number, name: string) => [
+                          v == null ? '—' : `${Number(v).toFixed(2)}%`,
+                          name,
+                        ]}
+                        labelFormatter={(_, p) => {
+                          const row = p?.[0]?.payload;
+                          return row ? `${row.expFull} · T_eff=${Number(row.tEff).toFixed(3)}y` : '';
+                        }}
+                      />
+                      <Legend verticalAlign="top" align="right" height={22} wrapperStyle={{ fontSize: 10 }} />
+                      <Scatter name="Obs ATM IV" dataKey="obs" fill={NAVY} fillOpacity={0.8} />
+                      <Line type="monotone" dataKey="bg" name="Bg IV" stroke={SLATE} strokeDasharray="5 4" dot={false} strokeWidth={1.8} />
+                      <Line type="stepAfter" dataKey="fit" name="Fitted IV" stroke={GOLD} dot={false} strokeWidth={2} />
                     </ComposedChart>
                   </ResponsiveContainer>
                 ) : (
@@ -526,17 +555,25 @@ const EventDrivenStudyView: React.FC = () => {
                 )
               ) : bridgeBars.length ? (
                 <div className="h-full flex flex-col">
-                  <div className="text-[11px] text-slate-600 mb-1 font-mono">
+                  <div className="text-[11px] text-[#000066] mb-1 font-mono font-bold">
                     Daily vol s={pct(selectedEvent?.s_daily_1d)} · Event 5s={pct(selectedEvent?.event_vol_5s ?? selectedEvent?.implied_earning_move)}
                   </div>
                   <div className="flex-1 min-h-0">
                     <ResponsiveContainer width="100%" height="100%">
-                      <BarChart data={bridgeBars} margin={{ top: 8, right: 12, left: 8, bottom: 8 }}>
+                      <BarChart data={bridgeBars} margin={{ top: 20, right: 12, left: 8, bottom: 28 }}>
                         <CartesianGrid strokeDasharray="3 3" stroke="#e2e8f0" />
-                        <XAxis dataKey="name" tick={{ fontSize: 10 }} />
-                        <YAxis tick={{ fontSize: 10 }} width={48} />
+                        <XAxis
+                          dataKey="name"
+                          tick={{ fontSize: 10, fill: AXIS }}
+                          label={{ value: 'Variance component', position: 'insideBottom', offset: -12, fontSize: 11, fill: AXIS, fontWeight: 600 }}
+                        />
+                        <YAxis
+                          tick={{ fontSize: 10, fill: AXIS }}
+                          width={48}
+                          label={{ value: 'Total variance', angle: -90, position: 'insideLeft', offset: 4, fontSize: 11, fill: AXIS, fontWeight: 600 }}
+                        />
                         <Tooltip contentStyle={{ fontSize: 11 }} />
-                        <Bar dataKey="v" name="Variance">
+                        <Bar dataKey="v" name="Variance" radius={[3, 3, 0, 0]}>
                           {bridgeBars.map((d, i) => (
                             <Cell key={i} fill={d.fill} />
                           ))}
@@ -550,26 +587,26 @@ const EventDrivenStudyView: React.FC = () => {
               )}
             </ChartCard>
 
-            <ChartCard title="Vol Regime · BgVol vs IE" note="green ERP&gt;0 · red ERP≤0">
+            <ChartCard title="Vol Regime · BgVol vs IE" note="navy ERP&gt;0 · red ERP≤0">
               <ResponsiveContainer width="100%" height="100%">
-                <ScatterChart margin={{ top: 28, right: 12, left: 8, bottom: 28 }}>
+                <ScatterChart margin={{ top: 28, right: 12, left: 10, bottom: 32 }}>
                   <CartesianGrid strokeDasharray="3 3" stroke="#e2e8f0" />
                   <XAxis
                     type="number"
                     dataKey="bg"
                     name="BgVol"
                     unit="%"
-                    tick={{ fontSize: 10 }}
-                    label={{ value: 'BgVol %', position: 'insideBottom', offset: -2, fontSize: 11, fill: '#475569' }}
+                    tick={{ fontSize: 10, fill: AXIS }}
+                    label={{ value: 'BgVol % (annualized)', position: 'insideBottom', offset: -14, fontSize: 11, fill: AXIS, fontWeight: 600 }}
                   />
                   <YAxis
                     type="number"
                     dataKey="ie"
                     name="IE"
                     unit="%"
-                    width={48}
-                    tick={{ fontSize: 10 }}
-                    label={{ value: 'IE %', angle: -90, position: 'insideLeft', offset: 4, fontSize: 11, fill: '#475569' }}
+                    width={52}
+                    tick={{ fontSize: 10, fill: AXIS }}
+                    label={{ value: 'IE %', angle: -90, position: 'insideLeft', offset: 6, fontSize: 11, fill: AXIS, fontWeight: 600 }}
                   />
                   <ZAxis range={[40, 40]} />
                   <Tooltip
@@ -581,70 +618,91 @@ const EventDrivenStudyView: React.FC = () => {
                     formatter={(v: number, name: string) => [`${Number(v).toFixed(2)}%`, name === 'bg' ? 'BgVol' : 'IE']}
                   />
                   <Legend verticalAlign="top" align="right" height={22} wrapperStyle={{ fontSize: 10 }} />
-                  <Scatter name="ERP &gt; 0" data={regimeData.filter((d) => d.erpPos)} fill={EMERALD} fillOpacity={0.8} />
-                  <Scatter name="ERP ≤ 0" data={regimeData.filter((d) => !d.erpPos)} fill={ROSE} fillOpacity={0.8} />
+                  <Scatter name="ERP &gt; 0" data={regimeData.filter((d) => d.erpPos)} fill={NAVY} fillOpacity={0.8} />
+                  <Scatter name="ERP ≤ 0" data={regimeData.filter((d) => !d.erpPos)} fill={ROSE} fillOpacity={0.85} />
                 </ScatterChart>
               </ResponsiveContainer>
             </ChartCard>
 
-            <ChartCard title={`Quarterly Track · ${trackData.length ? (ticker === 'ALL' ? selectedEvent?.ticker : ticker) : '—'}`} note="RE bars · IE line">
+            <ChartCard title={`Quarterly Track · ${trackData.length ? (ticker === 'ALL' ? selectedEvent?.ticker : ticker) : '—'}`} note="X=EAD · Y=move %">
               <ResponsiveContainer width="100%" height="100%">
-                <ComposedChart data={trackData} margin={{ top: 8, right: 12, left: 0, bottom: 4 }}>
+                <ComposedChart data={trackData} margin={{ top: 28, right: 12, left: 8, bottom: 28 }}>
                   <CartesianGrid strokeDasharray="3 3" stroke="#e2e8f0" />
-                  <XAxis dataKey="d" tick={{ fontSize: 10 }} minTickGap={20} />
-                  <YAxis tick={{ fontSize: 10 }} unit="%" width={40} />
+                  <XAxis
+                    dataKey="d"
+                    tick={{ fontSize: 10, fill: AXIS }}
+                    minTickGap={20}
+                    label={{ value: 'Earnings date', position: 'insideBottom', offset: -12, fontSize: 11, fill: AXIS, fontWeight: 600 }}
+                  />
+                  <YAxis
+                    tick={{ fontSize: 10, fill: AXIS }}
+                    unit="%"
+                    width={44}
+                    label={{ value: 'Move %', angle: -90, position: 'insideLeft', offset: 4, fontSize: 11, fill: AXIS, fontWeight: 600 }}
+                  />
                   <Tooltip contentStyle={{ fontSize: 11 }} />
+                  <Legend verticalAlign="top" align="right" height={22} wrapperStyle={{ fontSize: 10 }} />
                   <Bar dataKey="re" name="RE %" fill={MUTED} radius={[2, 2, 0, 0]} maxBarSize={18} />
-                  <Line type="monotone" dataKey="ie" name="IE %" stroke={NAVY} strokeWidth={2} dot={{ r: 3, fill: GOLD }} />
+                  <Line type="monotone" dataKey="ie" name="IE %" stroke={NAVY} strokeWidth={2} dot={{ r: 3, fill: GOLD, stroke: NAVY }} />
                 </ComposedChart>
               </ResponsiveContainer>
             </ChartCard>
 
             <ChartCard title="IE vs RE (C2C) %" note="X=RE · Y=IE">
               <ResponsiveContainer width="100%" height="100%">
-                <ScatterChart margin={{ top: 28, right: 12, left: 8, bottom: 28 }}>
+                <ScatterChart margin={{ top: 28, right: 12, left: 10, bottom: 32 }}>
                   <CartesianGrid strokeDasharray="3 3" stroke="#e2e8f0" />
                   <XAxis
                     type="number"
                     dataKey="re"
                     unit="%"
-                    tick={{ fontSize: 10 }}
-                    label={{ value: 'RE (C2C) %', position: 'insideBottom', offset: -2, fontSize: 11, fill: '#475569' }}
+                    tick={{ fontSize: 10, fill: AXIS }}
+                    label={{ value: 'RE (C2C) %', position: 'insideBottom', offset: -14, fontSize: 11, fill: AXIS, fontWeight: 600 }}
                   />
                   <YAxis
                     type="number"
                     dataKey="ie"
                     unit="%"
-                    width={48}
-                    tick={{ fontSize: 10 }}
-                    label={{ value: 'IE %', angle: -90, position: 'insideLeft', offset: 4, fontSize: 11, fill: '#475569' }}
+                    width={52}
+                    tick={{ fontSize: 10, fill: AXIS }}
+                    label={{ value: 'IE %', angle: -90, position: 'insideLeft', offset: 6, fontSize: 11, fill: AXIS, fontWeight: 600 }}
                   />
                   <ZAxis range={[40, 40]} />
                   <Tooltip contentStyle={{ fontSize: 11 }} />
                   <Legend verticalAlign="top" align="right" height={22} wrapperStyle={{ fontSize: 10 }} />
                   <Scatter
-                    name="45°"
+                    name="45° (IE = RE)"
                     data={[{ re: 0, ie: 0 }, { re: 40, ie: 40 }]}
                     line={{ stroke: MUTED, strokeDasharray: '4 4' }}
                     shape={() => null}
                     legendType="line"
                   />
                   <Scatter name="ERP ≥ 0" data={scatterIeRe.filter((d) => d.erpPos)} fill={NAVY} fillOpacity={0.75} />
-                  <Scatter name="ERP &lt; 0" data={scatterIeRe.filter((d) => !d.erpPos)} fill={ROSE} fillOpacity={0.8} />
+                  <Scatter name="ERP &lt; 0" data={scatterIeRe.filter((d) => !d.erpPos)} fill={ROSE} fillOpacity={0.85} />
                 </ScatterChart>
               </ResponsiveContainer>
             </ChartCard>
           </div>
 
-          <ChartCard title="ERP (IE − RE) over time" note="bars · %">
+          <ChartCard title="ERP (IE − RE) over time" note="X=EAD · Y=ERP %">
             <ResponsiveContainer width="100%" height="100%">
-              <BarChart data={erpBars} margin={{ top: 8, right: 12, left: 0, bottom: 4 }}>
+              <BarChart data={erpBars} margin={{ top: 20, right: 12, left: 8, bottom: 28 }}>
                 <CartesianGrid strokeDasharray="3 3" stroke="#e2e8f0" />
-                <XAxis dataKey="d" tick={{ fontSize: 10 }} minTickGap={28} />
-                <YAxis tick={{ fontSize: 10 }} width={40} unit="%" />
+                <XAxis
+                  dataKey="d"
+                  tick={{ fontSize: 10, fill: AXIS }}
+                  minTickGap={28}
+                  label={{ value: 'Earnings date', position: 'insideBottom', offset: -12, fontSize: 11, fill: AXIS, fontWeight: 600 }}
+                />
+                <YAxis
+                  tick={{ fontSize: 10, fill: AXIS }}
+                  width={44}
+                  unit="%"
+                  label={{ value: 'ERP %', angle: -90, position: 'insideLeft', offset: 4, fontSize: 11, fill: AXIS, fontWeight: 600 }}
+                />
                 <Tooltip contentStyle={{ fontSize: 11 }} />
                 <ReferenceLine y={0} stroke={MUTED} />
-                <Bar dataKey="erp" name="ERP %" maxBarSize={14}>
+                <Bar dataKey="erp" name="ERP %" maxBarSize={14} radius={[2, 2, 0, 0]}>
                   {erpBars.map((d, i) => (
                     <Cell key={i} fill={d.erp >= 0 ? NAVY : ROSE} />
                   ))}
