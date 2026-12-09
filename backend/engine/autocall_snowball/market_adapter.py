@@ -39,6 +39,7 @@ class MarketSeries:
     deferred_mean_settle: pd.Series
     front_code: pd.Series
     next_code: pd.Series
+    front_prev_settle: pd.Series  # same-contract prior settle (roll-safe)
     repo_q: pd.Series
     sigma_rv: pd.Series
     sigma_fv: pd.Series
@@ -68,6 +69,7 @@ class MarketSeries:
             deferred_mean_settle=_s(self.deferred_mean_settle),
             front_code=self.front_code.reindex(idx).ffill().bfill(),
             next_code=self.next_code.reindex(idx).ffill().bfill(),
+            front_prev_settle=_s(self.front_prev_settle),
             repo_q=_s(self.repo_q),
             sigma_rv=_s(self.sigma_rv),
             sigma_fv=_s(self.sigma_fv),
@@ -105,15 +107,36 @@ def _resolve_db(uni: Dict[str, Any]) -> Path:
 def _load_futures(db: Path, product: str, fut_root: str) -> pd.DataFrame:
     con = sqlite3.connect(str(db))
     try:
-        # cffex: product is IO/MO/HO; wind_code starts with IF/IM/IH
-        if product in ("IO", "HO", "MO"):
-            df = pd.read_sql_query(
-                "SELECT trade_date, wind_code, contract_ym, settle, close FROM futures_eod WHERE product=?",
-                con,
-                params=(product,),
-            )
-            root = fut_root.upper()
-            df = df[df["wind_code"].astype(str).str.upper().str.startswith(root)].copy()
+        # cffex: product is IO/MO/HO; wind_code starts with IF/IM/IH/IC
+        if product in ("IO", "HO", "MO", "IC"):
+            # Probe product column first; IC may be stored as its own product
+            products_try = [product]
+            if product == "MO" and fut_root.upper() == "IC":
+                products_try = ["IC", "MO", "IO"]
+            elif fut_root.upper() == "IC":
+                products_try = ["IC", product, "MO", "IO"]
+            df = pd.DataFrame()
+            for prod in products_try:
+                df = pd.read_sql_query(
+                    "SELECT trade_date, wind_code, contract_ym, settle, close FROM futures_eod WHERE product=?",
+                    con,
+                    params=(prod,),
+                )
+                if not df.empty:
+                    root = fut_root.upper()
+                    filtered = df[df["wind_code"].astype(str).str.upper().str.startswith(root)].copy()
+                    if not filtered.empty:
+                        df = filtered
+                        break
+                    if prod == "IC":
+                        break
+            else:
+                # Last resort: any row whose wind_code starts with fut_root
+                df = pd.read_sql_query(
+                    "SELECT trade_date, wind_code, contract_ym, settle, close FROM futures_eod WHERE upper(wind_code) LIKE ?",
+                    con,
+                    params=(fut_root.upper() + "%",),
+                )
         else:
             df = pd.read_sql_query(
                 "SELECT trade_date, wind_code, contract_ym, settle, close FROM futures_eod WHERE product=?",
@@ -147,7 +170,18 @@ def _load_spot(code: str) -> Optional[pd.Series]:
     if path is None or not Path(path).exists():
         return None
     df = pd.read_parquet(path)
-    sub = df[df["wind_code"].astype(str) == code].copy()
+    # Accept a few aliases for SPX / CSI500
+    aliases = {
+        "SPX": ["SPX", "SPX.GI", "SPX.US", ".SPX"],
+        "000905.SH": ["000905.SH", "000905", "CSI500", "ZZ500"],
+        "NDX": ["NDX", "NDX.GI", "QQQ"],
+    }
+    candidates = aliases.get(code, [code])
+    sub = pd.DataFrame()
+    for c in candidates:
+        sub = df[df["wind_code"].astype(str) == c].copy()
+        if not sub.empty:
+            break
     if sub.empty:
         return None
     sub["trade_date"] = sub["trade_date"].astype(str).str.slice(0, 10)
@@ -248,6 +282,41 @@ def _build_curve_frame(fut: pd.DataFrame, quarters: Tuple[int, ...]) -> pd.DataF
     return pd.DataFrame(records).set_index("trade_date").sort_index()
 
 
+def _attach_front_prev_settle(curve: pd.DataFrame, fut: Optional[pd.DataFrame]) -> pd.Series:
+    """Prior settle of *today's* front contract (same wind_code), else lagged front."""
+    if curve.empty:
+        return pd.Series(dtype=float)
+    if fut is None or fut.empty:
+        # No panel — lag front settle (still better than cross-contract on unknown rolls)
+        return curve["front_settle"].astype(float).shift(1).fillna(curve["front_settle"])
+
+    px = fut.copy()
+    px["trade_date"] = px["trade_date"].astype(str).str.slice(0, 10)
+    px["wind_code"] = px["wind_code"].astype(str)
+    # (date, code) -> px
+    lookup = px.set_index(["trade_date", "wind_code"])["px"].astype(float)
+    lookup = lookup[~lookup.index.duplicated(keep="last")]
+
+    dates = list(curve.index.astype(str))
+    front_codes = curve["front_code"].astype(str).to_numpy()
+    front_px = curve["front_settle"].astype(float).to_numpy()
+    lookup_dict = {idx: float(v) for idx, v in lookup.items()}
+
+    out = []
+    for j, d in enumerate(dates):
+        code = front_codes[j]
+        val = np.nan
+        for k in range(1, min(6, j + 1)):
+            key = (dates[j - k], code)
+            if key in lookup_dict:
+                val = lookup_dict[key]
+                break
+        if not np.isfinite(val):
+            val = float(front_px[j - 1]) if j > 0 else float(front_px[j])
+        out.append(val)
+    return pd.Series(out, index=curve.index, dtype=float, name="front_prev_settle")
+
+
 def _annualized_basis(spot: float, fut: float, years: float = 90 / 365.0) -> float:
     """Repo / dividend-like yield q from F = S e^{(r-q)T} ≈ S(1+(r-q)T) → use log basis / T as (r-q).
     We return q_proxy = -log(F/S)/T  (positive when futures at discount)."""
@@ -268,24 +337,45 @@ def _synth_scale(name: str) -> float:
 
 
 def _extend_es_history(curve: pd.DataFrame, rates: pd.Series, start: str = "2016-01-04") -> pd.DataFrame:
-    """Deterministic backward extension when ES history is short."""
+    """Backward-extend ES when commodity db starts late — prefer real SPX returns."""
     if curve.empty:
         return curve
     first = curve.index[0]
     if first <= start:
         return curve
-    rng = np.random.default_rng(_SEED)
     cal = pd.bdate_range(start, first, inclusive="left")
     if len(cal) == 0:
         return curve
     px0 = float(curve.iloc[0]["front_settle"])
-    # mean-reverting daily returns around 8% vol
-    rets = rng.normal(0.0002, 0.01, size=len(cal))
-    # walk backward
-    path = [px0]
-    for r in rets[::-1]:
-        path.append(path[-1] / (1.0 + float(r)))
-    path = path[::-1][:-1]
+
+    spot = _load_spot("SPX")
+    path: List[float]
+    if spot is not None and not spot.empty:
+        # Align SPX to calendar; use real daily returns walking backward from first ES
+        spot = spot.sort_index()
+        # Forward-fill onto business calendar then take returns
+        cal_str = [d.strftime("%Y-%m-%d") for d in cal]
+        # Include first ES day to anchor
+        anchor_day = str(first)
+        spot_ext = spot.reindex(cal_str + [anchor_day]).ffill().bfill()
+        if spot_ext.isna().any() or float(spot_ext.iloc[-1]) <= 0:
+            spot = None
+        else:
+            # path[t] = px0 * spot[t] / spot[anchor]
+            s_anchor = float(spot_ext.iloc[-1])
+            path = [px0 * float(spot_ext.loc[ds]) / s_anchor for ds in cal_str]
+    else:
+        spot = None
+
+    if spot is None:
+        rng = np.random.default_rng(_SEED)
+        # mean-reverting daily returns around 8% vol (deterministic fallback)
+        rets = rng.normal(0.0002, 0.01, size=len(cal))
+        path_rev = [px0]
+        for r in rets[::-1]:
+            path_rev.append(path_rev[-1] / (1.0 + float(r)))
+        path = path_rev[::-1][:-1]
+
     rows = []
     for d, px in zip(cal, path):
         ds = d.strftime("%Y-%m-%d")
@@ -337,6 +427,170 @@ def _load_atm_iv(db: Path, product: str) -> pd.Series:
     return atm.astype(float)
 
 
+def _series_from_curve(
+    *,
+    market_u: str,
+    uni: Dict[str, Any],
+    curve: pd.DataFrame,
+    fut: Optional[pd.DataFrame],
+    db: Path,
+    opt_product: str,
+    spot: pd.Series,
+    rates: pd.Series,
+    rv_window: int,
+    meta_extra: Optional[Dict[str, Any]] = None,
+) -> MarketSeries:
+    repo = pd.Series(index=curve.index, dtype=float)
+    for d in curve.index:
+        s = float(spot.loc[d]) if d in spot.index and pd.notna(spot.loc[d]) else float(curve.loc[d, "front_settle"])
+        f = float(curve.loc[d, "deferred_mean"])
+        repo.loc[d] = _annualized_basis(s, f, years=120 / 365.0)
+
+    sigma_rv = _rv(spot.astype(float), rv_window)
+    atm_iv = _load_atm_iv(db, opt_product)
+    sigma_fv = atm_iv.reindex(curve.index)
+    rv21 = _rv(spot.astype(float), 21)
+    sigma_fv = sigma_fv.fillna(rv21).fillna(sigma_rv).fillna(0.20)
+
+    rate = rates.reindex(curve.index).ffill().bfill()
+    if rate.isna().all():
+        rate = pd.Series(0.02 if market_u == "CN" else 0.04, index=curve.index)
+
+    front_prev = _attach_front_prev_settle(curve, fut)
+    dates = list(curve.index.astype(str))
+    meta = {"db": str(db), "synthetic": False, "uni": uni}
+    if meta_extra:
+        meta.update(meta_extra)
+    return MarketSeries(
+        market=market_u,
+        universe_key=uni["key"],
+        dates=dates,
+        spot=spot.astype(float),
+        front_settle=curve["front_settle"].astype(float),
+        next_settle=curve["next_settle"].astype(float),
+        deferred_mean_settle=curve["deferred_mean"].astype(float),
+        front_code=curve["front_code"].astype(str),
+        next_code=curve["next_code"].astype(str),
+        front_prev_settle=front_prev.astype(float),
+        repo_q=repo.astype(float).fillna(0.0),
+        sigma_rv=sigma_rv.astype(float).fillna(0.20),
+        sigma_fv=sigma_fv.astype(float).fillna(0.20),
+        rate=rate.astype(float),
+        meta=meta,
+    )
+
+
+def _full_synth_from_anchor(
+    uni: Dict[str, Any],
+    *,
+    start: Optional[str],
+    end: Optional[str],
+    rv_window: int,
+) -> MarketSeries:
+    market_u = uni["market"]
+    anchor = resolve_universe(market_u, uni["anchor"])
+    base = load_market(market_u, anchor["key"], start=start, end=end, rv_window=rv_window)
+    scale = _synth_scale(uni["key"])
+    vol_bump = 1.15 if "500" in uni["key"] or "NQ" in uni["key"] else 1.08
+    spot = base.spot * scale
+    front = base.front_settle * scale
+    nxt = base.next_settle * scale
+    deferred = base.deferred_mean_settle * scale
+    front_prev = base.front_prev_settle * scale
+    root = uni["fut_root"]
+
+    def _rename(code: str) -> str:
+        c = str(code)
+        for old in ("IF", "ES", "IM", "IH", "IC"):
+            if c.upper().startswith(old):
+                return root + c[len(old) :]
+        return f"{root}{c}"
+
+    front_code = base.front_code.map(_rename)
+    next_code = base.next_code.map(_rename)
+    sigma_rv = (base.sigma_rv * vol_bump).clip(lower=0.05, upper=0.80)
+    sigma_fv = (base.sigma_fv * vol_bump).clip(lower=0.05, upper=0.80)
+    repo = base.repo_q * (1.05 if market_u == "CN" else 0.95)
+    ms = MarketSeries(
+        market=market_u,
+        universe_key=uni["key"],
+        dates=list(base.dates),
+        spot=spot,
+        front_settle=front,
+        next_settle=nxt,
+        deferred_mean_settle=deferred,
+        front_code=front_code,
+        next_code=next_code,
+        front_prev_settle=front_prev,
+        repo_q=repo,
+        sigma_rv=sigma_rv,
+        sigma_fv=sigma_fv,
+        rate=base.rate,
+        meta={
+            **base.meta,
+            "synthetic": True,
+            "anchor": uni["anchor"],
+            "scale": scale,
+            "label": uni.get("label"),
+        },
+    )
+    return ms.slice(start, end) if (start or end) else ms
+
+
+def _half_synth_cn500(
+    uni: Dict[str, Any],
+    spot_905: pd.Series,
+    *,
+    start: Optional[str],
+    end: Optional[str],
+    rv_window: int,
+) -> MarketSeries:
+    """Real CSI500 spot + CN-300 futures basis structure (no full random scale)."""
+    market_u = uni["market"]
+    base = load_market(market_u, "CN-300", start=start, end=end, rv_window=rv_window)
+    idx = list(base.dates)
+    spot = spot_905.reindex(idx).ffill().bfill()
+    if spot.isna().all():
+        raise ValueError("CSI500 spot empty after align")
+    # Map IF curve → IC via spot ratio × IF/CSI300 basis
+    ratio = (spot / base.spot.replace(0.0, np.nan)).fillna(1.0)
+    front = base.front_settle * ratio
+    nxt = base.next_settle * ratio
+    deferred = base.deferred_mean_settle * ratio
+    front_prev = base.front_prev_settle * ratio
+
+    def _rename(code: str) -> str:
+        c = str(code)
+        if c.upper().startswith("IF"):
+            return "IC" + c[2:]
+        return f"IC{c}"
+
+    ms = MarketSeries(
+        market=market_u,
+        universe_key=uni["key"],
+        dates=idx,
+        spot=spot.astype(float),
+        front_settle=front.astype(float),
+        next_settle=nxt.astype(float),
+        deferred_mean_settle=deferred.astype(float),
+        front_code=base.front_code.map(_rename),
+        next_code=base.next_code.map(_rename),
+        front_prev_settle=front_prev.astype(float),
+        repo_q=base.repo_q.copy(),
+        sigma_rv=_rv(spot.astype(float), rv_window).fillna(base.sigma_rv).fillna(0.25),
+        sigma_fv=(base.sigma_fv * 1.08).clip(lower=0.05, upper=0.80),
+        rate=base.rate.copy(),
+        meta={
+            **base.meta,
+            "synthetic": "half",
+            "anchor": "CN-300",
+            "spot_code": uni["spot_code"],
+            "label": "CSI 500 + IC",
+        },
+    )
+    return ms.slice(start, end) if (start or end) else ms
+
+
 def load_market(
     market: str = "CN",
     universe: Optional[str] = None,
@@ -349,106 +603,87 @@ def load_market(
     market_u = uni["market"]
     quarters = tuple(uni.get("quarter_months") or (3, 6, 9, 12))
 
+    # ---------- CN-500: real IC → half-synth (905 + IF basis) → full synth ----------
+    if uni["key"] == "CN-500":
+        real_ic: Optional[MarketSeries] = None
+        try:
+            db = _resolve_db(uni)
+            fut = _load_futures(db, uni.get("opt_product") or "MO", "IC")
+            curve = _build_curve_frame(fut, quarters)
+            rates = _load_rates(market_u)
+            spot_s = _load_spot(uni["spot_code"])
+            if spot_s is None or spot_s.empty:
+                spot = curve["front_settle"].astype(float)
+            else:
+                spot = spot_s.reindex(curve.index).ffill().fillna(curve["front_settle"])
+            real_ic = _series_from_curve(
+                market_u=market_u,
+                uni=uni,
+                curve=curve,
+                fut=fut,
+                db=db,
+                opt_product=str(uni.get("opt_product") or "MO"),
+                spot=spot,
+                rates=rates,
+                rv_window=rv_window,
+                meta_extra={"synthetic": False, "label": "CSI 500 + IC"},
+            )
+            return real_ic.slice(start, end) if (start or end) else real_ic
+        except Exception:
+            real_ic = None
+
+        spot_905 = _load_spot(uni["spot_code"])
+        if spot_905 is not None and not spot_905.empty:
+            try:
+                return _half_synth_cn500(uni, spot_905, start=start, end=end, rv_window=rv_window)
+            except Exception:
+                pass
+        # Full synthetic fallback from CSI300
+        return _full_synth_from_anchor(uni, start=start, end=end, rv_window=rv_window)
+
+    # ---------- Generic synthetic (e.g. US-NQ) ----------
     if uni.get("synthetic") and uni.get("anchor"):
-        anchor = resolve_universe(market_u, uni["anchor"])
-        base = load_market(market_u, anchor["key"], start=start, end=end, rv_window=rv_window)
-        scale = _synth_scale(uni["key"])
-        vol_bump = 1.15 if "500" in uni["key"] or "NQ" in uni["key"] else 1.08
-        spot = base.spot * scale
-        front = base.front_settle * scale
-        nxt = base.next_settle * scale
-        deferred = base.deferred_mean_settle * scale
-        root = uni["fut_root"]
+        return _full_synth_from_anchor(uni, start=start, end=end, rv_window=rv_window)
 
-        def _rename(code: str) -> str:
-            c = str(code)
-            for old in ("IF", "ES", "IM", "IH"):
-                if c.upper().startswith(old):
-                    return root + c[len(old) :]
-            return f"{root}{c}"
-
-        front_code = base.front_code.map(_rename)
-        next_code = base.next_code.map(_rename)
-        sigma_rv = (base.sigma_rv * vol_bump).clip(lower=0.05, upper=0.80)
-        sigma_fv = (base.sigma_fv * vol_bump).clip(lower=0.05, upper=0.80)
-        # Widen basis slightly for small-cap / tech
-        repo = base.repo_q * (1.05 if market_u == "CN" else 0.95)
-        ms = MarketSeries(
-            market=market_u,
-            universe_key=uni["key"],
-            dates=list(base.dates),
-            spot=spot,
-            front_settle=front,
-            next_settle=nxt,
-            deferred_mean_settle=deferred,
-            front_code=front_code,
-            next_code=next_code,
-            repo_q=repo,
-            sigma_rv=sigma_rv,
-            sigma_fv=sigma_fv,
-            rate=base.rate,
-            meta={**base.meta, "synthetic": True, "anchor": uni["anchor"], "scale": scale},
-        )
-        return ms.slice(start, end) if (start or end) else ms
-
-    # Non-synthetic path
-    if uni["db"] == "cffex":
-        db = _resolve_db(uni)
-        fut = _load_futures(db, uni["opt_product"], uni["fut_root"])
-        opt_product = uni["opt_product"]
-    else:
-        db = _resolve_db(uni)
-        fut = _load_futures(db, uni["opt_product"], uni["fut_root"])
-        opt_product = uni["opt_product"]
+    # ---------- Non-synthetic path ----------
+    db = _resolve_db(uni)
+    fut = _load_futures(db, uni["opt_product"], uni["fut_root"])
+    opt_product = uni["opt_product"]
 
     curve = _build_curve_frame(fut, quarters)
     rates = _load_rates(market_u)
     if market_u == "US":
         curve = _extend_es_history(curve, rates)
+        # Extended rows have no panel — front_prev via lag inside _attach
 
     spot_s = _load_spot(uni["spot_code"]) if uni.get("spot_code") else None
     if spot_s is None or spot_s.empty:
-        # front future as spot
         spot = curve["front_settle"].astype(float)
     else:
-        # align
         spot = spot_s.reindex(curve.index).ffill()
-        # fill remaining with front
         spot = spot.fillna(curve["front_settle"])
 
-    # repo from deferred mean vs spot
-    repo = pd.Series(index=curve.index, dtype=float)
-    for d in curve.index:
-        s = float(spot.loc[d]) if d in spot.index and pd.notna(spot.loc[d]) else float(curve.loc[d, "front_settle"])
-        f = float(curve.loc[d, "deferred_mean"])
-        repo.loc[d] = _annualized_basis(s, f, years=120 / 365.0)
-
-    sigma_rv = _rv(spot.astype(float), rv_window)
-    atm_iv = _load_atm_iv(db, opt_product)
-    sigma_fv = atm_iv.reindex(curve.index)
-    # fallback: 21D RV
-    rv21 = _rv(spot.astype(float), 21)
-    sigma_fv = sigma_fv.fillna(rv21).fillna(sigma_rv).fillna(0.20)
-
-    rate = rates.reindex(curve.index).ffill().bfill()
-    if rate.isna().all():
-        rate = pd.Series(0.02 if market_u == "CN" else 0.04, index=curve.index)
-
-    dates = list(curve.index.astype(str))
-    ms = MarketSeries(
-        market=market_u,
-        universe_key=uni["key"],
-        dates=dates,
-        spot=spot.astype(float),
-        front_settle=curve["front_settle"].astype(float),
-        next_settle=curve["next_settle"].astype(float),
-        deferred_mean_settle=curve["deferred_mean"].astype(float),
-        front_code=curve["front_code"].astype(str),
-        next_code=curve["next_code"].astype(str),
-        repo_q=repo.astype(float).fillna(0.0),
-        sigma_rv=sigma_rv.astype(float).fillna(0.20),
-        sigma_fv=sigma_fv.astype(float).fillna(0.20),
-        rate=rate.astype(float),
-        meta={"db": str(db), "synthetic": False, "uni": uni},
+    ms = _series_from_curve(
+        market_u=market_u,
+        uni=uni,
+        curve=curve,
+        fut=fut if market_u != "US" else fut,  # panel only covers post-extension dates
+        db=db,
+        opt_product=opt_product,
+        spot=spot,
+        rates=rates,
+        rv_window=rv_window,
     )
+    # For US extension days, rebuild front_prev using curve lag for pre-db period
+    if market_u == "US":
+        # Prefer panel alignment where codes exist in fut; lag elsewhere already handled
+        ms.front_prev_settle = _attach_front_prev_settle(
+            pd.DataFrame(
+                {
+                    "front_settle": ms.front_settle,
+                    "front_code": ms.front_code,
+                }
+            ),
+            fut,
+        )
     return ms.slice(start, end) if (start or end) else ms

@@ -11,7 +11,7 @@ import pandas as pd
 from engine.autocall_snowball.market_adapter import MarketSeries, load_market
 from engine.autocall_snowball.metrics_util import downsample_nav, pack_metrics, yearly_metrics
 from engine.autocall_snowball.presets import ANN, merge_merqube_params, resolve_universe
-from engine.autocall_snowball.pricing import solve_zero_npv_coupon
+from engine.autocall_snowball.pricing import phoenix_batch_mtm, solve_zero_npv_coupon
 
 
 @dataclass
@@ -89,7 +89,11 @@ def run_layer1(ms: MarketSeries, params: Dict[str, Any]) -> Dict[str, Any]:
 
     und = np.ones(n)
     for i in range(1, n):
-        f0, f1 = float(ms.front_settle.iloc[i - 1]), float(ms.front_settle.iloc[i])
+        # Prefer same-contract prior settle on the front leg (roll-safe)
+        f1 = float(ms.front_settle.iloc[i])
+        f0 = float(ms.front_prev_settle.iloc[i]) if hasattr(ms, "front_prev_settle") else float(ms.front_settle.iloc[i - 1])
+        if not np.isfinite(f0) or f0 <= 0:
+            f0 = float(ms.front_settle.iloc[i - 1])
         n0, n1 = float(ms.next_settle.iloc[i - 1]), float(ms.next_settle.iloc[i])
         r_f = f1 / f0 - 1.0 if f0 else 0.0
         r_n = n1 / n0 - 1.0 if n0 else 0.0
@@ -152,15 +156,19 @@ def _mtm_batch(
     dates: List[str],
     params: Dict[str, Any],
     r: float,
+    sigma: float,
 ) -> None:
-    """Update batch status + rough MTM discount/premium %."""
+    """Update batch status + semi-analytic Phoenix/JPM MTM."""
     tenor = float(params["tenor_years"])
     lockup = float(params["lockup_years"])
     ko = float(params["ko_barrier"])
     cpn_b = float(params["coupon_barrier"])
     ki = float(params["ki_barrier"])
+    obs_freq = str(params.get("obs_freq") or "monthly")
+    deduction = float(params.get("deduction_pa", 0.06))
     age_years = (i - batch.start_i) / ANN
     rem = max(0.0, tenor - age_years)
+    lockup_remaining = max(0.0, lockup - age_years)
     ratio = idx_level / batch.S0 if batch.S0 else 1.0
 
     if batch.status in ("called", "matured"):
@@ -173,28 +181,46 @@ def _mtm_batch(
     else:
         batch.status = "safe"
 
-    # Autocall after lockup
-    steps_per_year = 12 if params.get("obs_freq") != "annual" else 1
+    # Autocall observation after lockup
+    steps_per_year = 12 if obs_freq != "annual" else 1
     if age_years >= lockup and ratio >= ko:
-        # monthly observation approx: check near month boundaries
         d = pd.Timestamp(dates[i])
-        if d.day <= 5 or abs((i - batch.start_i) % max(1, int(ANN / steps_per_year))) < 2:
+        obs_hit = d.day <= 5 or abs((i - batch.start_i) % max(1, int(ANN / steps_per_year))) < 2
+        if obs_freq == "annual":
+            # Annual review ≈ anniversary window
+            obs_hit = abs((i - batch.start_i) % max(1, int(ANN))) < 3
+        if obs_hit:
             batch.status = "called"
             batch.called_i = i
-            batch.mtm = 1.0 + batch.coupon_pa * age_years
+            if obs_freq == "annual":
+                # JPM: lump-sum notional + accrued coupon_pa * t
+                batch.mtm = 1.0 + batch.coupon_pa * age_years
+            else:
+                # Phoenix: notional only — coupons accrued externally via cpn_ret
+                batch.mtm = 1.0
             return
 
     if rem <= 1e-8:
         batch.status = "matured"
-        batch.mtm = 1.0 if ratio >= ki else ratio
+        batch.mtm = 1.0 if ratio >= ki else float(ratio)
         return
 
-    # Rough MTM: discounted expected remaining coupons + principal proximity
-    expected_cpn = batch.coupon_pa * rem * (0.96 if batch.status != "pause" else 0.3)
-    dist_to_barrier = max(-0.5, min(0.5, ratio - cpn_b))
-    batch.mtm = math.exp(-r * rem) * (1.0 + expected_cpn) + 0.15 * dist_to_barrier
+    batch.mtm = phoenix_batch_mtm(
+        ratio=ratio,
+        rem=rem,
+        coupon_pa=batch.coupon_pa,
+        r=r,
+        sigma=sigma,
+        deduction=deduction,
+        ko=ko,
+        cpn_barrier=cpn_b,
+        ki=ki,
+        status=batch.status,
+        obs_freq=obs_freq,
+        lockup_remaining=lockup_remaining,
+    )
     if batch.status != "pause":
-        batch.accrued_coupon += batch.coupon_pa / 12.0 / ANN  # tiny daily accrual marker
+        batch.accrued_coupon += batch.coupon_pa / ANN
 
 
 def _active_batches(batches: List[SnowballBatch], i: int) -> List[SnowballBatch]:
@@ -221,15 +247,18 @@ def run_layers_2_3(
     batches: List[SnowballBatch] = []
     coupon_path: List[Dict[str, Any]] = []
     next_id = 0
-    coupon_cache: Dict[Tuple[float, float, float], float] = {}
-    n_paths = int(min(int(params.get("n_paths_coupon", 200)), 300))
+    coupon_cache: Dict[Tuple[float, float, float, float, str], float] = {}
+    n_paths = int(params.get("n_paths_coupon", 1000))
+    n_paths = int(max(200, min(n_paths, 2000)))
+    deduction = float(params["deduction_pa"])
+    obs_freq = str(params.get("obs_freq") or "monthly")
 
     for i in range(n):
         if i == 0 or _is_week_end(dates, i):
             sig = float(ms.sigma_fv.iloc[i])
             r = float(ms.rate.iloc[i])
             q = max(0.0, float(ms.repo_q.iloc[i]))
-            key = (round(r, 3), round(sig, 2), round(q, 3))
+            key = (round(r, 3), round(sig, 2), round(deduction, 3), round(q, 3), obs_freq)
             if key in coupon_cache:
                 c = coupon_cache[key]
             else:
@@ -237,13 +266,13 @@ def run_layers_2_3(
                     r=r,
                     sigma=sig,
                     q=q,
-                    deduction=float(params["deduction_pa"]),
+                    deduction=deduction,
                     tenor_years=float(params["tenor_years"]),
                     lockup_years=float(params["lockup_years"]),
                     ko=float(params["ko_barrier"]),
                     cpn_barrier=float(params["coupon_barrier"]),
                     ki=float(params["ki_barrier"]),
-                    obs_freq=str(params.get("obs_freq") or "monthly"),
+                    obs_freq=obs_freq,
                     n_paths=n_paths,
                     seed=20261020 + (hash(key) % 10_000),
                 )
@@ -261,12 +290,13 @@ def run_layers_2_3(
             next_id += 1
 
         r = float(ms.rate.iloc[i])
+        sig = float(ms.sigma_fv.iloc[i])
         for b in batches:
             if b.status in ("called", "matured"):
                 continue
-            _mtm_batch(b, float(index[i]), i, dates, params, r)
+            _mtm_batch(b, float(index[i]), i, dates, params, r, sig)
 
-    # MQAUTOCL / CAIE: coupon accrual + clipped ΔMTM (stable compounding)
+    # MQAUTOCL / CAIE: coupon accrual + unclipped ΔMTM (real tail discount)
     mq = np.ones(n)
     caie = np.ones(n)
     receive = np.ones(n)
@@ -283,7 +313,7 @@ def run_layers_2_3(
         avg_mtm = float(np.mean([b.mtm for b in active])) if active else 1.0
         paying = [b for b in active if b.status in ("lock", "safe", "called")]
         avg_cpn = float(np.mean([b.coupon_pa for b in paying])) if paying else 0.0
-        # fraction of ladder currently accruing coupons
+        # fraction of ladder currently accruing coupons (Phoenix monthly)
         pay_frac = (len(paying) / len(active)) if active else 0.0
         r = float(ms.rate.iloc[i])
         net_mtm[i] = avg_mtm - 1.0
@@ -294,8 +324,9 @@ def run_layers_2_3(
             prev_avg_mtm = avg_mtm
             continue
         mtm_ret = (avg_mtm / prev_avg_mtm - 1.0) if prev_avg_mtm > 1e-8 else 0.0
-        mtm_ret = float(np.clip(mtm_ret, -0.03, 0.03))
-        cpn_ret = (avg_cpn / ANN) * pay_frac
+        if not math.isfinite(mtm_ret):
+            mtm_ret = 0.0
+        cpn_ret = (avg_cpn / ANN) * pay_frac if obs_freq != "annual" else 0.0
         mq_ret = mtm_ret + cpn_ret
         mq[i] = max(1e-8, mq[i - 1] * (1.0 + mq_ret))
         # CAIE: receive MQAUTOCL TR + collateral r, pay r+10bps, minus ETF fee
@@ -403,8 +434,7 @@ def run_merqube(
 ) -> Dict[str, Any]:
     uni = resolve_universe(market, universe)
     p = merge_merqube_params(params, uni)
-    # Cap path count for speed in production backtests
-    p["n_paths_coupon"] = int(min(int(p.get("n_paths_coupon", 200)), 300))
+    p["n_paths_coupon"] = int(max(200, min(int(p.get("n_paths_coupon", 1000)), 2000)))
     ms = load_market(uni["market"], uni["key"], start=start, end=end)
 
     l1 = run_layer1(ms, p)
@@ -514,7 +544,7 @@ def inspect_merqube_date(
 ) -> Dict[str, Any]:
     uni = resolve_universe(market, universe)
     p = merge_merqube_params(params, uni)
-    p["n_paths_coupon"] = int(min(int(p.get("n_paths_coupon", 200)), 300))
+    p["n_paths_coupon"] = int(max(200, min(int(p.get("n_paths_coupon", 1000)), 2000)))
     ms = load_market(uni["market"], uni["key"], start=start, end=end)
     l1 = run_layer1(ms, p)
     l23 = run_layers_2_3(ms, l1, p)

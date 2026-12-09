@@ -92,7 +92,7 @@ MERQUBE_DEFAULTS: Dict[str, Any] = {
     "obs_freq": "monthly",  # or "annual" for JPM-style
     "trs_spread_bps": 10.0,
     "etf_fee_pa": 0.0074,
-    "n_paths_coupon": 800,
+    "n_paths_coupon": 1000,
 }
 
 UNIVERSES: Dict[str, Dict[str, Any]] = {
@@ -113,13 +113,15 @@ UNIVERSES: Dict[str, Dict[str, Any]] = {
     "CN-500": {
         "key": "CN-500",
         "market": "CN",
-        "label": "CSI 500 + IC (synth)",
+        "label": "CSI 500 + IC",
         "spot_code": "000905.SH",
         "fut_root": "IC",
-        "opt_product": "IO",
+        "opt_product": "MO",  # try MO panel first; adapter also probes IC product / IO
         "db": "cffex",
-        "synthetic": True,
+        # Prefer real IC + 000905; adapter falls back to half-synth / full synth
+        "synthetic": False,
         "anchor": "CN-300",
+        "allow_synth_fallback": True,
         "quarter_months": (3, 6, 9, 12),
         "citic_vol_target_hint": 0.30,
         "merqube_vol_target": 0.30,

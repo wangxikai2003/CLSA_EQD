@@ -103,7 +103,13 @@ def run_citic_single(
         d = dates[i]
         S = float(ms.spot.iloc[i])
         F = float(ms.front_settle.iloc[i])
-        F_prev = float(ms.front_settle.iloc[i - 1]) if i > 0 else F
+        # Same-contract prior settle (avoids roll-day basis jump in fut_ret)
+        if i > 0:
+            F_prev = float(ms.front_prev_settle.iloc[i])
+            if not np.isfinite(F_prev) or F_prev <= 0:
+                F_prev = float(ms.front_settle.iloc[i - 1])
+        else:
+            F_prev = F
         S_prev = float(ms.spot.iloc[i - 1]) if i > 0 else S
         sigma = _clip_sigma(float(ms.sigma_rv.iloc[i]), sigma_min, sigma_max)
         q = _clip_q(float(ms.repo_q.iloc[i]), q_min, q_max)
@@ -178,7 +184,17 @@ def run_citic_single(
                 continue
 
             tau = max(0.0, (tenor_days - age) / ANN)
-            wi = citic_tranche_weight(S, tr.S0, tau, sigma, r, q, upper, lower)
+            wi = citic_tranche_weight(
+                S,
+                tr.S0,
+                tau,
+                sigma,
+                r,
+                q,
+                upper_cap=upper,
+                lower_floor=lower,
+                max_weight=max_w,
+            )
             w_list.append(wi)
             tranche_rows.append(
                 {
