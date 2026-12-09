@@ -22,6 +22,7 @@ import {
   QisBasketMethod,
   QisBasketSignal,
   QisVolRvBookMode,
+  QisVolRvShortStructure,
   QisVolRvTilt,
   QisVolRvUniverse,
   VOL_RV_STYLE_PRESETS,
@@ -237,6 +238,12 @@ const VOL_RV_BOOK_MODES: { key: QisVolRvBookMode; label: string; hint: string }[
   { key: 'long_only', label: 'Far long', hint: '只做远端买权 + Δ hedge' },
 ];
 
+const VOL_RV_SHORT_STRUCTURES: { key: QisVolRvShortStructure; label: string; hint: string }[] = [
+  { key: 'strangle', label: 'Strangle', hint: '近端 ATM 认购+认沽' },
+  { key: 'call', label: 'Call only', hint: '近端只卖 ATM call' },
+  { key: 'put', label: 'Put only', hint: '近端只卖 ATM put' },
+];
+
 const VOL_RV_UNIVERSES: { key: QisVolRvUniverse; label: string }[] = [
   { key: '300', label: 'CSI 300' },
   { key: '50', label: 'SSE 50' },
@@ -350,6 +357,7 @@ const QisView: React.FC = () => {
   const [bookMode, setBookMode] = useState<QisVolRvBookMode>(
     VOL_RV_STYLE_PRESETS.balanced.book_mode,
   );
+  const [shortStructure, setShortStructure] = useState<QisVolRvShortStructure>('strangle');
   const [lambdaTilt, setLambdaTilt] = useState(VOL_RV_STYLE_PRESETS.balanced.lambda_tilt);
   const [lMin, setLMin] = useState(VOL_RV_STYLE_PRESETS.balanced.l_min);
   const [lMax, setLMax] = useState(VOL_RV_STYLE_PRESETS.balanced.l_max);
@@ -361,6 +369,7 @@ const QisView: React.FC = () => {
     const preset = VOL_RV_STYLE_PRESETS[tilt];
     setVolTilt(tilt);
     setBookMode(preset.book_mode);
+    setShortStructure('strangle');
     setLambdaTilt(preset.lambda_tilt);
     setLMin(preset.l_min);
     setLMax(preset.l_max);
@@ -489,6 +498,7 @@ const QisView: React.FC = () => {
         volUniverse,
         volTilt,
         bookMode,
+        shortStructure,
         hedgerMode,
         basketMethod,
         basketTargetVol,
@@ -520,6 +530,7 @@ const QisView: React.FC = () => {
       volUniverse,
       volTilt,
       bookMode,
+      shortStructure,
       hedgerMode,
       basketMethod,
       basketTargetVol,
@@ -662,6 +673,7 @@ const QisView: React.FC = () => {
                   universe: volUniverse,
                   tilt: volTilt,
                   book_mode: bookMode,
+                  short_structure: shortStructure,
                   target_otm_delta: targetOtmDelta,
                   long_delta_threshold: longDeltaThr,
                   lambda_tilt: lambdaTilt,
@@ -1168,6 +1180,7 @@ const QisView: React.FC = () => {
       vol_universe: isVolRv ? volUniverse : null,
       vol_tilt: isVolRv ? volTilt : null,
       vol_book_mode: isVolRv ? bookMode : null,
+      vol_short_structure: isVolRv ? shortStructure : null,
       // Explicit: QIS has no exchange margin engine in this app
       margin_model: 'none_in_repo',
     },
@@ -1432,6 +1445,7 @@ const QisView: React.FC = () => {
                         universe: volUniverse,
                         tilt: volTilt,
                         book_mode: bookMode,
+                        short_structure: shortStructure,
                         target_otm_delta: targetOtmDelta,
                         long_delta_threshold: longDeltaThr,
                         lambda_tilt: lambdaTilt,
@@ -1914,6 +1928,27 @@ const QisView: React.FC = () => {
                     ))}
                   </div>
                 </div>
+                {bookMode === 'short_only' && (
+                  <div className="flex items-center gap-1.5">
+                    <span className="text-[9px] font-bold uppercase tracking-wide text-slate-400">
+                      Short
+                    </span>
+                    <div className="flex rounded-md border border-slate-200 overflow-hidden">
+                      {VOL_RV_SHORT_STRUCTURES.map((m) => (
+                        <button
+                          key={m.key}
+                          type="button"
+                          disabled={loading}
+                          title={m.hint}
+                          onClick={() => setShortStructure(m.key)}
+                          className={segBtnClass(shortStructure === m.key, loading)}
+                        >
+                          {m.label}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                )}
                 <div className="flex items-center gap-1.5">
                   <span className="text-[9px] font-bold uppercase tracking-wide text-slate-400">Hedger</span>
                   <div className="flex rounded-md border border-slate-200 overflow-hidden">
@@ -2487,7 +2522,7 @@ const QisView: React.FC = () => {
                   ? ` · tenor=${tenorLabel} · side=${sideLabel} · spread=${spreadLabel} · signal=${signalLabel}`
                   : ''}
                 {isVolRv
-                  ? ` · u=${String(data.params.universe ?? volUniverse)} · tilt=${String(data.params.tilt ?? volTilt)} · book=${String(data.params.book_mode ?? bookMode)} · δ=${String(data.params.target_otm_delta ?? targetOtmDelta)} · thr=${String(data.params.long_delta_threshold ?? longDeltaThr)} · λ=${String(data.params.lambda_tilt ?? lambdaTilt)}`
+                  ? ` · u=${String(data.params.universe ?? volUniverse)} · tilt=${String(data.params.tilt ?? volTilt)} · book=${String(data.params.book_mode ?? bookMode)}${(data.params.book_mode ?? bookMode) === 'short_only' ? ` · short=${String(data.params.short_structure ?? shortStructure)}` : ''} · δ=${String(data.params.target_otm_delta ?? targetOtmDelta)} · thr=${String(data.params.long_delta_threshold ?? longDeltaThr)} · λ=${String(data.params.lambda_tilt ?? lambdaTilt)}`
                   : ''}
                 {isBasket
                   ? ` · ${String(data.params.method ?? basketMethod)} · tv=${(
@@ -2608,7 +2643,7 @@ const QisView: React.FC = () => {
                 <p>{data.description}</p>
                 {isVolRv && (
                   <p>
-                    Book：both=近端卖+远端买；short_only=只做近端卖权+Δ对冲（Carry 默认）；
+                    Book：both=近端卖+远端买；short_only=只做近端卖权+Δ对冲（Carry 默认，可再选 Strangle / Call only / Put only）；
                     long_only=只做远端买权+Δ对冲（Defensive 默认）。λ / Lmin / Lmax 可覆盖。
                     Black-76 希腊分解：ΔPnL≈(m_opt·ΣnΔ + m_fut·n_IF)·dS；
                     Γ≈½ m_opt·ΣnΓ·(dS)²；Vega≈m_opt·Σ n·vega·ΔIV；
@@ -2769,6 +2804,7 @@ const QisView: React.FC = () => {
                 universe: volUniverse,
                 tilt: volTilt,
                 book_mode: bookMode,
+                short_structure: shortStructure,
                 target_otm_delta: targetOtmDelta,
                 long_delta_threshold: longDeltaThr,
                 lambda_tilt: lambdaTilt,

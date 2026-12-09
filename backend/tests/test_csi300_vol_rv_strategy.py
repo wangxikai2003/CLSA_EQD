@@ -32,8 +32,10 @@ from engine.csi300_vol_rv_strategy import (
     futures_expiry_by_code,
     futures_in_roll_window,
     normalize_book_mode,
+    normalize_short_structure,
     normalize_tilt,
     normalize_universe,
+    short_structure_cps,
     ranked_hedge_futures,
     select_short_expiry,
     trading_days_to_expiry,
@@ -53,6 +55,11 @@ def test_normalize_tilt_and_presets():
     assert normalize_book_mode(None, "defensive") == "long_only"
     assert normalize_book_mode("both", "carry") == "both"
     assert normalize_book_mode("near_short") == "short_only"
+    assert normalize_short_structure(None) == "strangle"
+    assert normalize_short_structure("call_only") == "call"
+    assert short_structure_cps("call") == ("C",)
+    assert short_structure_cps("put") == ("P",)
+    assert short_structure_cps("strangle") == ("C", "P")
 
 
 def test_short_expiry_rolls_when_dte_below_5():
@@ -99,7 +106,14 @@ def test_dynamic_leverage_iv_and_clip():
 def test_cache_sig_stable():
     a = vol_rv_cache_sig("balanced", 0.15, 0.05, "eod_close", universe="300")
     b = vol_rv_cache_sig("balanced", 0.15, 0.05, "eod_close", universe="300")
-    assert a == b and "tilt_balanced|" in a and "bm_both|" in a and a.startswith("u300|") and a.endswith("|fr1")
+    assert (
+        a == b
+        and "tilt_balanced|" in a
+        and "bm_both|" in a
+        and "ss_strangle|" in a
+        and a.startswith("u300|")
+        and a.endswith("|fr1")
+    )
     assert vol_rv_cache_sig("balanced", 0.15, 0.05, "eod_close", universe="AU").startswith("uAU|")
     carry = vol_rv_cache_sig("carry", 0.15, 0.05, "eod_close", universe="300")
     assert "bm_short_only|" in carry
@@ -110,6 +124,17 @@ def test_cache_sig_stable():
     )
     assert "bm_both|" in override
     assert override != carry
+    call_only = vol_rv_cache_sig(
+        "carry",
+        0.15,
+        0.05,
+        "eod_close",
+        universe="300",
+        book_mode="short_only",
+        short_structure="call",
+    )
+    assert "ss_call|" in call_only
+    assert call_only != carry
 
 
 def test_universe_registry():
@@ -198,6 +223,19 @@ def test_extreme_book_modes():
     assert not any(l["id"].endswith("long_otm_strangle") for l in carry["legs"])
     # Carry extreme has no long option PnL path once the book is short-only.
     assert max(abs(x) for x in carry["pnl_attribution"]["long_option_pnl"]) < 1e-6
+
+    call_only = Csi300VolRvEngine(
+        tilt="carry",
+        universe="300",
+        book_mode="short_only",
+        short_structure="call",
+        run_ablation=False,
+        start_date="2024-01-02",
+        end_date="2024-06-28",
+    ).run()
+    assert call_only["params"]["short_structure"] == "call"
+    assert any(l["id"].endswith("short_atm_call") for l in call_only["legs"])
+    assert not any(l["id"].endswith("short_atm_strangle") for l in call_only["legs"])
 
     defensive = Csi300VolRvEngine(
         tilt="defensive",

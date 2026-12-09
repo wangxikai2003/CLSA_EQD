@@ -210,6 +210,7 @@ def _ensure_vol_rv(
     l_min: Optional[float],
     l_max: Optional[float],
     book_mode: Optional[str],
+    short_structure: Optional[str],
     option_fee_pct: float,
     option_slippage_pct: float,
     futures_fee_pct: float,
@@ -222,6 +223,7 @@ def _ensure_vol_rv(
         CACHE_SPREAD,
         cache_tenor_for,
         normalize_book_mode,
+        normalize_short_structure,
         normalize_tilt,
         normalize_universe,
         run_csi300_vol_rv,
@@ -232,6 +234,7 @@ def _ensure_vol_rv(
         t = normalize_tilt(tilt)
         uni = normalize_universe(universe)
         bm = normalize_book_mode(book_mode, t)
+        ss = normalize_short_structure(short_structure)
     except ValueError as e:
         raise HTTPException(400, str(e)) from e
     cache_tenor = cache_tenor_for(uni)
@@ -249,6 +252,7 @@ def _ensure_vol_rv(
         l_max,
         uni,
         bm,
+        ss,
     )
     strategy_id = "csi300_vol_rv"
     mem_key = (
@@ -303,6 +307,7 @@ def _ensure_vol_rv(
             l_min=l_min,
             l_max=l_max,
             book_mode=bm,
+            short_structure=ss,
             option_fee_pct=option_fee_pct,
             option_slippage_pct=option_slippage_pct,
             futures_fee_pct=futures_fee_pct,
@@ -643,6 +648,7 @@ def list_strategies():
                 "family": "csi300_vol_rv",
                 "tilts": list(STYLE_PRESETS.keys()),
                 "book_modes": ["both", "short_only", "long_only"],
+                "short_structures": ["strangle", "call", "put"],
                 "style_presets": {
                     k: {
                         "lambda_tilt": float(v["lambda_tilt"]),
@@ -668,6 +674,7 @@ def list_strategies():
                     "long_delta_threshold": 0.05,
                     "hedger_mode": "eod_close",
                     "book_mode": STYLE_PRESETS["balanced"]["book_mode"],
+                    "short_structure": "strangle",
                     "lambda_tilt": STYLE_PRESETS["balanced"]["lambda_tilt"],
                     "l_min": STYLE_PRESETS["balanced"]["l_min"],
                     "l_max": STYLE_PRESETS["balanced"]["l_max"],
@@ -751,6 +758,7 @@ def list_strategies():
         "signal_modes": list(SIGNAL_MODES),
         "vol_rv_tilts": list(STYLE_PRESETS.keys()),
         "vol_rv_book_modes": ["both", "short_only", "long_only"],
+        "vol_rv_short_structures": ["strangle", "call", "put"],
         "vol_rv_style_presets": {
             k: {
                 "lambda_tilt": float(v["lambda_tilt"]),
@@ -830,6 +838,10 @@ def backtest(
     book_mode: Optional[str] = Query(
         None,
         description="Vol RV book: both | short_only | long_only; default from STYLE_PRESETS[tilt]",
+    ),
+    short_structure: Optional[str] = Query(
+        None,
+        description="Vol RV short_only ATM shape: strangle | call | put; default strangle",
     ),
     hedger_mode: str = Query("eod_close", description="eod_close | intraday_curve (stub)"),
     option_fee_pct: float = Query(0.0, ge=0.0, le=0.05),
@@ -1106,6 +1118,7 @@ def backtest(
             l_min=l_min,
             l_max=l_max,
             book_mode=book_mode,
+            short_structure=short_structure,
             option_fee_pct=option_fee_pct,
             option_slippage_pct=option_slippage_pct,
             futures_fee_pct=futures_fee_pct,
@@ -1497,6 +1510,7 @@ def download_ledger(
     l_min: Optional[float] = Query(None),
     l_max: Optional[float] = Query(None),
     book_mode: Optional[str] = Query(None),
+    short_structure: Optional[str] = Query(None),
     hedger_mode: str = Query("eod_close"),
     option_fee_pct: float = Query(0.0, ge=0.0, le=0.05),
     option_slippage_pct: float = Query(0.0, ge=0.0, le=0.05),
@@ -1571,6 +1585,7 @@ def download_ledger(
             l_min=l_min,
             l_max=l_max,
             book_mode=book_mode,
+            short_structure=short_structure,
             option_fee_pct=option_fee_pct,
             option_slippage_pct=option_slippage_pct,
             futures_fee_pct=futures_fee_pct,
@@ -1720,6 +1735,7 @@ def download_holdings(
     l_min: Optional[float] = Query(None),
     l_max: Optional[float] = Query(None),
     book_mode: Optional[str] = Query(None),
+    short_structure: Optional[str] = Query(None),
     hedger_mode: str = Query("eod_close"),
     option_fee_pct: float = Query(0.0, ge=0.0, le=0.05),
     option_slippage_pct: float = Query(0.0, ge=0.0, le=0.05),
@@ -1740,6 +1756,7 @@ def download_holdings(
             l_min=l_min,
             l_max=l_max,
             book_mode=book_mode,
+            short_structure=short_structure,
             hedger_mode=hedger_mode,
             option_fee_pct=option_fee_pct,
             option_slippage_pct=option_slippage_pct,
@@ -1771,6 +1788,7 @@ def download_holdings(
                     {"key": "universe", "value": universe},
                     {"key": "tilt", "value": tilt},
                     {"key": "book_mode", "value": eng.book_mode},
+                    {"key": "short_structure", "value": eng.short_structure},
                     {"key": "lambda_tilt", "value": eng.lambda_tilt},
                     {"key": "l_min", "value": eng.l_min},
                     {"key": "l_max", "value": eng.l_max},
