@@ -437,3 +437,48 @@ def test_if2610_rolls_off_at_prior_close_not_settle():
     assert not roll.empty
     assert float(roll["trade_price"].iloc[0]) == pytest.approx(float(px[0]))
     assert float(roll["trade_price"].iloc[0]) != pytest.approx(float(px[1]))
+
+
+def test_mtm_leg_marks_close_when_iv_null():
+    """Deep-ITM mark-only rows (iv=NULL) must still update mid for PnL."""
+    from engine.csi300_vol_rv_strategy import Csi300VolRvEngine, LegPos
+
+    eng = Csi300VolRvEngine.__new__(Csi300VolRvEngine)
+    pos = LegPos(
+        wind_code="IO2410-C-3150.CFE",
+        expiry="2024-10-18",
+        strike=3150.0,
+        cp="C",
+        n=-1.0,
+        mid=257.0,
+        iv=0.18,
+        ttm=0.06,
+        forward=3400.0,
+        r=0.02,
+        delta=0.9,
+        gamma=0.0,
+        vega=1.0,
+        theta=-1.0,
+        leg="short",
+    )
+    day = pd.DataFrame(
+        [
+            {
+                "wind_code": "IO2410-C-3150.CFE",
+                "expiry": "2024-10-18",
+                "strike": 3150.0,
+                "cp": "C",
+                "mid_price": 431.0,
+                "iv": None,
+                "forward": 3588.0,
+                "ttm": 0.06,
+                "r": 0.02,
+            }
+        ]
+    )
+    out = eng._mtm_leg(pos, day)
+    assert out is not None
+    mid, iv, g = out
+    assert mid == pytest.approx(431.0)
+    assert iv == pytest.approx(0.18)
+    assert g["delta"] == pytest.approx(0.9)

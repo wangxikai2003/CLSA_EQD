@@ -169,7 +169,7 @@ def mark_legs(
             ]
         if not hit.empty:
             mid = float(hit.iloc[0]["mid_price"])
-            if pd.notna(hit.iloc[0].get("iv")):
+            if pd.notna(hit.iloc[0].get("iv")) and float(hit.iloc[0]["iv"]) > 0:
                 row["iv"] = float(hit.iloc[0]["iv"])
             if pd.notna(hit.iloc[0].get("ttm")):
                 row["ttm"] = float(hit.iloc[0]["ttm"])
@@ -178,6 +178,8 @@ def mark_legs(
             if pd.notna(hit.iloc[0].get("r")):
                 row["r"] = float(hit.iloc[0]["r"])
             row["wind_code"] = str(hit.iloc[0].get("wind_code") or code)
+        # If still empty, retain prior mid only until option_iv mark backfill covers
+        # the day; build_vol_db now keeps close even when IV fails.
         row["mid"] = mid
         n = float(leg.get("n") or 0.0)
         value += n * mid * float(multiplier)

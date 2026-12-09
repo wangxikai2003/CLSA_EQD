@@ -715,7 +715,13 @@ class CalendarVolBacktestEngine:
         if hit.empty:
             return None
         r0 = hit.iloc[0]
-        return float(r0["mid_price"]), float(r0["iv"])
+        mid = float(r0["mid_price"])
+        if not (math.isfinite(mid) and mid > 0):
+            return None
+        iv_raw = r0["iv"]
+        if pd.isna(iv_raw) or not math.isfinite(float(iv_raw)) or float(iv_raw) <= 0:
+            return mid, float(pos.iv)
+        return mid, float(iv_raw)
 
     def _apply_side_mode(self, target: int, position: int) -> int:
         """Filter target by side_mode; always allow flat (0) closes.
@@ -1143,8 +1149,15 @@ class CalendarVolBacktestEngine:
                 for p in state.opts:
                     mtm = self._lookup_mtm(p, day_opts)
                     if mtm is None:
-                        g = black76_greeks(F, p.strike, max(p.ttm - dt_years, 1e-6), p.iv, p.r, p.cp)
-                        mid_now, iv_now = g["price"], p.iv
+                        # Prefer spot intrinsic over model price when quote missing.
+                        if math.isfinite(S):
+                            from engine.ledger_aggregator import option_intrinsic
+
+                            mid_now = option_intrinsic(S, float(p.strike), p.cp)
+                            iv_now = p.iv
+                        else:
+                            g = black76_greeks(F, p.strike, max(p.ttm - dt_years, 1e-6), p.iv, p.r, p.cp)
+                            mid_now, iv_now = g["price"], p.iv
                     else:
                         mid_now, iv_now = mtm
                     actual += self.m_opt * p.n * (mid_now - p.mid)

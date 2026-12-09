@@ -141,7 +141,7 @@ parquet 列：`wind_code, trade_date, rate_pct, rate, source_table`。
 
 | 概念 | 实际含义 |
 |------|----------|
-| `option_iv.mid_price` | **历史列名**；内容 = 期权 `S_DQ_CLOSE`，**不是** bid/ask mid，**不是** settle |
+| `option_iv.mid_price` | **历史列名**；内容 = 期权 `S_DQ_CLOSE`，**不是** bid/ask mid，**不是** settle。IV 解不出（常见于 deep ITM）时仍保留 close，`iv` 可为 NULL，供 MTM；SVI 只用 `iv>0` 行 |
 | `option_iv.forward` | 同月期货的 `S_DQ_CLOSE` |
 | `futures_eod.close` | 期货收盘 |
 | `futures_eod.settle` | 仍入库备查，但定价/回测路径不优先使用 |

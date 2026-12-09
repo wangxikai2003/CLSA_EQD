@@ -241,6 +241,23 @@ def test_expiry_settlement_clears_next_day():
     assert abs(got["2024-01-19"] - float(exp["total_pnl"])) < 1e-6
 
 
+def test_option_missing_mark_does_not_inherit_prev_close():
+    """Options must not silently reuse prev.close when today's mark is absent."""
+    ticker = "IO2410-C-3150.CFE"
+    days = [
+        {
+            "trade_date": "2024-09-25",
+            "spot": 3400.0,
+            "prev": [_opt(ticker, -87.6, 257.0, strike=3150.0, cp="C", expiry="2024-10-18")],
+            "trades": [],
+            "marks": {},  # missing — historically caused fake flat 257
+            "gross_pnl": 0.0,
+        }
+    ]
+    ledger, _ = build_position_ledger(days)
+    assert ledger.empty or ticker not in set(ledger["ticker"])
+
+
 def test_margin_estimator_does_not_mutate_ledger():
     ledger = pd.DataFrame(
         [

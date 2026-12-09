@@ -201,7 +201,10 @@ def build_position_ledger(
                 close = _finite(mark.get("close"))
                 if close is None and trades:
                     close = _finite(trades[-1].get("trade_price"))
-                if close is None and prev is not None:
+                # Futures may reuse prior close on the open session; options must
+                # never silently inherit prev.close (that painted fake flat marks
+                # when option_iv dropped deep-ITM rows).
+                if close is None and asset == "FUTURE" and prev is not None:
                     close = prev.get("close")
 
             if close is None:

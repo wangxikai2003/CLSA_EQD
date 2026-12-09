@@ -1051,7 +1051,22 @@ class Csi300VolRvEngine:
             return None
         r0 = hit.iloc[0]
         mid = float(r0["mid_price"])
-        iv = float(r0["iv"])
+        if not (math.isfinite(mid) and mid > 0):
+            return None
+        # Mark-only rows may have null IV (deep ITM below intrinsic). Keep prior
+        # IV/greeks for decomposition but always mark PnL to Wind close.
+        iv_raw = r0["iv"]
+        if pd.isna(iv_raw) or not math.isfinite(float(iv_raw)) or float(iv_raw) <= 0:
+            # Close is authoritative for PnL; keep prior IV/greeks for attribution.
+            iv = float(pos.iv) if math.isfinite(float(pos.iv)) and float(pos.iv) > 0 else float("nan")
+            g = {
+                "delta": float(pos.delta),
+                "gamma": float(pos.gamma),
+                "vega": float(pos.vega),
+                "theta": float(pos.theta),
+            }
+            return mid, iv if math.isfinite(iv) else float(pos.iv), g
+        iv = float(iv_raw)
         F = float(r0["forward"]) if pd.notna(r0["forward"]) and r0["forward"] > 0 else pos.forward
         ttm = float(r0["ttm"]) if pd.notna(r0["ttm"]) else max(pos.ttm - 1.0 / 365.0, 1e-6)
         rr = float(r0["r"]) if pd.notna(r0["r"]) else pos.r
@@ -1789,10 +1804,24 @@ class Csi300VolRvEngine:
                         else:
                             mtm = self._mtm_leg(p, day_opts)
                             if mtm is None:
-                                # Missing quote: crystallize zero overnight.
-                                still.append(p)
-                                continue
-                            mid_now, iv_now, g = mtm
+                                # Last resort: cash intrinsic from spot — never
+                                # silently keep yesterday's mid (zero overnight PnL).
+                                if math.isfinite(S):
+                                    mid_now = option_intrinsic(S, float(p.strike), p.cp)
+                                    iv_now = float(p.iv)
+                                    g = {
+                                        "delta": 1.0 if p.cp == "C" and S > p.strike else (
+                                            -1.0 if p.cp == "P" and S < p.strike else 0.0
+                                        ),
+                                        "gamma": 0.0,
+                                        "vega": 0.0,
+                                        "theta": 0.0,
+                                    }
+                                else:
+                                    still.append(p)
+                                    continue
+                            else:
+                                mid_now, iv_now, g = mtm
                         pnl = self.m_opt * p.n * (mid_now - p.mid)
                         if p.leg == "short":
                             short_opt += pnl
