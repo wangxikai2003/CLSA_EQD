@@ -4,9 +4,13 @@ import {
 } from 'recharts';
 import { Download, Layers, RefreshCw } from 'lucide-react';
 import {
+  fetchAutocallSnowballRun,
   fetchQisBacktest,
   fetchQisStrategies,
   qisHoldingsExcelUrl,
+  QisAutocallMarket,
+  QisAutocallStrategyType,
+  QisAutocallUniverse,
   QisBacktestResponse,
   QisHedgerMode,
   QisSideMode,
@@ -30,6 +34,8 @@ import {
 } from '../../services/api_v1';
 import ChartZoomFrame from './ChartZoomFrame';
 import HomQisPanel from './HomQisPanel';
+import AutocallableSnowballPanel from './AutocallableSnowballPanel';
+import AutocallableSnowballInspector from './AutocallableSnowballInspector';
 import QisLedgerPanel from './QisLedgerPanel';
 import { useSyncAgentContext } from '../../hooks/useSyncAgentContext';
 const CAL_VOL_TENORS: { key: QisTenorPair; label: string }[] = [
@@ -134,7 +140,17 @@ type FamilyKey =
   | 'qis_short_kurtosis'
   | 'qis_kurt_corr_var_rv'
   | 'qis_kurt_term_structure'
-  | 'qis_basket';
+  | 'qis_basket'
+  | 'autocallable_snowball';
+
+const AUTOCALL_UNIVERSES_CN: { key: QisAutocallUniverse; label: string }[] = [
+  { key: 'CN-300', label: 'CSI 300 + IF' },
+  { key: 'CN-500', label: 'CSI 500 + IC (synth)' },
+];
+const AUTOCALL_UNIVERSES_US: { key: QisAutocallUniverse; label: string }[] = [
+  { key: 'US-ES', label: 'SPX / ES' },
+  { key: 'US-NQ', label: 'NDX / NQ (synth)' },
+];
 
 const HOM_FAMILIES: FamilyKey[] = [
   'qis_long_skew',
@@ -359,6 +375,14 @@ const QisView: React.FC = () => {
   const [carryNRoll, setCarryNRoll] = useState(2);
   const [carryBudgetFrac, setCarryBudgetFrac] = useState(1 / 21);
   const [carryShortMinDte, setCarryShortMinDte] = useState(5);
+  const [acStrategyType, setAcStrategyType] = useState<QisAutocallStrategyType>('citic');
+  const [acMarket, setAcMarket] = useState<QisAutocallMarket>('CN');
+  const [acUniverse, setAcUniverse] = useState<QisAutocallUniverse>('CN-300');
+  const [acPreset, setAcPreset] = useState(1);
+  const [acVolTarget, setAcVolTarget] = useState(0.35);
+  const [acDeduction, setAcDeduction] = useState(0.06);
+  const [acCouponBarrier, setAcCouponBarrier] = useState(0.6);
+  const [acInspectDate, setAcInspectDate] = useState<string | null>(null);
   const [data, setData] = useState<QisBacktestResponse | null>(null);
   const [loading, setLoading] = useState(true);
   const [loadStatus, setLoadStatus] = useState('Running backtest…');
@@ -373,9 +397,14 @@ const QisView: React.FC = () => {
     if (family === 'cross_calendar_carry') return 'cross_calendar_carry';
     if (family === 'csi300_vol_rv') return 'csi300_vol_rv';
     if (family === 'qis_basket') return 'qis_basket';
+    if (family === 'autocallable_snowball') {
+      return acStrategyType === 'merqube_caie'
+        ? 'autocall_snowball_merqube'
+        : 'autocall_snowball_citic';
+    }
     if (HOM_FAMILIES.includes(family)) return family;
     return CAL_VOL_UNIVERSES.find((u) => u.key === universe)?.id ?? 'equity_3_6_calendar_vol_300';
-  }, [family, universe]);
+  }, [family, universe, acStrategyType]);
 
   const isHom = HOM_FAMILIES.includes(family);
   const homPreset = useMemo(() => {
@@ -449,6 +478,13 @@ const QisView: React.FC = () => {
         homRebalance,
         homPreset,
         homInventory,
+        acStrategyType,
+        acMarket,
+        acUniverse,
+        acPreset,
+        acVolTarget,
+        acDeduction,
+        acCouponBarrier,
       }),
     [
       strategyId,
@@ -472,6 +508,13 @@ const QisView: React.FC = () => {
       homRebalance,
       homPreset,
       homInventory,
+      acStrategyType,
+      acMarket,
+      acUniverse,
+      acPreset,
+      acVolTarget,
+      acDeduction,
+      acCouponBarrier,
     ],
   );
 
@@ -531,93 +574,112 @@ const QisView: React.FC = () => {
         ? '强制重算并覆盖缓存（可能需数分钟）…'
         : '加载回测（优先读库；未命中缓存时首次会较慢）…',
     );
-    fetchQisBacktest(
-      strategyId,
-      refresh,
-      {
-        signal,
-        onRetry: ({ attempt, maxAttempts, delayMs }) => {
-          setLoadStatus(
-            `服务冷启动/繁忙，继续等待（${attempt}/${maxAttempts}），约 ${Math.ceil(delayMs / 1000)}s 后重试…`
+    const onLoaded = (d: QisBacktestResponse) => {
+      if (signal?.aborted) return;
+      setData(d);
+      setAppliedManualKey(manualAtRequest);
+      setErr(null);
+      const c = d._cache;
+      if (c?.hit) {
+        setLoadStatus(
+          c.source === 'memory' ? '已从进程内存复用' : '已从结果库复用（未重跑引擎）',
+        );
+      } else if (c?.persisted) {
+        setLoadStatus('已重算并写入结果库');
+      } else {
+        setLoadStatus('回测完成');
+      }
+    };
+    const req =
+      family === 'autocallable_snowball'
+        ? fetchAutocallSnowballRun(
+            {
+              strategy_type: acStrategyType,
+              market: acMarket,
+              universe: acUniverse,
+              refresh,
+              preset: acPreset,
+              compare_presets: true,
+              vol_target: acVolTarget,
+              deduction_pa: acDeduction,
+              coupon_barrier: acCouponBarrier,
+              n_paths_coupon: 200,
+            },
+            signal,
+          )
+        : fetchQisBacktest(
+            strategyId,
+            refresh,
+            {
+              signal,
+              onRetry: ({ attempt, maxAttempts, delayMs }) => {
+                setLoadStatus(
+                  `服务冷启动/繁忙，继续等待（${attempt}/${maxAttempts}），约 ${Math.ceil(delayMs / 1000)}s 后重试…`
+                );
+              },
+            },
+            252,
+            family === 'calendar_vol' ? tenorPair : '3M-6M',
+            family === 'calendar_vol' ? sideMode : 'both',
+            family === 'calendar_vol' ? spreadMode : 'iv',
+            family === 'calendar_vol' ? signalMode : 'quantile',
+            stopOn,
+            maxDdPct / 100,
+            reboundRatio,
+            family === 'csi300_vol_rv'
+              ? {
+                  universe: volUniverse,
+                  tilt: volTilt,
+                  target_otm_delta: targetOtmDelta,
+                  long_delta_threshold: longDeltaThr,
+                  hedger_mode: hedgerMode,
+                  option_fee_pct: optFeePct,
+                  option_slippage_pct: optSlipPct,
+                  ablation: true,
+                }
+              : undefined,
+            family === 'qis_basket'
+              ? {
+                  method: basketMethod,
+                  target_vol: basketTargetVol,
+                  cvar_alpha: basketCvarAlpha,
+                  lookback: basketLookback,
+                  rebalance: basketRebalance,
+                  universe: basketUniverse,
+                  members: buildBasketMembers().join(','),
+                  tenor_pair: tenorPair,
+                  side_mode: sideMode,
+                  spread_mode: spreadMode,
+                }
+              : undefined,
+            family === 'cross_calendar_carry'
+              ? {
+                  open_every_n: carryOpenEveryN,
+                  n_roll: carryNRoll,
+                  daily_budget_frac: carryBudgetFrac,
+                  short_min_dte: carryShortMinDte,
+                }
+              : undefined,
+            isHom
+              ? {
+                  universe: homUniverse,
+                  rebalance: homRebalance,
+                  preset: homPreset,
+                  inventory_mode: homInventory,
+                  deferred_tenor: homTsPreset,
+                  corridor_preset: homCorridorPreset,
+                  put_lev_cap: homPutLevCap,
+                  stress_cap: homStressCap,
+                  shock_pct: homShockPct,
+                  min_moneyness: homMinMny,
+                  max_moneyness: homMaxMny,
+                  option_fee_pct: optFeePct,
+                  option_slippage_pct: optSlipPct,
+                }
+              : undefined,
           );
-        },
-      },
-      252,
-      family === 'calendar_vol' ? tenorPair : '3M-6M',
-      family === 'calendar_vol' ? sideMode : 'both',
-      family === 'calendar_vol' ? spreadMode : 'iv',
-      family === 'calendar_vol' ? signalMode : 'quantile',
-      stopOn,
-      maxDdPct / 100,
-      reboundRatio,
-      family === 'csi300_vol_rv'
-        ? {
-            universe: volUniverse,
-            tilt: volTilt,
-            target_otm_delta: targetOtmDelta,
-            long_delta_threshold: longDeltaThr,
-            hedger_mode: hedgerMode,
-            option_fee_pct: optFeePct,
-            option_slippage_pct: optSlipPct,
-            ablation: true,
-          }
-        : undefined,
-      family === 'qis_basket'
-        ? {
-            method: basketMethod,
-            target_vol: basketTargetVol,
-            cvar_alpha: basketCvarAlpha,
-            lookback: basketLookback,
-            rebalance: basketRebalance,
-            universe: basketUniverse,
-            members: buildBasketMembers().join(','),
-            tenor_pair: tenorPair,
-            side_mode: sideMode,
-            spread_mode: spreadMode,
-          }
-        : undefined,
-      family === 'cross_calendar_carry'
-        ? {
-            open_every_n: carryOpenEveryN,
-            n_roll: carryNRoll,
-            daily_budget_frac: carryBudgetFrac,
-            short_min_dte: carryShortMinDte,
-          }
-        : undefined,
-      isHom
-        ? {
-            universe: homUniverse,
-            rebalance: homRebalance,
-            preset: homPreset,
-            inventory_mode: homInventory,
-            deferred_tenor: homTsPreset,
-            corridor_preset: homCorridorPreset,
-            put_lev_cap: homPutLevCap,
-            stress_cap: homStressCap,
-            shock_pct: homShockPct,
-            min_moneyness: homMinMny,
-            max_moneyness: homMaxMny,
-            option_fee_pct: optFeePct,
-            option_slippage_pct: optSlipPct,
-          }
-        : undefined,
-    )
-      .then((d) => {
-        if (signal?.aborted) return;
-        setData(d);
-        setAppliedManualKey(manualAtRequest);
-        setErr(null);
-        const c = d._cache;
-        if (c?.hit) {
-          setLoadStatus(
-            c.source === 'memory' ? '已从进程内存复用' : '已从结果库复用（未重跑引擎）',
-          );
-        } else if (c?.persisted) {
-          setLoadStatus('已重算并写入结果库');
-        } else {
-          setLoadStatus('回测完成');
-        }
-      })
+    req
+      .then((d) => onLoaded(d))
       .catch((e) => {
         if ((e as Error)?.name === 'AbortError' || signal?.aborted) return;
         const raw = (e as Error)?.message || String(e);
@@ -1015,6 +1077,7 @@ const QisView: React.FC = () => {
   const isVolRv = strategyId === 'csi300_vol_rv';
   const isHomFamily = isHom || isHomStrategyId(strategyId);
   const isBasket = strategyId === 'qis_basket';
+  const isAutocall = family === 'autocallable_snowball';
 
   const basketWeightChart = useMemo(() => {
     const rows = data?.basket?.weights;
@@ -1298,6 +1361,7 @@ const QisView: React.FC = () => {
               <option value="qis_kurt_corr_var_rv">Kurtosis–Corridor Var RV</option>
               <option value="qis_kurt_term_structure">Kurtosis Term Structure</option>
               <option value="qis_basket">QIS Basket</option>
+              <option value="autocallable_snowball">Autocallable Snowball</option>
             </select>
             <button
               type="button"
@@ -1609,6 +1673,146 @@ const QisView: React.FC = () => {
                   </>
                 )}
               </div>
+            </div>
+          )}
+          {family === 'autocallable_snowball' && (
+            <div className="flex flex-col gap-1.5 w-full max-w-4xl">
+              <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5 justify-end">
+                <div className="flex items-center gap-1.5">
+                  <span className="text-[9px] font-bold uppercase tracking-wide text-slate-400">Method</span>
+                  <div className="flex rounded-md border border-slate-200 overflow-hidden">
+                    <button
+                      type="button"
+                      disabled={loading}
+                      onClick={() => setAcStrategyType('citic')}
+                      className={segBtnClass(acStrategyType === 'citic', loading)}
+                    >
+                      CITIC 波动生息
+                    </button>
+                    <button
+                      type="button"
+                      disabled={loading}
+                      onClick={() => {
+                        setAcStrategyType('merqube_caie');
+                        if (acMarket === 'CN') {
+                          setAcVolTarget(0.3);
+                        } else {
+                          setAcVolTarget(0.35);
+                        }
+                      }}
+                      className={segBtnClass(acStrategyType === 'merqube_caie', loading)}
+                    >
+                      MerQube / CAIE
+                    </button>
+                  </div>
+                </div>
+                <div className="flex items-center gap-1.5">
+                  <span className="text-[9px] font-bold uppercase tracking-wide text-slate-400">Market</span>
+                  <div className="flex rounded-md border border-slate-200 overflow-hidden">
+                    {(['CN', 'US'] as QisAutocallMarket[]).map((m) => (
+                      <button
+                        key={m}
+                        type="button"
+                        disabled={loading}
+                        onClick={() => {
+                          setAcMarket(m);
+                          const next = m === 'CN' ? 'CN-300' : 'US-ES';
+                          setAcUniverse(next);
+                          setAcVolTarget(m === 'CN' ? 0.3 : 0.35);
+                        }}
+                        className={segBtnClass(acMarket === m, loading)}
+                      >
+                        {m === 'CN' ? 'A股 CN' : '美股 US'}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+                <div className="flex items-center gap-1.5">
+                  <span className="text-[9px] font-bold uppercase tracking-wide text-slate-400">Underlying</span>
+                  <div className="flex rounded-md border border-slate-200 overflow-hidden">
+                    {(acMarket === 'CN' ? AUTOCALL_UNIVERSES_CN : AUTOCALL_UNIVERSES_US).map((u) => (
+                      <button
+                        key={u.key}
+                        type="button"
+                        disabled={loading}
+                        onClick={() => setAcUniverse(u.key)}
+                        className={segBtnClass(acUniverse === u.key, loading)}
+                      >
+                        {u.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              </div>
+              {acStrategyType === 'citic' ? (
+                <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5 justify-end">
+                  <span className="text-[9px] font-bold uppercase tracking-wide text-slate-400">Preset</span>
+                  <div className="flex rounded-md border border-slate-200 overflow-hidden">
+                    {[1, 2, 3, 4, 5].map((p) => (
+                      <button
+                        key={p}
+                        type="button"
+                        disabled={loading}
+                        onClick={() => setAcPreset(p)}
+                        className={segBtnClass(acPreset === p, loading)}
+                      >
+                        优选{p}号
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              ) : (
+                <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5 justify-end">
+                  <label className="flex items-center gap-1 text-[10px] text-slate-500">
+                    σ_T
+                    <input
+                      type="number"
+                      min={0.1}
+                      max={0.6}
+                      step={0.01}
+                      disabled={loading}
+                      value={acVolTarget}
+                      onChange={(e) => {
+                        const v = Number(e.target.value);
+                        if (Number.isFinite(v) && v > 0) setAcVolTarget(v);
+                      }}
+                      className="w-14 px-1 py-0.5 border border-slate-200 rounded text-[10px] font-bold text-[#000066]"
+                    />
+                  </label>
+                  <label className="flex items-center gap-1 text-[10px] text-slate-500">
+                    Deduction
+                    <input
+                      type="number"
+                      min={0}
+                      max={0.15}
+                      step={0.005}
+                      disabled={loading}
+                      value={acDeduction}
+                      onChange={(e) => {
+                        const v = Number(e.target.value);
+                        if (Number.isFinite(v) && v >= 0) setAcDeduction(v);
+                      }}
+                      className="w-14 px-1 py-0.5 border border-slate-200 rounded text-[10px] font-bold text-[#000066]"
+                    />
+                  </label>
+                  <label className="flex items-center gap-1 text-[10px] text-slate-500">
+                    Coupon barrier
+                    <input
+                      type="number"
+                      min={0.4}
+                      max={1}
+                      step={0.05}
+                      disabled={loading}
+                      value={acCouponBarrier}
+                      onChange={(e) => {
+                        const v = Number(e.target.value);
+                        if (Number.isFinite(v) && v > 0) setAcCouponBarrier(v);
+                      }}
+                      className="w-14 px-1 py-0.5 border border-slate-200 rounded text-[10px] font-bold text-[#000066]"
+                    />
+                  </label>
+                </div>
+              )}
             </div>
           )}
           {family === 'csi300_vol_rv' && (
@@ -2325,6 +2529,7 @@ const QisView: React.FC = () => {
                     onClick={(state) => {
                       const label = (state as { activeLabel?: string | number } | undefined)?.activeLabel;
                       if ((isVolRv || isHomFamily) && label != null) setLedgerChartDate(String(label));
+                      if (isAutocall && label != null) setAcInspectDate(String(label));
                     }}
                   >
                     <CartesianGrid strokeDasharray="3 3" stroke="#e2e8f0" />
@@ -2335,7 +2540,7 @@ const QisView: React.FC = () => {
                       domain={win.yDomain ?? ['auto', 'auto']}
                       allowDataOverflow={!!win.yDomain}
                     />
-                    {!isVolRv && !isBasket && (
+                    {!isVolRv && !isBasket && !isAutocall && (
                       <YAxis yAxisId="sos" orientation="right" tick={{ fontSize: 9 }} domain={['auto', 'auto']} />
                     )}
                     <Tooltip contentStyle={{ fontSize: 11 }} />
@@ -2344,7 +2549,15 @@ const QisView: React.FC = () => {
                       yAxisId="nav"
                       type="monotone"
                       dataKey="nav"
-                      name={isVolRv ? 'Step3 dynamic L' : isBasket ? 'Basket NAV' : 'NAV multiple'}
+                      name={
+                        isVolRv
+                          ? 'Step3 dynamic L'
+                          : isBasket
+                            ? 'Basket NAV'
+                            : isAutocall
+                              ? 'Autocall NAV'
+                              : 'NAV multiple'
+                      }
                       stroke={isVolRv ? VOL_RV_CHART.step3 : CHART.nav}
                       dot={false}
                       strokeWidth={2}
@@ -2387,7 +2600,7 @@ const QisView: React.FC = () => {
                         strokeDasharray="4 3"
                       />
                     )}
-                    {!isVolRv && !isBasket && (
+                    {!isVolRv && !isBasket && !isAutocall && (
                       <>
                         <Line yAxisId="sos" type="monotone" dataKey="sos" name={sosLabel} stroke={CHART.spread} dot={false} strokeWidth={1} strokeOpacity={0.55} />
                         <Line yAxisId="sos" type="monotone" dataKey="long_pt" name="Long" stroke={CHART.long} strokeWidth={0} dot={markerDot(CHART.long)} activeDot={false} legendType="circle" connectNulls={false} isAnimationActive={false} />
@@ -2449,6 +2662,23 @@ const QisView: React.FC = () => {
           )}
 
           {isHomFamily && data?.hom && <HomQisPanel data={data} />}
+          {isAutocall && data && (data.citic || data.merqube) && (
+            <AutocallableSnowballPanel data={data} strategyType={acStrategyType} />
+          )}
+          {isAutocall && (
+            <AutocallableSnowballInspector
+              chartDate={acInspectDate}
+              strategyType={acStrategyType}
+              params={{
+                market: acMarket,
+                universe: acUniverse,
+                preset: acPreset,
+                vol_target: acVolTarget,
+                deduction_pa: acDeduction,
+                coupon_barrier: acCouponBarrier,
+              }}
+            />
+          )}
 
           {isBasket && data.basket && (
             <>

@@ -1,4 +1,4 @@
-import { FetchRetryOpts, _asRetryOpts, getJsonWithRetry } from './http';
+import { FetchRetryOpts, _asRetryOpts, getJson, getJsonWithRetry, postJson } from './http';
 
 export interface QisStrategyInfo {
   id: string;
@@ -310,6 +310,115 @@ export interface QisPnLContribution {
   residual_pct: number | null;
 }
 
+export type QisAutocallStrategyType = 'citic' | 'merqube_caie';
+export type QisAutocallMarket = 'CN' | 'US';
+export type QisAutocallUniverse = 'CN-300' | 'CN-500' | 'US-ES' | 'US-NQ' | string;
+
+export interface QisAutocallParams {
+  strategy_type?: QisAutocallStrategyType;
+  market?: QisAutocallMarket | string;
+  universe?: QisAutocallUniverse;
+  start?: string;
+  end?: string;
+  refresh?: boolean;
+  preset?: number;
+  compare_presets?: boolean;
+  max_weight?: number;
+  lock_threshold?: number;
+  upper_cap?: number;
+  lower_floor?: number;
+  vol_target?: number;
+  max_exposure?: number;
+  deduction_pa?: number;
+  coupon_barrier?: number;
+  ki_barrier?: number;
+  ko_barrier?: number;
+  obs_freq?: 'monthly' | 'annual' | string;
+  n_paths_coupon?: number;
+  params?: Record<string, unknown>;
+}
+
+export interface QisCiticDiagnostics {
+  preset_navs?: Record<string, { d: string; nav: number }[]>;
+  preset_metrics?: Record<string, Record<string, QisMetrics>>;
+  weight_series?: { d: string; w: number; w_target?: number; nav?: number }[];
+  rebalance_quantiles?: Record<string, number>;
+  factor_attribution?: {
+    curves?: { d: string; vol: number; basis: number; rate: number; nav?: number }[];
+    yearly?: { year: number | string; vol_pnl: number; basis_pnl: number; rate_pnl: number }[];
+  };
+  inspect_index?: Record<
+    string,
+    { fut_code: string; action: string; w_exec: number; w_target: number; dw: number }
+  >;
+  blotter_sample?: Record<string, unknown>[];
+}
+
+export interface QisMerqubeDiagnostics {
+  layer1?: {
+    nav?: {
+      d: string;
+      mquslva: number;
+      spot: number;
+      leverage: number;
+      decrement_drag: number;
+    }[];
+  };
+  layer2?: {
+    coupon_path?: { d: string; coupon_pa: number; batch_id: number }[];
+    payoff_schema?: Record<string, unknown>;
+  };
+  layer3?: {
+    scatter?: {
+      batch_id: number;
+      remaining_years: number;
+      mtm_pct: number;
+      status: string;
+      coupon_pa: number;
+      start: string;
+    }[];
+    trs?: {
+      receive_leg: number;
+      pay_leg: number;
+      net_mtm_pct: number;
+      series?: { d: string; receive: number; pay: number; net_mtm_pct: number }[];
+    };
+  };
+  lineage_kpis?: {
+    avg_coupon_pa?: number;
+    avg_tenure_years?: number;
+    coupon_success_rate?: number;
+    principal_preserve_rate?: number;
+    ki_breach_rate?: number;
+    n_batches?: number;
+    n_live?: number;
+  };
+  roll_12m_hist?: { x0: number; x1: number; n: number; tail?: boolean }[];
+  compare_nav?: { d: string; caie: number; mqautocl: number; spot: number; l1: number }[];
+}
+
+export interface QisAutocallInspectResponse {
+  date: string;
+  strategy_type: string;
+  market: string;
+  universe: string;
+  fut_code?: string;
+  action?: string;
+  w_target?: number;
+  w_exec?: number;
+  dw?: number;
+  sigma_6m?: number;
+  repo_q?: number;
+  rate?: number;
+  spot?: number;
+  front_settle?: number;
+  tranches?: Record<string, unknown>[];
+  layer1?: Record<string, unknown>;
+  scatter?: QisMerqubeDiagnostics['layer3'] extends { scatter?: infer S } ? S : unknown;
+  trs?: Record<string, unknown>;
+  n_live?: number;
+}
+
 export interface QisBacktestResponse {
   strategy_id: string;
   strategy_name: string;
@@ -363,6 +472,10 @@ export interface QisBacktestResponse {
   };
   /** Higher-order moment diagnostics (Long Skew / Short Kurt / …). */
   hom?: QisHomDiagnostics;
+  /** CITIC 波动生息 deep-dive block. */
+  citic?: QisCiticDiagnostics;
+  /** MerQube / CAIE 三层阶梯 deep-dive block. */
+  merqube?: QisMerqubeDiagnostics;
   /** Result-store reuse: hit=true means engine was skipped. */
   _cache?: {
     hit: boolean;
@@ -655,4 +768,65 @@ export function qisHoldingsExcelUrl(
   }
   q.set('persist', 'true');
   return `/api/v1/qis/backtest/${encodeURIComponent(strategyId)}/holdings.xlsx?${q}`;
+}
+
+export async function fetchAutocallSnowballRun(
+  body: QisAutocallParams,
+  signal?: AbortSignal,
+): Promise<QisBacktestResponse> {
+  const { params: nested, ...rest } = body;
+  const payload = {
+    ...rest,
+    ...(nested || {}),
+    params: {
+      ...(nested || {}),
+      preset: rest.preset ?? (nested as { preset?: number } | undefined)?.preset,
+      compare_presets: rest.compare_presets,
+      vol_target: rest.vol_target,
+      max_exposure: rest.max_exposure,
+      deduction_pa: rest.deduction_pa,
+      coupon_barrier: rest.coupon_barrier,
+      ki_barrier: rest.ki_barrier,
+      ko_barrier: rest.ko_barrier,
+      obs_freq: rest.obs_freq,
+      n_paths_coupon: rest.n_paths_coupon,
+      max_weight: rest.max_weight,
+      lock_threshold: rest.lock_threshold,
+      upper_cap: rest.upper_cap,
+      lower_floor: rest.lower_floor,
+    },
+  };
+  return postJson<QisBacktestResponse>('/api/v1/qis/autocall-snowball/run', payload, signal);
+}
+
+export async function fetchAutocallSnowballInspect(
+  args: {
+    date: string;
+    strategy_type?: QisAutocallStrategyType | string;
+    market?: string;
+    universe?: string;
+    start?: string;
+    end?: string;
+    preset?: number;
+    vol_target?: number;
+    deduction_pa?: number;
+    coupon_barrier?: number;
+  },
+  signal?: AbortSignal,
+): Promise<QisAutocallInspectResponse> {
+  const q = new URLSearchParams();
+  q.set('date', args.date);
+  if (args.strategy_type) q.set('strategy_type', String(args.strategy_type));
+  if (args.market) q.set('market', String(args.market));
+  if (args.universe) q.set('universe', String(args.universe));
+  if (args.start) q.set('start', args.start);
+  if (args.end) q.set('end', args.end);
+  if (args.preset != null) q.set('preset', String(args.preset));
+  if (args.vol_target != null) q.set('vol_target', String(args.vol_target));
+  if (args.deduction_pa != null) q.set('deduction_pa', String(args.deduction_pa));
+  if (args.coupon_barrier != null) q.set('coupon_barrier', String(args.coupon_barrier));
+  return getJson<QisAutocallInspectResponse>(
+    `/api/v1/qis/autocall-snowball/inspect-date?${q}`,
+    signal,
+  );
 }
