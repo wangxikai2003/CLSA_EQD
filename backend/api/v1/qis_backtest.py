@@ -5,7 +5,7 @@ import io
 from typing import Any, Dict, List, Optional
 
 import pandas as pd
-from fastapi import APIRouter, HTTPException, Query
+from fastapi import APIRouter, Body, HTTPException, Query
 from fastapi.responses import StreamingResponse
 
 from api.v1 import synth_tenors as st
@@ -365,6 +365,107 @@ def run_cross_calendar_carry(
         raise HTTPException(503, str(e)) from e
 
 
+def _ensure_autocall_snowball(
+    *,
+    strategy_type: str,
+    market: str,
+    universe: str,
+    src: str,
+    refresh: bool,
+    start: Optional[str] = None,
+    end: Optional[str] = None,
+    params: Optional[Dict[str, Any]] = None,
+) -> Dict[str, Any]:
+    from api.v1 import qis_results_store as qrs
+    from engine.autocall_snowball_strategy import (
+        CACHE_SIDE,
+        CACHE_SPREAD,
+        autocall_cache_sig,
+        cache_tenor_for,
+        run_autocall_snowball,
+        strategy_id_for,
+    )
+
+    sid = strategy_id_for(strategy_type)
+    mkt = (market or "CN").upper()
+    uni = universe or ("" if mkt == "CN" else "ES")
+    p = dict(params or {})
+    if start:
+        p.setdefault("_start", start)
+    if end:
+        p.setdefault("_end", end)
+    sig = autocall_cache_sig(strategy_type, mkt, uni, p)
+    tenor = cache_tenor_for(mkt, uni)
+    mem_key = (sid, 252, src, _INITIAL_NAV, tenor, CACHE_SIDE, CACHE_SPREAD, sig)
+    if not refresh:
+        hit = qrs.get_cached(
+            sid,
+            252,
+            _INITIAL_NAV,
+            src,
+            tenor_pair=tenor,
+            side_mode=CACHE_SIDE,
+            spread_mode=CACHE_SPREAD,
+            signal_mode=sig,
+        )
+        if hit is not None:
+            return hit
+        mem = _cache.get("autocall_map") or {}
+        if mem_key in mem:
+            return qrs.attach_cache_meta(
+                mem[mem_key],
+                hit=True,
+                source="memory",
+                source_key=src,
+                tenor_pair=tenor,
+                side_mode=CACHE_SIDE,
+                spread_mode=CACHE_SPREAD,
+                signal_mode=sig,
+            )
+    try:
+        payload = run_autocall_snowball(
+            strategy_type=strategy_type,
+            market=mkt,
+            universe=uni,
+            start=start,
+            end=end,
+            params=params,
+        )
+    except FileNotFoundError as e:
+        raise HTTPException(503, str(e)) from e
+    except ValueError as e:
+        raise HTTPException(400, str(e)) from e
+    except Exception as e:
+        raise HTTPException(500, f"autocall_snowball failed: {e}") from e
+
+    qrs.put_cached(
+        sid,
+        252,
+        _INITIAL_NAV,
+        src,
+        payload,
+        tenor_pair=tenor,
+        side_mode=CACHE_SIDE,
+        spread_mode=CACHE_SPREAD,
+        signal_mode=sig,
+    )
+    clean = {k: v for k, v in payload.items() if not str(k).startswith("_")}
+    mem = _cache.get("autocall_map") or {}
+    mem[mem_key] = clean
+    _cache["autocall_map"] = mem
+    return qrs.attach_cache_meta(
+        payload,
+        hit=False,
+        source="miss",
+        source_key=src,
+        persisted=True,
+        tenor_pair=tenor,
+        side_mode=CACHE_SIDE,
+        spread_mode=CACHE_SPREAD,
+        signal_mode=sig,
+    )
+
+
 @router.get("/strategies")
 def list_strategies():
     from engine.calendar_vol_strategy import (
@@ -589,6 +690,39 @@ def list_strategies():
                     "signals": [],
                     "vol_rv_assets": ["300", "50", "1000"],
                     "include_carry": False,
+                },
+            },
+            {
+                "id": "autocall_snowball_citic",
+                "name": "Autocallable Snowball — CITIC",
+                "status": "live",
+                "blurb": (
+                    "CITIC 波动生息: N=10 tranche BS-delta futures replication; "
+                    "±10% daily rebalance cap; presets 1~5; CN IF/IC + US ES/NQ"
+                ),
+                "family": "autocallable_snowball",
+                "strategy_type": "citic",
+                "markets": ["CN", "US"],
+                "universes": ["CN-300", "CN-500", "US-ES", "US-NQ"],
+                "defaults": {"market": "CN", "universe": "CN-300", "preset": 1},
+            },
+            {
+                "id": "autocall_snowball_merqube",
+                "name": "Autocallable Snowball — MerQube/CAIE",
+                "status": "live",
+                "blurb": (
+                    "MerQube Vol Advantage + weekly laddered Phoenix autocalls + CAIE TRS book; "
+                    "6% daily decrement; CN/US"
+                ),
+                "family": "autocallable_snowball",
+                "strategy_type": "merqube_caie",
+                "markets": ["CN", "US"],
+                "universes": ["CN-300", "CN-500", "US-ES", "US-NQ"],
+                "defaults": {
+                    "market": "US",
+                    "universe": "US-ES",
+                    "vol_target": 0.35,
+                    "deduction_pa": 0.06,
                 },
             },
         ],
@@ -1161,7 +1295,115 @@ def backtest(
             signal_mode=sig,
         )
 
+    if strategy_id in ("autocall_snowball_citic", "autocall_snowball_merqube"):
+        stype = "citic" if strategy_id.endswith("citic") else "merqube_caie"
+        # Prefer dedicated universe keys (CN-300 / US-ES); fall back to market defaults.
+        uni_raw = str(universe or "").strip()
+        if uni_raw.upper() in ("CN", "US"):
+            mkt, uni_key = uni_raw.upper(), ""
+        elif uni_raw.startswith("CN") or uni_raw.startswith("US"):
+            mkt = "CN" if uni_raw.startswith("CN") else "US"
+            uni_key = uni_raw
+        else:
+            mkt = "CN" if stype == "citic" else "US"
+            uni_key = uni_raw
+        return _ensure_autocall_snowball(
+            strategy_type=stype,
+            market=mkt,
+            universe=uni_key,
+            src=src,
+            refresh=bool(refresh),
+            params={"preset": 1, "compare_presets": True} if stype == "citic" else {"n_paths_coupon": 200},
+        )
+
     raise HTTPException(404, f"Unknown strategy: {strategy_id}")
+
+
+@router.post("/autocall-snowball/run")
+def autocall_snowball_run(body: Dict[str, Any] = Body(default_factory=dict)):
+    """Run CITIC or MerQube/CAIE autocallable snowball QIS backtest."""
+    from api.v1 import qis_results_store as qrs
+
+    db = st._equity_db()
+    spot = next((p for p in st._SPOT_CANDIDATES if p.exists()), None)
+    src = qrs.source_key(db, spot)
+    body = body or {}
+    strategy_type = str(body.get("strategy_type") or "citic")
+    market = str(body.get("market") or "CN")
+    universe = str(body.get("universe") or "")
+    start = body.get("start")
+    end = body.get("end")
+    refresh = bool(body.get("refresh") or False)
+    params = body.get("params") if isinstance(body.get("params"), dict) else {}
+    # Flatten top-level overrides into params
+    for k in (
+        "preset",
+        "compare_presets",
+        "max_weight",
+        "lock_threshold",
+        "upper_cap",
+        "lower_floor",
+        "vol_target",
+        "max_exposure",
+        "deduction_pa",
+        "coupon_barrier",
+        "ki_barrier",
+        "ko_barrier",
+        "obs_freq",
+        "n_paths_coupon",
+    ):
+        if k in body and body[k] is not None and k not in params:
+            params[k] = body[k]
+    return _ensure_autocall_snowball(
+        strategy_type=strategy_type,
+        market=market,
+        universe=universe,
+        src=src,
+        refresh=refresh,
+        start=str(start) if start else None,
+        end=str(end) if end else None,
+        params=params,
+    )
+
+
+@router.get("/autocall-snowball/inspect-date")
+def autocall_snowball_inspect_date(
+    date: str = Query(..., description="Trade date YYYY-MM-DD"),
+    strategy_type: str = Query("citic"),
+    market: str = Query("CN"),
+    universe: str = Query(""),
+    start: Optional[str] = Query(None),
+    end: Optional[str] = Query(None),
+    preset: int = Query(1, ge=1, le=5),
+    vol_target: Optional[float] = Query(None),
+    deduction_pa: Optional[float] = Query(None),
+    coupon_barrier: Optional[float] = Query(None),
+):
+    from engine.autocall_snowball_strategy import inspect_autocall_date
+
+    params: Dict[str, Any] = {"preset": int(preset), "compare_presets": False}
+    if vol_target is not None:
+        params["vol_target"] = float(vol_target)
+    if deduction_pa is not None:
+        params["deduction_pa"] = float(deduction_pa)
+    if coupon_barrier is not None:
+        params["coupon_barrier"] = float(coupon_barrier)
+    try:
+        return inspect_autocall_date(
+            strategy_type=strategy_type,
+            market=market,
+            universe=universe or None,
+            date=date,
+            start=start,
+            end=end,
+            params=params,
+        )
+    except FileNotFoundError as e:
+        raise HTTPException(503, str(e)) from e
+    except ValueError as e:
+        raise HTTPException(400, str(e)) from e
+    except Exception as e:
+        raise HTTPException(500, f"inspect failed: {e}") from e
 
 
 @router.get("/cache")
