@@ -31,9 +31,11 @@ from earnings_term_structure.wls_strip import (
 from earnings_term_structure.earnings_vrp_backtest import (
     BacktestConfig,
     build_ie_trajectory,
+    build_post_event_crush,
     generate_vrp_report,
     is_inverted_ok_status,
     observation_offsets_to_t0,
+    resolve_crush_anchor_expiry,
 )
 from earnings_term_structure.effective_variance_time import TradingCalendar
 from earnings_term_structure.wls_strip import TermStructureResult
@@ -350,3 +352,57 @@ def test_build_ie_trajectory_uses_anchor_and_marks_missing_quotes():
     assert traj[-1]["status"] == "OK"
     assert all(p["status"] == "NO_OPTIONS_ON_OBS" for p in traj[:-1])
     assert BacktestConfig().lookback_obs_days == 21
+
+
+def test_resolve_crush_anchor_prefers_durable_post_event_expiry():
+    # Next-day weekly skipped when t0 given; prefer ≥5 calendar days of life.
+    exp = resolve_crush_anchor_expiry(
+        t0=date(2025, 1, 10),
+        min_calendar_days=5,
+        curve_points=[
+            {"expiration": "2025-01-10", "t_eff": 0.002, "d_vector": [0]},
+            {"expiration": "2025-01-11", "t_eff": 0.004, "d_vector": [1]},
+            {"expiration": "2025-01-17", "t_eff": 0.03, "d_vector": [1]},
+            {"expiration": "2025-01-24", "t_eff": 0.05, "d_vector": [1]},
+        ],
+    )
+    assert exp == date(2025, 1, 17)
+    # Without t0, still take front post-event.
+    assert resolve_crush_anchor_expiry(
+        curve_points=[
+            {"expiration": "2025-01-11", "t_eff": 0.004, "d_vector": [1]},
+            {"expiration": "2025-01-17", "t_eff": 0.03, "d_vector": [1]},
+        ]
+    ) == date(2025, 1, 11)
+    assert resolve_crush_anchor_expiry(exp_T1="2025-02-21") == date(2025, 2, 21)
+
+
+def test_build_post_event_crush_marks_missing_anchor_and_spans_offsets():
+    cal = TradingCalendar.build(date(2025, 1, 2), date(2025, 2, 28))
+    t0 = date(2025, 2, 14)
+    while not cal.is_trading_day(t0):
+        t0 = cal.prev_trading_day(t0)
+    prices = pd.DataFrame(
+        [
+            {"quote_date": t0, "ticker": "AAA", "close": 100.0, "adj_close": 100.0},
+        ]
+    )
+    crush = build_post_event_crush(
+        options_df=pd.DataFrame(
+            columns=["quote_date", "ticker", "expiration", "iv", "strike", "option_type", "bid", "ask", "mid"]
+        ),
+        prices=prices,
+        calendar=cal,
+        ticker="AAA",
+        t0=t0,
+        ead_date=t0,
+        anchor_expiration=None,
+        rates_df=None,
+        atm_config=None,
+        lookforward_obs_days=3,
+        lookback_pre_days=1,
+    )
+    assert crush
+    assert crush[0]["offset"] <= 0
+    assert crush[-1]["offset"] >= 0
+    assert all(p["status"] == "NO_ANCHOR_EXPIRY" for p in crush)

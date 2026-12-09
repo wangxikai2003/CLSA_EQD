@@ -35,3 +35,6 @@ data/synth_tenors_cache.json.gz
 
 # Earnings IE trajectory rebuild intermediates
 research/earnings_term_structure/data/_traj_chunks/
+
+# Post-event crush enrich intermediates
+research/earnings_term_structure/data/_crush_chunks/

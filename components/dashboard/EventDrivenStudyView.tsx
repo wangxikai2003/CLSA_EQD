@@ -57,6 +57,16 @@ interface IeTrajectoryPoint {
   status?: string | null;
 }
 
+interface PostEventCrushPoint {
+  offset: number;
+  obs_date: string;
+  expiration?: string | null;
+  atm_iv?: number | null;
+  atm_iv_rel?: number | null;
+  atm_iv_t0?: number | null;
+  status?: string | null;
+}
+
 interface PanelRow {
   ticker: string;
   ead_date: string;
@@ -80,6 +90,8 @@ interface PanelRow {
   upcoming_eads?: string[];
   curve_points?: CurvePoint[];
   ie_trajectory?: IeTrajectoryPoint[];
+  post_event_crush?: PostEventCrushPoint[];
+  crush_anchor_expiration?: string | null;
   hist_re_mean?: number | null;
   hist_re_median?: number | null;
   s0?: number | null;
@@ -88,6 +100,7 @@ interface PanelRow {
   T1?: number | null;
   s_daily_1d?: number | null;
   event_vol_5s?: number | null;
+  exp_T1?: string | null;
   bridge?: Bridge | null;
 }
 
@@ -414,14 +427,56 @@ const EventDrivenStudyView: React.FC = () => {
       });
   }, [okRows, ticker, selectedEvent]);
 
+  const erpFocusTicker = useMemo(() => {
+    if (ticker !== 'ALL') return ticker;
+    return selectedEvent?.ticker || okRows[0]?.ticker || null;
+  }, [ticker, selectedEvent, okRows]);
+
   const erpBars = useMemo(() => {
-    const rows = [...okRows].sort((a, b) => String(a.ead_date).localeCompare(String(b.ead_date)));
-    return rows.map((r) => ({
-      d: String(r.ead_date).slice(0, 10),
-      erp: 100 * (r.earning_risk_premium as number),
-      ticker: r.ticker,
-    }));
-  }, [okRows]);
+    // Scope to one ticker — ALL mixed EADs collided on the date axis (the bug).
+    const rows = okRows
+      .filter((r) => !erpFocusTicker || r.ticker === erpFocusTicker)
+      .sort((a, b) => String(a.ead_date).localeCompare(String(b.ead_date)));
+    return rows.map((r) => {
+      const ead = String(r.ead_date).slice(0, 10);
+      const ie = r.implied_earning_move;
+      const re = r.realised_earning_move;
+      const erp =
+        r.earning_risk_premium != null && Number.isFinite(r.earning_risk_premium)
+          ? 100 * (r.earning_risk_premium as number)
+          : ie != null && re != null && Number.isFinite(ie) && Number.isFinite(re)
+            ? 100 * ((ie as number) - (re as number))
+            : NaN;
+      return {
+        key: `${r.ticker}|${ead}`,
+        label: ead.slice(5), // MM-DD
+        ead,
+        ticker: r.ticker,
+        erp,
+        ie: ie != null && Number.isFinite(ie) ? 100 * (ie as number) : null,
+        re: re != null && Number.isFinite(re) ? 100 * (re as number) : null,
+        selected:
+          selectedEvent != null &&
+          r.ticker === selectedEvent.ticker &&
+          ead === String(selectedEvent.ead_date).slice(0, 10),
+      };
+    });
+  }, [okRows, erpFocusTicker, selectedEvent]);
+
+  const postEventCrush = useMemo(() => {
+    const pts = selectedEvent?.post_event_crush || [];
+    return [...pts]
+      .filter((p) => Number.isFinite(p.offset))
+      .sort((a, b) => a.offset - b.offset)
+      .map((p) => ({
+        offset: p.offset,
+        obs: String(p.obs_date || '').slice(0, 10),
+        atm: p.atm_iv != null && Number.isFinite(p.atm_iv) ? 100 * p.atm_iv : null,
+        rel: p.atm_iv_rel != null && Number.isFinite(p.atm_iv_rel) ? 100 * p.atm_iv_rel : null,
+        exp: p.expiration ? String(p.expiration).slice(0, 10) : '',
+        status: p.status || '',
+      }));
+  }, [selectedEvent]);
 
   const curveSeries = useMemo(() => {
     const pts = selectedEvent?.curve_points || [];
@@ -1153,31 +1208,178 @@ const EventDrivenStudyView: React.FC = () => {
             )}
           </ChartCard>
 
-          <ChartCard title="ERP (IE − RE) over time" note="X=EAD · Y=ERP %">
-            <ResponsiveContainer width="100%" height="100%">
-              <BarChart data={erpBars} margin={{ top: 20, right: 12, left: 8, bottom: 28 }}>
-                <CartesianGrid strokeDasharray="3 3" stroke="#e2e8f0" />
-                <XAxis
-                  dataKey="d"
-                  tick={{ fontSize: 10, fill: AXIS }}
-                  minTickGap={28}
-                  label={{ value: 'Earnings date', position: 'insideBottom', offset: -12, fontSize: 11, fill: AXIS, fontWeight: 600 }}
-                />
-                <YAxis
-                  tick={{ fontSize: 10, fill: AXIS }}
-                  width={44}
-                  unit="%"
-                  label={{ value: 'ERP %', angle: -90, position: 'insideLeft', offset: 4, fontSize: 11, fill: AXIS, fontWeight: 600 }}
-                />
-                <Tooltip contentStyle={{ fontSize: 11 }} />
-                <ReferenceLine y={0} stroke={MUTED} />
-                <Bar dataKey="erp" name="ERP %" maxBarSize={14} radius={[2, 2, 0, 0]}>
-                  {erpBars.map((d, i) => (
-                    <Cell key={i} fill={d.erp >= 0 ? NAVY : ROSE} />
-                  ))}
-                </Bar>
-              </BarChart>
-            </ResponsiveContainer>
+          <ChartCard
+            title={`ERP (IE − RE) · ${erpFocusTicker || '—'}`}
+            note="One ticker · click bar to select · navy ERP≥0"
+          >
+            {erpBars.length ? (
+              <ResponsiveContainer width="100%" height="100%">
+                <BarChart data={erpBars} margin={{ top: 20, right: 12, left: 8, bottom: 36 }}>
+                  <CartesianGrid strokeDasharray="3 3" stroke="#e2e8f0" />
+                  <XAxis
+                    dataKey="label"
+                    tick={{ fontSize: 10, fill: AXIS }}
+                    minTickGap={12}
+                    label={{
+                      value: `${erpFocusTicker || ''} earnings date (MM-DD)`,
+                      position: 'insideBottom',
+                      offset: -18,
+                      fontSize: 11,
+                      fill: AXIS,
+                      fontWeight: 600,
+                    }}
+                  />
+                  <YAxis
+                    tick={{ fontSize: 10, fill: AXIS }}
+                    width={44}
+                    unit="%"
+                    label={{ value: 'ERP %', angle: -90, position: 'insideLeft', offset: 4, fontSize: 11, fill: AXIS, fontWeight: 600 }}
+                  />
+                  <Tooltip
+                    contentStyle={{ fontSize: 11 }}
+                    formatter={(v: number, name: string) => [
+                      v == null || !Number.isFinite(v) ? '—' : `${Number(v).toFixed(2)}%`,
+                      name,
+                    ]}
+                    labelFormatter={(_, p) => {
+                      const row = p?.[0]?.payload;
+                      return row ? `${row.ticker} · ${row.ead}` : '';
+                    }}
+                  />
+                  <ReferenceLine y={0} stroke={MUTED} />
+                  <Bar
+                    dataKey="erp"
+                    name="ERP %"
+                    maxBarSize={18}
+                    radius={[2, 2, 0, 0]}
+                    cursor="pointer"
+                    onClick={(data) => {
+                      const row = (data as { payload?: { key?: string } })?.payload;
+                      if (row?.key) setSelectedKey(row.key);
+                    }}
+                  >
+                    {erpBars.map((d) => (
+                      <Cell
+                        key={d.key}
+                        fill={d.selected ? GOLD : Number.isFinite(d.erp) && d.erp >= 0 ? NAVY : ROSE}
+                        stroke={d.selected ? NAVY : undefined}
+                        strokeWidth={d.selected ? 1.5 : 0}
+                      />
+                    ))}
+                  </Bar>
+                </BarChart>
+              </ResponsiveContainer>
+            ) : (
+              <div className="h-full flex items-center justify-center text-xs text-slate-400">
+                No ERP rows for {erpFocusTicker || 'selection'}
+              </div>
+            )}
+          </ChartCard>
+
+          <ChartCard
+            tall
+            title={`Post-event Crush · ${selectedEvent ? `${selectedEvent.ticker} ${String(selectedEvent.ead_date).slice(0, 10)}` : '—'}`}
+            note={
+              selectedEvent?.crush_anchor_expiration
+                ? `Straddle exp ${String(selectedEvent.crush_anchor_expiration).slice(0, 10)} · ATM & vs t0`
+                : 'Fixed post-event expiry ATM around t0'
+            }
+          >
+            {postEventCrush.length ? (
+              <ResponsiveContainer width="100%" height="100%">
+                <ComposedChart data={postEventCrush} margin={{ top: 20, right: 48, left: 8, bottom: 28 }}>
+                  <CartesianGrid strokeDasharray="3 3" stroke="#e2e8f0" />
+                  <XAxis
+                    dataKey="offset"
+                    type="number"
+                    domain={['dataMin', 'dataMax']}
+                    tick={{ fontSize: 10, fill: AXIS }}
+                    label={{
+                      value: 'Trading days from t0 (0=t0, >0 post-event)',
+                      position: 'insideBottom',
+                      offset: -12,
+                      fontSize: 11,
+                      fill: AXIS,
+                      fontWeight: 600,
+                    }}
+                  />
+                  <YAxis
+                    yAxisId="atm"
+                    tick={{ fontSize: 10, fill: AXIS }}
+                    unit="%"
+                    width={48}
+                    label={{
+                      value: 'Straddle ATM %',
+                      angle: -90,
+                      position: 'insideLeft',
+                      offset: 4,
+                      fontSize: 11,
+                      fill: AXIS,
+                      fontWeight: 600,
+                    }}
+                  />
+                  <YAxis
+                    yAxisId="rel"
+                    orientation="right"
+                    tick={{ fontSize: 10, fill: SLATE }}
+                    unit="%"
+                    width={48}
+                    label={{
+                      value: 'ATM / ATM(t0) %',
+                      angle: 90,
+                      position: 'insideRight',
+                      offset: 4,
+                      fontSize: 11,
+                      fill: SLATE,
+                      fontWeight: 600,
+                    }}
+                  />
+                  <Tooltip
+                    contentStyle={{ fontSize: 11 }}
+                    formatter={(v: number, name: string) => [
+                      v == null || !Number.isFinite(v) ? '—' : `${Number(v).toFixed(2)}%`,
+                      name,
+                    ]}
+                    labelFormatter={(_, p) => {
+                      const row = p?.[0]?.payload;
+                      return row
+                        ? `offset=${row.offset} · ${row.obs}${row.exp ? ` · exp ${row.exp}` : ''}${
+                            row.status ? ` · ${row.status}` : ''
+                          }`
+                        : '';
+                    }}
+                  />
+                  <Legend verticalAlign="top" align="right" height={22} wrapperStyle={{ fontSize: 10 }} />
+                  <ReferenceLine yAxisId="atm" x={0} stroke={MUTED} strokeDasharray="3 3" />
+                  <ReferenceLine yAxisId="rel" y={100} stroke={GOLD} strokeDasharray="2 4" />
+                  <Line
+                    yAxisId="atm"
+                    type="monotone"
+                    dataKey="atm"
+                    name="Straddle ATM %"
+                    stroke={NAVY}
+                    strokeWidth={2.2}
+                    connectNulls={false}
+                    dot={{ r: 3.5, fill: GOLD, stroke: NAVY }}
+                  />
+                  <Line
+                    yAxisId="rel"
+                    type="monotone"
+                    dataKey="rel"
+                    name="ATM / t0 %"
+                    stroke={SLATE}
+                    strokeDasharray="5 4"
+                    strokeWidth={1.6}
+                    connectNulls={false}
+                    dot={false}
+                  />
+                </ComposedChart>
+              </ResponsiveContainer>
+            ) : (
+              <div className="h-full flex items-center justify-center text-xs text-slate-400">
+                No post_event_crush for selection — enrich payload to populate
+              </div>
+            )}
           </ChartCard>
 
           <div className="bg-white border border-slate-200 rounded-lg p-3 shadow-sm space-y-2">

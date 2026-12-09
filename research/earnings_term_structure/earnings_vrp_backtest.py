@@ -11,7 +11,12 @@ import numpy as np
 import pandas as pd
 
 from .adapters import normalize_events, normalize_stock_panel, normalize_wrds_options
-from .atm_term_structure import ATMConfig
+from .atm_term_structure import (
+    ATMConfig,
+    implied_forward,
+    lookup_rate,
+    synthetic_atm_variance,
+)
 from .earnings_alignment import (
     AlignedEvent,
     AlignmentConfig,
@@ -377,6 +382,210 @@ def build_ie_trajectory(
     return traj
 
 
+def resolve_crush_anchor_expiry(
+    *,
+    diagnostics: dict[str, Any] | None = None,
+    curve_points: list[dict[str, Any]] | None = None,
+    exp_T1: Any | None = None,
+    t0: date | None = None,
+    min_calendar_days: int = 5,
+) -> date | None:
+    """Pick a post-event expiry for the crush path.
+
+    Prefer the front post-event contract that still has ``min_calendar_days`` of
+    life after ``t0`` so the post-event window is observable (avoid next-day
+    weeklies that expire before crush can show). Fall back to exp_T1 / front post.
+    """
+    diag = diagnostics or {}
+    pts = list(curve_points or diag.get("curve_points") or [])
+    post: list[tuple[float, date]] = []
+    for p in pts:
+        dv = p.get("d_vector")
+        if dv is None:
+            d_flag = int(p.get("D") or 0)
+        else:
+            try:
+                d_flag = int(dv[0]) if len(dv) else 0
+            except Exception:
+                d_flag = 0
+        if d_flag < 1:
+            continue
+        try:
+            exp = _as_date(p["expiration"])
+            t_eff = float(p.get("t_eff") or 0.0)
+        except Exception:
+            continue
+        post.append((t_eff, exp))
+
+    t0_d = _as_date(t0) if t0 is not None else None
+    if post:
+        post.sort(key=lambda x: (x[0], x[1]))
+        if t0_d is not None and min_calendar_days > 0:
+            durable = [
+                (t, e)
+                for t, e in post
+                if (e - t0_d).days >= int(min_calendar_days)
+            ]
+            if durable:
+                return durable[0][1]
+        return post[0][1]
+
+    # Fallback: explicit T1 / bridge when curve_points absent.
+    candidates = [exp_T1, diag.get("exp_T1")]
+    bridge = diag.get("bridge")
+    if isinstance(bridge, dict):
+        candidates.append(bridge.get("exp_T1"))
+    for raw in candidates:
+        if raw is None or str(raw) in {"", "None", "nan", "NaT"}:
+            continue
+        try:
+            return _as_date(raw)
+        except Exception:
+            continue
+    return None
+
+
+def _atm_iv_on_expiry(
+    *,
+    options_df: pd.DataFrame,
+    ticker: str,
+    quote_date: date,
+    expiration: date,
+    spot: float,
+    calendar: TradingCalendar,
+    rates_df: pd.DataFrame | None,
+    atm_config: ATMConfig | None,
+    ex_div_date: date | None,
+) -> tuple[float, str]:
+    """ATM IV for one fixed expiration on ``quote_date``."""
+    qd = _as_date(quote_date)
+    exp = _as_date(expiration)
+    if qd > exp:
+        return float("nan"), "EXPIRED"
+    opt = options_df
+    if len(opt) and not isinstance(opt["quote_date"].iloc[0], date):
+        opt = opt.copy()
+        opt["quote_date"] = pd.to_datetime(opt["quote_date"]).dt.date
+        opt["expiration"] = pd.to_datetime(opt["expiration"]).dt.date
+    snap = opt.loc[
+        (opt["quote_date"] == qd)
+        & (opt["ticker"].astype(str).str.upper() == str(ticker).upper())
+        & (opt["expiration"] == exp)
+    ]
+    if snap.empty:
+        return float("nan"), "NO_OPTIONS_ON_OBS"
+    if not (np.isfinite(spot) and spot > 0):
+        return float("nan"), "NO_SPOT_ON_OBS"
+    cfg = atm_config or ATMConfig()
+    quote_ts = calendar.session_close(qd)
+    try:
+        exp_ts = calendar.session_close(exp) if calendar.is_trading_day(exp) else pd.Timestamp(exp)
+        t_eff = float(effective_variance_time_years(quote_ts, exp_ts, calendar))
+    except Exception:
+        t_eff = max((exp - qd).days, 1) / 365.0
+    if not (np.isfinite(t_eff) and t_eff > 0):
+        return float("nan"), "BAD_T_EFF"
+    rate = lookup_rate(rates_df, qd, t_eff, cfg.default_rate)
+    fwd, fwd_status = implied_forward(snap, float(spot), t_eff, rate, config=cfg)
+    if not (np.isfinite(fwd) and fwd > 0):
+        return float("nan"), str(fwd_status or "INVALID_FORWARD")
+    put_only = bool(
+        ex_div_date is not None and _as_date(qd) < _as_date(ex_div_date) <= exp
+    )
+    atm = synthetic_atm_variance(snap, float(fwd), put_only=put_only, config=cfg)
+    iv = float(atm.get("atm_iv", float("nan")))
+    status = str(atm.get("status") or "OK")
+    return (iv if np.isfinite(iv) else float("nan")), status
+
+
+def build_post_event_crush(
+    *,
+    options_df: pd.DataFrame,
+    prices: pd.DataFrame,
+    calendar: TradingCalendar,
+    ticker: str,
+    t0: date,
+    ead_date: date,
+    anchor_expiration: date | None,
+    rates_df: pd.DataFrame | None,
+    atm_config: ATMConfig | None,
+    ex_div_date: date | None = None,
+    lookforward_obs_days: int = 10,
+    lookback_pre_days: int = 2,
+) -> list[dict[str, Any]]:
+    """ATM IV path of the fixed post-event (earnings-straddle) expiry around t0.
+
+    Offset 0 = t0. Positive offsets are post-event sessions where the earnings jump
+    should crush out of the still-living straddle expiry.
+    """
+    t0 = _as_date(t0)
+    pre = max(0, int(lookback_pre_days))
+    post = max(0, int(lookforward_obs_days))
+    try:
+        start = t0 - timedelta(days=max(pre * 3, 14))
+        end = t0 + timedelta(days=max(post * 3, 30))
+        days = [_as_date(d) for d in calendar.trading_days(start, end, inclusive="both")]
+    except ValueError:
+        days = []
+    if t0 not in days:
+        days = sorted(set(days + [t0]))
+    try:
+        i0 = days.index(t0)
+    except ValueError:
+        return []
+    window = days[max(0, i0 - pre) : min(len(days), i0 + post + 1)]
+    if anchor_expiration is None:
+        return [
+            {
+                "offset": int(days.index(d) - i0),
+                "obs_date": d.isoformat(),
+                "expiration": None,
+                "atm_iv": None,
+                "atm_iv_rel": None,
+                "status": "NO_ANCHOR_EXPIRY",
+            }
+            for d in window
+        ]
+
+    anchor = _as_date(anchor_expiration)
+    raw: list[dict[str, Any]] = []
+    atm0: float | None = None
+    for d in window:
+        offset = int(days.index(d) - i0)
+        spot = _price_on(prices, ticker, d, "close")
+        iv, status = _atm_iv_on_expiry(
+            options_df=options_df,
+            ticker=ticker,
+            quote_date=d,
+            expiration=anchor,
+            spot=float(spot) if np.isfinite(spot) else float("nan"),
+            calendar=calendar,
+            rates_df=rates_df,
+            atm_config=atm_config,
+            ex_div_date=ex_div_date,
+        )
+        if offset == 0 and np.isfinite(iv):
+            atm0 = float(iv)
+        raw.append(
+            {
+                "offset": offset,
+                "obs_date": d.isoformat(),
+                "expiration": anchor.isoformat(),
+                "atm_iv": float(iv) if np.isfinite(iv) else None,
+                "status": status,
+                "ead_date": _as_date(ead_date).isoformat(),
+            }
+        )
+    out: list[dict[str, Any]] = []
+    for row in raw:
+        iv = row["atm_iv"]
+        rel = None
+        if iv is not None and atm0 is not None and atm0 > 0:
+            rel = float(iv) / float(atm0)
+        out.append({**row, "atm_iv_rel": rel, "atm_iv_t0": atm0})
+    return out
+
+
 def _flatten_strip_diagnostics(diag: dict[str, Any] | None) -> dict[str, Any]:
     """Lift key diagnostics onto the panel row for payload / UI."""
     if not diag:
@@ -606,6 +815,23 @@ def run_earnings_vrp_backtest(
             "alpha_floor_hit": strip.alpha_floor_hit,
             "calendar_source": strip.calendar_source,
             "ie_trajectory": ie_trajectory,
+            "post_event_crush": build_post_event_crush(
+                options_df=opt_t,
+                prices=prices,
+                calendar=calendar,
+                ticker=ev.ticker,
+                t0=ev.t0,
+                ead_date=ev.ead_date,
+                anchor_expiration=resolve_crush_anchor_expiry(
+                    diagnostics=dict(strip.diagnostics or {}),
+                    t0=ev.t0,
+                ),
+                rates_df=rates_df,
+                atm_config=cfg.atm,
+                ex_div_date=ev.ex_div_date,
+                lookforward_obs_days=10,
+                lookback_pre_days=2,
+            ),
             **realised,
             "earning_risk_premium": erp,
             "surprise_ratio": surprise,
