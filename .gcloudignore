@@ -25,5 +25,7 @@ data/synth_tenors_cache.json.gz
 data/corr_*_implied_crp.csv
 data/*.bak*
 
-# Research tree not COPY'd by Dockerfile (payload lives in public/)
-research/
+# Heavy research trees not COPY'd by Dockerfile (Event payload lives in public/).
+# Keep research/correlation — Dockerfile COPYs it into the image.
+research/earnings_term_structure/
+research/exo_rv_iv/
