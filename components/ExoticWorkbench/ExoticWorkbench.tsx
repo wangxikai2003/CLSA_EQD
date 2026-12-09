@@ -13,8 +13,6 @@ import {
   type UniversalExoticProductDTO,
 } from '../../services/api_v1';
 import { useSyncAgentContext } from '../../hooks/useSyncAgentContext';
-import AskAiButton from '../agent/AskAiButton';
-
 interface Props {
   spot: number;
   r: number;
@@ -235,10 +233,6 @@ const ExoticWorkbench: React.FC<Props> = ({ spot, r, vol, computePaused = false 
         <div>
           <div className="flex items-center gap-2">
             <h3 className="font-bold text-[#000066] text-lg">Universal Exotic Workbench</h3>
-            <AskAiButton
-              prompt="解释当前产品定价路径与关键 Greeks"
-              focus="exotic_workbench"
-            />
           </div>
           <p className="text-[10px] text-slate-400">
             Lego legs · Solve-For · Before/After KI term structure · Desk risk pack

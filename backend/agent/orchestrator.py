@@ -23,8 +23,8 @@ Rules:
 5. Use inspect_ui_context_snapshot when the question refers to "current", "this chart", or on-screen KPIs.
    Trust kpiSummary numbers when present (e.g. background_vol, implied_earning_move, final_nav_multiple).
 6. Prefer concise, structured answers; lead with the conclusion, then formulas and citations.
-7. Tool budget is limited: batch related lookups into 1–2 focused search_algorithm_knowledge
-   queries, then answer. Do not keep calling tools once you have enough code/context.
+7. Tool budget is **per user question** (each /chat request), not per chat session:
+   at most a few search/tool rounds, then answer. Batch lookups; do not loop tools.
 8. UI context pitfalls:
    - Event Driven `status_filter=INVERTED` is a **table filter** (OK inverted strips via
      is_inverted_ok_status), NOT a claim that near-term IV < far-term IV. Use selected_wls_status
@@ -37,7 +37,8 @@ Rules:
    Search those paths when the user asks how the current strategy signal is computed.
 """
 
-# Tool-calling rounds before we force a final answer without tools.
+# Per user question (/chat request): tool-calling rounds before forcing a final answer.
+# Resets on every new question — not a whole-session budget.
 MAX_TOOL_ROUNDS = 6
 
 
@@ -104,7 +105,12 @@ def run_chat_sse(
         yield _sse({"type": "done"})
         return
 
-    yield _sse({"type": "status", "content": "正在理解问题并准备工具…"})
+    yield _sse(
+        {
+            "type": "status",
+            "content": f"本问工具预算 {MAX_TOOL_ROUNDS} 轮 · preparing tools for this question…",
+        }
+    )
 
     working: List[Dict[str, Any]] = []
     for m in messages:
@@ -189,7 +195,12 @@ def run_chat_sse(
             for call in calls:
                 name = call["name"]
                 args = call.get("args") or {}
-                yield _sse({"type": "status", "content": f"调用工具 {name}…"})
+                yield _sse(
+                    {
+                        "type": "status",
+                        "content": f"本问工具 {round_i + 1}/{MAX_TOOL_ROUNDS}: {name}…",
+                    }
+                )
                 result = dispatch_tool(name, args)
                 if name == "search_algorithm_knowledge":
                     for h in result.get("hits") or []:
@@ -208,14 +219,20 @@ def run_chat_sse(
                     }
                 )
 
-        # Budget exhausted: one final completion with tools disabled so the model must answer.
-        yield _sse({"type": "status", "content": "检索轮次已用尽，正在根据已有结果作答…"})
+        # This question's tool budget exhausted — answer from gathered tool results.
+        yield _sse(
+            {
+                "type": "status",
+                "content": "本问检索轮次已用尽，正在作答 · answering from retrieved context…",
+            }
+        )
         working.append(
             {
                 "role": "user",
                 "content": (
-                    "Stop calling tools. Using only the tool results already in this "
-                    "conversation, write the full quantitative answer now with LaTeX and citations."
+                    "Stop calling tools for this question. Using only the tool results "
+                    "already gathered for this turn, write the full quantitative answer "
+                    "now with LaTeX and citations."
                 ),
             }
         )

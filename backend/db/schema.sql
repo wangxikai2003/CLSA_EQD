@@ -113,3 +113,31 @@ CREATE INDEX IF NOT EXISTS idx_rag_tsv_gin
 
 CREATE INDEX IF NOT EXISTS idx_rag_embedding_hnsw
   ON rag_knowledge_chunks USING hnsw (embedding vector_cosine_ops);
+
+-- Quant Copilot chat persistence (Cloud SQL; not GCS)
+CREATE TABLE IF NOT EXISTS agent_chat_sessions (
+  session_id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  client_key VARCHAR(64),
+  module_tag VARCHAR(48),
+  view_name VARCHAR(80),
+  title TEXT,
+  meta_json JSONB NOT NULL DEFAULT '{}'::jsonb,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE INDEX IF NOT EXISTS idx_agent_chat_sessions_client
+  ON agent_chat_sessions (client_key, updated_at DESC);
+
+CREATE TABLE IF NOT EXISTS agent_chat_messages (
+  message_id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  session_id UUID NOT NULL REFERENCES agent_chat_sessions(session_id) ON DELETE CASCADE,
+  role VARCHAR(16) NOT NULL,
+  content TEXT NOT NULL,
+  ui_context_json JSONB,
+  citations_json JSONB,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE INDEX IF NOT EXISTS idx_agent_chat_messages_session
+  ON agent_chat_messages (session_id, created_at ASC);

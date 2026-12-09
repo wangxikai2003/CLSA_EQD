@@ -425,10 +425,10 @@ const App: React.FC = () => {
             type="button"
             onClick={() => setCopilotDrawerOpen(true)}
             className="ml-2 inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-bold rounded bg-[#FFF100] text-[#000066] hover:brightness-95"
-            title="Quant Copilot"
+            title="Quant Copilot · Ask AI / 问 AI"
           >
             <Sparkles size={14} />
-            Ask AI
+            Ask AI · 问 AI
           </button>
         </div>
       </header>

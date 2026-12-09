@@ -32,8 +32,6 @@ import ChartZoomFrame from './ChartZoomFrame';
 import HomQisPanel from './HomQisPanel';
 import QisLedgerPanel from './QisLedgerPanel';
 import { useSyncAgentContext } from '../../hooks/useSyncAgentContext';
-import AskAiButton from '../agent/AskAiButton';
-
 const CAL_VOL_TENORS: { key: QisTenorPair; label: string }[] = [
   { key: '3M-6M', label: '3M–6M' },
   { key: '1M-3M', label: '1M–3M' },
@@ -1081,7 +1079,7 @@ const QisView: React.FC = () => {
       final_nav: data?.summary?.final_nav ?? null,
       ann_return: maxMetrics?.ann_return ?? null,
       sharpe: maxMetrics?.sharpe ?? null,
-      max_dd: maxMetrics?.max_dd ?? null,
+      mdd: maxMetrics?.mdd ?? null,
       cache_hit: data?._cache?.hit ?? null,
       signal_impl_hint: isCalVol
         ? 'backend/engine/calendar_vol_strategy.py'
@@ -2136,13 +2134,7 @@ const QisView: React.FC = () => {
         <>
           <div className="bg-white rounded-lg border border-slate-200 p-4 space-y-3">
             <div className="flex flex-wrap items-baseline justify-between gap-2">
-              <h3 className="font-bold text-[#000066] text-sm flex items-center gap-2">
-                <AskAiButton
-                  prompt="解释当前策略信号与变量公式"
-                  focus={strategyId}
-                />
-                {data.strategy_name}
-              </h3>
+              <h3 className="font-bold text-[#000066] text-sm">{data.strategy_name}</h3>
               <div className="text-[10px] font-mono text-slate-500">
                 {data.summary.start} → {data.summary.end} · final ×{data.summary.final_nav_multiple.toFixed(3)} ·
                 NAV {data.summary.final_nav.toLocaleString('en-CN', { maximumFractionDigits: 0 })}

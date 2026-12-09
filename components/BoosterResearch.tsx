@@ -9,8 +9,6 @@ import { Settings, RefreshCw, BarChart2, Layers, Edit3, Eye, Move3d, Compass, Gr
 import { JwParams } from '../services/api';
 import JwParamPanel from './JwParamPanel';
 import { useSyncAgentContext } from '../hooks/useSyncAgentContext';
-import AskAiButton from './agent/AskAiButton';
-
 interface Props {
   // Removed spot and r from props to decouple
   volModel?: VolSurfaceModel;
@@ -723,7 +721,7 @@ const BoosterResearch: React.FC<Props> = ({ volModel, volMethod, onMethodChange,
         {/* LEFT: Structure Config (Editable) */}
         <div className="xl:col-span-3 space-y-6">
             <div className="bg-white rounded-lg shadow-md border border-slate-200 p-6">
-                 <h2 className="text-xl font-bold text-[#000066] mb-4 flex items-center gap-2"><AskAiButton prompt="解释 Booster 结构与关键 Greeks" focus="booster" />
+                 <h2 className="text-xl font-bold text-[#000066] mb-4 flex items-center gap-2">
                     <Edit3 size={20} />
                     Structure Setup
                 </h2>

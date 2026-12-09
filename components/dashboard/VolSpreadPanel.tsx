@@ -11,8 +11,6 @@ import {
   VolFamily,
 } from '../../services/api_v1';
 import { useSyncAgentContext } from '../../hooks/useSyncAgentContext';
-import AskAiButton from '../agent/AskAiButton';
-
 const COLORS = ['#000066', '#EAB308', '#E20000', '#16a34a', '#7c3aed', '#0891b2', '#ea580c', '#0d9488'];
 const TENORS: VolTenorKey[] = ['1M', '3M', '6M', '12M'];
 const MNY: VolMoneyness[] = ['ATM', 'OTM', 'ITM'];
@@ -330,7 +328,7 @@ const VolSpreadPanel: React.FC<{ assetClass: VolAssetFilter }> = ({ assetClass }
   return (
     <div className="space-y-3 border border-slate-200 rounded-lg p-4 bg-white">
       <div className="flex flex-wrap items-baseline justify-between gap-2">
-        <div className="flex items-center gap-2"><h3 className="font-bold text-[#000066] text-sm">{TITLE[assetClass]}</h3><AskAiButton prompt="解释当前 IV-RV / vol spread 图表轴与变量" focus="vol_spread" /></div>
+        <div className="flex items-center gap-2"><h3 className="font-bold text-[#000066] text-sm">{TITLE[assetClass]}</h3></div>
         <span className="text-[10px] text-slate-400 font-mono">{data?.unit}</span>
       </div>
       {loading && (

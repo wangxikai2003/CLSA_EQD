@@ -1,9 +1,9 @@
-"""Quant Copilot SSE chat + health."""
+"""Quant Copilot SSE chat + health + chat persistence."""
 from __future__ import annotations
 
 from typing import Any, Dict, List, Optional
 
-from fastapi import APIRouter
+from fastapi import APIRouter, HTTPException
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 
@@ -45,6 +45,18 @@ class UiContext(BaseModel):
 class ChatRequest(BaseModel):
     messages: List[ChatMessage] = Field(default_factory=list)
     ui_context: Optional[UiContext] = None
+    session_id: Optional[str] = None
+
+
+class CreateSessionRequest(BaseModel):
+    client_key: Optional[str] = None
+    module_tag: Optional[str] = None
+    view_name: Optional[str] = None
+    title: Optional[str] = None
+
+
+class AppendMessagesRequest(BaseModel):
+    messages: List[Dict[str, Any]] = Field(default_factory=list)
 
 
 @router.post("/chat")
@@ -55,6 +67,7 @@ def agent_chat(body: ChatRequest):
     ctx = body.ui_context.normalized() if body.ui_context else {}
 
     def gen():
+        # Each HTTP /chat call = one user question; tool budget resets every call.
         yield from run_chat_sse(msgs, ctx)
 
     return StreamingResponse(
@@ -87,4 +100,43 @@ def agent_health():
         "rag_chunks": n,
         "rag_backend": mode,
         "postgres": settings.use_postgres,
+        "max_tool_rounds_per_question": 6,
+        "chat_persistence": settings.use_postgres,
     }
+
+
+@router.post("/sessions")
+def create_chat_session(body: CreateSessionRequest):
+    from agent import chat_store
+
+    chat_store.ensure_schema()
+    sid = chat_store.create_session(
+        client_key=body.client_key,
+        module_tag=body.module_tag,
+        view_name=body.view_name,
+        title=body.title,
+    )
+    if not sid:
+        raise HTTPException(503, "chat persistence unavailable (DATABASE_URL / Postgres)")
+    return {"session_id": sid}
+
+
+@router.get("/sessions/{session_id}/messages")
+def get_chat_messages(session_id: str, limit: int = 200):
+    from agent import chat_store
+
+    chat_store.ensure_schema()
+    return {"session_id": session_id, "messages": chat_store.list_messages(session_id, limit=limit)}
+
+
+@router.post("/sessions/{session_id}/messages")
+def append_chat_messages(session_id: str, body: AppendMessagesRequest):
+    from agent import chat_store
+
+    chat_store.ensure_schema()
+    n = chat_store.append_messages(session_id, body.messages)
+    if n == 0 and body.messages:
+        # session missing or postgres down
+        raise HTTPException(404, "session not found or persistence unavailable")
+    chat_store.touch_session(session_id)
+    return {"session_id": session_id, "inserted": n}

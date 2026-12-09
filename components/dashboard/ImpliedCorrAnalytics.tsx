@@ -1,7 +1,6 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import Plot from 'react-plotly.js';
 import { useSyncAgentContext } from '../../hooks/useSyncAgentContext';
-import AskAiButton from '../agent/AskAiButton';
 import {
   Line,
   XAxis,
@@ -300,7 +299,6 @@ const ImpliedCorrAnalytics: React.FC = () => {
       )}
 
       <div className="flex flex-wrap gap-2 items-center">
-        <AskAiButton prompt="解释隐含相关与已实现相关风险溢价定义" focus="correlation" />
         <span className="text-[10px] font-bold text-slate-500 uppercase">Basket</span>
         {BASKETS.map((b) => {
           const info = crpMeta?.baskets?.find((x) => x.basket === b);

@@ -1,6 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Play } from 'lucide-react';
-import AskAiButton from '../agent/AskAiButton';
 
 export type ChartWindow = {
   /** Visible slice of the full series. */
@@ -31,9 +30,6 @@ type Props = {
   recalcMode?: ChartRecalcMode;
   /** Keys transformed by recalcMode; defaults to yKeys. */
   recalcKeys?: string[];
-  /** Optional Ask AI prompt for this chart frame. */
-  askPrompt?: string;
-  askFocus?: string;
   children: (win: ChartWindow) => React.ReactNode;
 };
 
@@ -116,8 +112,6 @@ const ChartZoomFrame: React.FC<Props> = ({
   dateKey = 'd',
   recalcMode = 'none',
   recalcKeys,
-  askPrompt,
-  askFocus,
   children,
 }) => {
   const keysForRecalc = recalcKeys ?? yKeys;
@@ -290,9 +284,6 @@ const ChartZoomFrame: React.FC<Props> = ({
   return (
     <div className={`flex flex-col gap-0 ${className}`}>
       <div className="flex flex-wrap items-center gap-2 mb-2 text-[10px] text-slate-600">
-        {askPrompt && (
-          <AskAiButton prompt={askPrompt} focus={askFocus || askPrompt} compact />
-        )}
         <span className="font-bold uppercase tracking-wide text-slate-400">开始</span>
         <input
           type="date"
