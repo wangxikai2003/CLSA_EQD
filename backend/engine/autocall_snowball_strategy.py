@@ -47,6 +47,43 @@ def _strip_private(payload: Dict[str, Any]) -> Dict[str, Any]:
     return out
 
 
+def _json_safe(obj: Any) -> Any:
+    """Coerce numpy scalars / bools so qis_results_store json.dumps succeeds."""
+    try:
+        import numpy as np
+    except Exception:  # pragma: no cover
+        np = None  # type: ignore
+
+    # bool before int (bool is an int subclass)
+    if obj is None or isinstance(obj, str):
+        return obj
+    if isinstance(obj, bool):
+        return bool(obj)
+    if np is not None:
+        if isinstance(obj, np.generic):
+            if isinstance(obj, np.bool_):
+                return bool(obj)
+            if isinstance(obj, np.integer):
+                return int(obj)
+            if isinstance(obj, np.floating):
+                v = float(obj)
+                if v != v or v in (float("inf"), float("-inf")):
+                    return None
+                return v
+            return obj.item()
+        if isinstance(obj, np.ndarray):
+            return [_json_safe(x) for x in obj.tolist()]
+    if isinstance(obj, (int, float)):
+        return obj
+    if isinstance(obj, dict):
+        return {str(k): _json_safe(v) for k, v in obj.items()}
+    if isinstance(obj, (list, tuple)):
+        return [_json_safe(v) for v in obj]
+    if hasattr(obj, "__dict__") and not isinstance(obj, type):
+        return str(obj)
+    return obj
+
+
 def run_autocall_snowball(
     *,
     strategy_type: str = "citic",
@@ -61,7 +98,7 @@ def run_autocall_snowball(
         payload = run_merqube(market=market, universe=universe, start=start, end=end, params=params)
     else:
         payload = run_citic(market=market, universe=universe, start=start, end=end, params=params)
-    return _strip_private(payload)
+    return _json_safe(_strip_private(payload))
 
 
 def inspect_autocall_date(
@@ -76,9 +113,11 @@ def inspect_autocall_date(
 ) -> Dict[str, Any]:
     sid = strategy_id_for(strategy_type)
     if sid == "autocall_snowball_merqube":
-        return inspect_merqube_date(
+        out = inspect_merqube_date(
             market=market, universe=universe, date=date, start=start, end=end, params=params
         )
-    return inspect_citic_date(
-        market=market, universe=universe, date=date, start=start, end=end, params=params
-    )
+    else:
+        out = inspect_citic_date(
+            market=market, universe=universe, date=date, start=start, end=end, params=params
+        )
+    return _json_safe(out)

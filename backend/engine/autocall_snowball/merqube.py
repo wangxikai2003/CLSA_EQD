@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import math
 from dataclasses import dataclass, field
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Tuple  # Tuple used by coupon cache key
 
 import numpy as np
 import pandas as pd
@@ -197,6 +197,19 @@ def _mtm_batch(
         batch.accrued_coupon += batch.coupon_pa / 12.0 / ANN  # tiny daily accrual marker
 
 
+def _active_batches(batches: List[SnowballBatch], i: int) -> List[SnowballBatch]:
+    active: List[SnowballBatch] = []
+    for b in batches:
+        if b.start_i > i:
+            continue
+        if b.status in ("called", "matured"):
+            # keep on the settlement day only
+            if b.called_i is None or b.called_i < i:
+                continue
+        active.append(b)
+    return active
+
+
 def run_layers_2_3(
     ms: MarketSeries,
     layer1: Dict[str, Any],
@@ -208,26 +221,33 @@ def run_layers_2_3(
     batches: List[SnowballBatch] = []
     coupon_path: List[Dict[str, Any]] = []
     next_id = 0
-    # seed initial ladder over first year (weekly)
+    coupon_cache: Dict[Tuple[float, float, float], float] = {}
+    n_paths = int(min(int(params.get("n_paths_coupon", 200)), 300))
+
     for i in range(n):
         if i == 0 or _is_week_end(dates, i):
             sig = float(ms.sigma_fv.iloc[i])
             r = float(ms.rate.iloc[i])
             q = max(0.0, float(ms.repo_q.iloc[i]))
-            c = solve_zero_npv_coupon(
-                r=r,
-                sigma=sig,
-                q=q,
-                deduction=float(params["deduction_pa"]),
-                tenor_years=float(params["tenor_years"]),
-                lockup_years=float(params["lockup_years"]),
-                ko=float(params["ko_barrier"]),
-                cpn_barrier=float(params["coupon_barrier"]),
-                ki=float(params["ki_barrier"]),
-                obs_freq=str(params.get("obs_freq") or "monthly"),
-                n_paths=int(params.get("n_paths_coupon", 400)),
-                seed=20261020 + next_id,
-            )
+            key = (round(r, 3), round(sig, 2), round(q, 3))
+            if key in coupon_cache:
+                c = coupon_cache[key]
+            else:
+                c = solve_zero_npv_coupon(
+                    r=r,
+                    sigma=sig,
+                    q=q,
+                    deduction=float(params["deduction_pa"]),
+                    tenor_years=float(params["tenor_years"]),
+                    lockup_years=float(params["lockup_years"]),
+                    ko=float(params["ko_barrier"]),
+                    cpn_barrier=float(params["coupon_barrier"]),
+                    ki=float(params["ki_barrier"]),
+                    obs_freq=str(params.get("obs_freq") or "monthly"),
+                    n_paths=n_paths,
+                    seed=20261020 + (hash(key) % 10_000),
+                )
+                coupon_cache[key] = float(c)
             batches.append(
                 SnowballBatch(
                     batch_id=next_id,
@@ -240,90 +260,58 @@ def run_layers_2_3(
             coupon_path.append({"d": dates[i], "coupon_pa": round(float(c), 6), "batch_id": next_id})
             next_id += 1
 
-        # update all active
         r = float(ms.rate.iloc[i])
         for b in batches:
             if b.status in ("called", "matured"):
                 continue
             _mtm_batch(b, float(index[i]), i, dates, params, r)
-            # reinvest called/matured next week handled by weekly new issue
 
-    # Build MQAUTOCL index from average MTM of live batches + coupon accruals
-    mq = np.ones(n)
-    receive = np.ones(n)
-    pay = np.ones(n)
-    net_mtm = np.zeros(n)
-    scatter_last: List[Dict[str, Any]] = []
-    lineage_called = 0
-    lineage_coupons_ok = 0
-    lineage_obs = 0
-    lineage_ki_hit = 0
-    tenures = []
-
-    trs_spread = float(params.get("trs_spread_bps", 10.0)) / 10000.0
-    etf_fee = float(params.get("etf_fee_pa", 0.0074))
-
-    for i in range(n):
-        live = [b for b in batches if b.start_i <= i and b.status not in ("matured",) or (b.called_i is not None and b.called_i >= i)]
-        # simpler: batches that have started and not yet matured before i
-        live = []
-        for b in batches:
-            if b.start_i > i:
-                continue
-            if b.status == "matured" and (b.called_i or b.start_i) < i:
-                # keep until day of maturity
-                if b.called_i is not None and b.called_i < i:
-                    continue
-            live.append(b)
-        if not live:
-            avg_mtm = 1.0
-            avg_cpn = 0.0
-        else:
-            avg_mtm = float(np.mean([b.mtm for b in live]))
-            avg_cpn = float(np.mean([b.coupon_pa for b in live]))
-        if i == 0:
-            mq[i] = 1.0
-        else:
-            # grow with avg mtm change + coupon income proxy
-            prev_live_mtm = avg_mtm  # approx
-            r = float(ms.rate.iloc[i])
-            mq[i] = mq[i - 1] * (1.0 + (avg_mtm - 1.0) * 0.02 + avg_cpn / ANN)  # smooth
-            # collateral + TRS
-            receive[i] = receive[i - 1] * (1.0 + r / ANN) * (mq[i] / mq[i - 1] if mq[i - 1] else 1.0)
-            pay[i] = pay[i - 1] * (1.0 + (r + trs_spread) / ANN)
-            # CAIE NAV
-            caie_ret = (mq[i] / mq[i - 1] - 1.0) + r / ANN - (r + trs_spread) / ANN - etf_fee / ANN
-            # rebuild caie separately below
-
-        net_mtm[i] = avg_mtm - 1.0
-
-    # Rebuild CAIE / MQ more cleanly
+    # MQAUTOCL / CAIE: coupon accrual + clipped ΔMTM (stable compounding)
     mq = np.ones(n)
     caie = np.ones(n)
-    for i in range(1, n):
-        live = [b for b in batches if b.start_i <= i]
-        active = []
-        for b in live:
-            if b.status == "called" and b.called_i is not None and b.called_i < i:
-                continue
-            if b.status == "matured" and b.called_i is not None and b.called_i < i:
-                continue
-            active.append(b)
-        if not active:
-            active = live[-52:] if live else []
+    receive = np.ones(n)
+    net_mtm = np.zeros(n)
+    trs_spread = float(params.get("trs_spread_bps", 10.0)) / 10000.0
+    etf_fee = float(params.get("etf_fee_pa", 0.0074))
+    prev_avg_mtm = 1.0
+
+    for i in range(n):
+        active = _active_batches(batches, i)
+        if not active and batches:
+            # fallback: most recent 52 starts still "alive" for display continuity
+            active = [b for b in batches if b.start_i <= i][-52:]
         avg_mtm = float(np.mean([b.mtm for b in active])) if active else 1.0
-        avg_cpn = float(np.mean([b.coupon_pa for b in active])) if active else 0.0
+        paying = [b for b in active if b.status in ("lock", "safe", "called")]
+        avg_cpn = float(np.mean([b.coupon_pa for b in paying])) if paying else 0.0
+        # fraction of ladder currently accruing coupons
+        pay_frac = (len(paying) / len(active)) if active else 0.0
         r = float(ms.rate.iloc[i])
-        mq_ret = (avg_mtm - 1.0) * 0.01 + avg_cpn / ANN
-        mq[i] = mq[i - 1] * (1.0 + mq_ret)
-        caie[i] = caie[i - 1] * (1.0 + mq_ret + r / ANN - (r + trs_spread) / ANN - etf_fee / ANN)
-        receive[i] = mq[i]
-        pay[i] = 1.0  # notional unit
         net_mtm[i] = avg_mtm - 1.0
+        if i == 0:
+            mq[i] = 1.0
+            caie[i] = 1.0
+            receive[i] = 1.0
+            prev_avg_mtm = avg_mtm
+            continue
+        mtm_ret = (avg_mtm / prev_avg_mtm - 1.0) if prev_avg_mtm > 1e-8 else 0.0
+        mtm_ret = float(np.clip(mtm_ret, -0.03, 0.03))
+        cpn_ret = (avg_cpn / ANN) * pay_frac
+        mq_ret = mtm_ret + cpn_ret
+        mq[i] = max(1e-8, mq[i - 1] * (1.0 + mq_ret))
+        # CAIE: receive MQAUTOCL TR + collateral r, pay r+10bps, minus ETF fee
+        caie_ret = mq_ret + r / ANN - (r + trs_spread) / ANN - etf_fee / ANN
+        caie[i] = max(1e-8, caie[i - 1] * (1.0 + caie_ret))
+        receive[i] = mq[i]
+        prev_avg_mtm = avg_mtm
 
     # Final scatter snapshot + lineage
     last_i = n - 1
     live_final = []
+    lineage_called = 0
+    lineage_coupons_ok = 0
+    lineage_obs = 0
+    lineage_ki_hit = 0
+    tenures: List[float] = []
     for b in batches:
         if b.start_i > last_i:
             continue
@@ -339,32 +327,35 @@ def run_layers_2_3(
         if b.status not in ("called", "matured") or (b.called_i == last_i):
             live_final.append(
                 {
-                    "batch_id": b.batch_id,
-                    "remaining_years": round(rem, 3),
-                    "mtm_pct": round((b.mtm - 1.0) * 100.0, 3),
-                    "status": b.status,
-                    "coupon_pa": round(b.coupon_pa, 4),
+                    "batch_id": int(b.batch_id),
+                    "remaining_years": round(float(rem), 3),
+                    "mtm_pct": round(float((b.mtm - 1.0) * 100.0), 3),
+                    "status": str(b.status),
+                    "coupon_pa": round(float(b.coupon_pa), 4),
                     "start": dates[b.start_i],
                 }
             )
-        # coupon success proxy
         lineage_obs += 1
         if b.status != "pause":
             lineage_coupons_ok += 1
 
     avg_coupon = float(np.mean([b.coupon_pa for b in batches])) if batches else 0.0
     avg_tenure = float(np.mean(tenures)) if tenures else 1.5
-    cpn_success = lineage_coupons_ok / max(1, lineage_obs)
-    ki_rate = lineage_ki_hit / max(1, len(batches))
-    preserve_rate = 1.0 - ki_rate
+    cpn_success = float(lineage_coupons_ok / max(1, lineage_obs))
+    ki_rate = float(lineage_ki_hit / max(1, len(batches)))
+    preserve_rate = float(1.0 - ki_rate)
 
-    # Rolling 12M returns of MQ
     mq_s = pd.Series(mq, index=dates)
     roll = mq_s.pct_change(252).dropna()
     hist_bins = list(np.linspace(-0.6, 0.6, 25))
     counts, edges = np.histogram(roll.to_numpy(), bins=hist_bins)
     roll_hist = [
-        {"x0": round(float(edges[i]), 4), "x1": round(float(edges[i + 1]), 4), "n": int(counts[i]), "tail": edges[i + 1] <= -0.40}
+        {
+            "x0": round(float(edges[i]), 4),
+            "x1": round(float(edges[i + 1]), 4),
+            "n": int(counts[i]),
+            "tail": bool(edges[i + 1] <= -0.40),
+        }
         for i in range(len(counts))
     ]
 
@@ -393,8 +384,8 @@ def run_layers_2_3(
             "coupon_success_rate": round(cpn_success, 4),
             "principal_preserve_rate": round(preserve_rate, 4),
             "ki_breach_rate": round(ki_rate, 4),
-            "n_batches": len(batches),
-            "n_live": len(live_final),
+            "n_batches": int(len(batches)),
+            "n_live": int(len(live_final)),
         },
         "roll_12m_hist": roll_hist,
         "batches": batches,
@@ -413,7 +404,7 @@ def run_merqube(
     uni = resolve_universe(market, universe)
     p = merge_merqube_params(params, uni)
     # Cap path count for speed in production backtests
-    p["n_paths_coupon"] = int(min(int(p.get("n_paths_coupon", 400)), 600))
+    p["n_paths_coupon"] = int(min(int(p.get("n_paths_coupon", 200)), 300))
     ms = load_market(uni["market"], uni["key"], start=start, end=end)
 
     l1 = run_layer1(ms, p)
