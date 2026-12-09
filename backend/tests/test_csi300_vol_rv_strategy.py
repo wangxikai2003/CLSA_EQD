@@ -31,6 +31,7 @@ from engine.csi300_vol_rv_strategy import (
     dynamic_leverage,
     futures_expiry_by_code,
     futures_in_roll_window,
+    normalize_book_mode,
     normalize_tilt,
     normalize_universe,
     ranked_hedge_futures,
@@ -45,6 +46,13 @@ def test_normalize_tilt_and_presets():
     assert normalize_tilt("GSVLBRR1") == "balanced"
     assert STYLE_PRESETS["carry"]["lambda_tilt"] < STYLE_PRESETS["balanced"]["lambda_tilt"]
     assert STYLE_PRESETS["balanced"]["lambda_tilt"] < STYLE_PRESETS["defensive"]["lambda_tilt"]
+    assert STYLE_PRESETS["balanced"]["book_mode"] == "both"
+    assert STYLE_PRESETS["carry"]["book_mode"] == "short_only"
+    assert STYLE_PRESETS["defensive"]["book_mode"] == "long_only"
+    assert normalize_book_mode(None, "carry") == "short_only"
+    assert normalize_book_mode(None, "defensive") == "long_only"
+    assert normalize_book_mode("both", "carry") == "both"
+    assert normalize_book_mode("near_short") == "short_only"
 
 
 def test_short_expiry_rolls_when_dte_below_5():
@@ -91,8 +99,17 @@ def test_dynamic_leverage_iv_and_clip():
 def test_cache_sig_stable():
     a = vol_rv_cache_sig("balanced", 0.15, 0.05, "eod_close", universe="300")
     b = vol_rv_cache_sig("balanced", 0.15, 0.05, "eod_close", universe="300")
-    assert a == b and "tilt_balanced|" in a and a.startswith("u300|") and a.endswith("|fr1")
+    assert a == b and "tilt_balanced|" in a and "bm_both|" in a and a.startswith("u300|") and a.endswith("|fr1")
     assert vol_rv_cache_sig("balanced", 0.15, 0.05, "eod_close", universe="AU").startswith("uAU|")
+    carry = vol_rv_cache_sig("carry", 0.15, 0.05, "eod_close", universe="300")
+    assert "bm_short_only|" in carry
+    defensive = vol_rv_cache_sig("defensive", 0.15, 0.05, "eod_close", universe="300")
+    assert "bm_long_only|" in defensive
+    override = vol_rv_cache_sig(
+        "carry", 0.15, 0.05, "eod_close", universe="300", book_mode="both"
+    )
+    assert "bm_both|" in override
+    assert override != carry
 
 
 def test_universe_registry():
@@ -145,7 +162,8 @@ def test_e2e_payload_and_attribution():
 
 
 @needs_vol_db
-def test_tilt_mean_leverage_ordering():
+def test_tilt_mean_leverage_ordering_on_both_book():
+    """Leverage tilt still orders when forced onto the two-legged book."""
     from engine.csi300_vol_rv_strategy import Csi300VolRvEngine
 
     means = {}
@@ -153,6 +171,7 @@ def test_tilt_mean_leverage_ordering():
         eng = Csi300VolRvEngine(
             tilt=tilt,
             universe="300",
+            book_mode="both",
             run_ablation=False,
             start_date="2024-01-02",
             end_date="2024-06-28",
@@ -161,6 +180,36 @@ def test_tilt_mean_leverage_ordering():
         means[tilt] = float(payload["params"]["mean_leverage"] or 0.0)
     assert means["carry"] <= means["balanced"] + 1e-9
     assert means["balanced"] <= means["defensive"] + 1e-9
+
+
+@needs_vol_db
+def test_extreme_book_modes():
+    from engine.csi300_vol_rv_strategy import Csi300VolRvEngine
+
+    carry = Csi300VolRvEngine(
+        tilt="carry",
+        universe="300",
+        run_ablation=False,
+        start_date="2024-01-02",
+        end_date="2024-06-28",
+    ).run()
+    assert carry["params"]["book_mode"] == "short_only"
+    assert any(l["id"].endswith("short_atm_strangle") for l in carry["legs"])
+    assert not any(l["id"].endswith("long_otm_strangle") for l in carry["legs"])
+    # Carry extreme has no long option PnL path once the book is short-only.
+    assert max(abs(x) for x in carry["pnl_attribution"]["long_option_pnl"]) < 1e-6
+
+    defensive = Csi300VolRvEngine(
+        tilt="defensive",
+        universe="300",
+        run_ablation=False,
+        start_date="2024-01-02",
+        end_date="2024-06-28",
+    ).run()
+    assert defensive["params"]["book_mode"] == "long_only"
+    assert any(l["id"].endswith("long_otm_strangle") for l in defensive["legs"])
+    assert not any(l["id"].endswith("short_atm_strangle") for l in defensive["legs"])
+    assert max(abs(x) for x in defensive["pnl_attribution"]["short_option_pnl"]) < 1e-6
 
 
 @needs_vol_db

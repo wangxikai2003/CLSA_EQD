@@ -52,7 +52,17 @@ export type QisSignalMode =
   | 'regime_fade'
   | 'regime2';
 export type QisVolRvTilt = 'balanced' | 'carry' | 'defensive';
+export type QisVolRvBookMode = 'both' | 'short_only' | 'long_only';
 export type QisVolRvUniverse = '300' | '50' | '1000' | 'AU' | 'SC' | 'GC' | 'CL' | 'ES';
+
+export const VOL_RV_STYLE_PRESETS: Record<
+  QisVolRvTilt,
+  { lambda_tilt: number; l_min: number; l_max: number; book_mode: QisVolRvBookMode }
+> = {
+  balanced: { lambda_tilt: 1.0, l_min: 0.5, l_max: 2.5, book_mode: 'both' },
+  carry: { lambda_tilt: 0.5, l_min: 0.25, l_max: 1.25, book_mode: 'short_only' },
+  defensive: { lambda_tilt: 1.8, l_min: 1.0, l_max: 4.0, book_mode: 'long_only' },
+};
 export type QisHomUniverse = '300' | '50' | '1000' | 'AU' | 'SC';
 export type QisHomStrategyId =
   | 'qis_long_skew'
@@ -150,6 +160,7 @@ export interface QisVolRvGreeksSummary {
 export interface QisVolRvParams {
   universe?: QisVolRvUniverse | string;
   tilt?: QisVolRvTilt | string;
+  book_mode?: QisVolRvBookMode | string;
   target_otm_delta?: number;
   long_delta_threshold?: number;
   lambda_tilt?: number;
@@ -555,6 +566,7 @@ export function fetchQisBacktest(
   if (strategyId === 'csi300_vol_rv' && volRv) {
     if (volRv.universe) q.set('universe', String(volRv.universe));
     if (volRv.tilt) q.set('tilt', String(volRv.tilt));
+    if (volRv.book_mode) q.set('book_mode', String(volRv.book_mode));
     if (volRv.target_otm_delta != null) q.set('target_otm_delta', String(volRv.target_otm_delta));
     if (volRv.long_delta_threshold != null) {
       q.set('long_delta_threshold', String(volRv.long_delta_threshold));
@@ -686,6 +698,7 @@ export function fetchQisLedger(
   if (params.refresh) q.set('refresh', 'true');
   if (params.universe) q.set('universe', String(params.universe));
   if (params.tilt) q.set('tilt', String(params.tilt));
+  if (params.book_mode) q.set('book_mode', String(params.book_mode));
   if (params.target_otm_delta != null) q.set('target_otm_delta', String(params.target_otm_delta));
   if (params.long_delta_threshold != null) q.set('long_delta_threshold', String(params.long_delta_threshold));
   if (params.lambda_tilt != null) q.set('lambda_tilt', String(params.lambda_tilt));
@@ -752,10 +765,14 @@ export function qisHoldingsExcelUrl(
   if (strategyId === 'csi300_vol_rv' && volRv) {
     if (volRv.universe) q.set('universe', String(volRv.universe));
     if (volRv.tilt) q.set('tilt', String(volRv.tilt));
+    if (volRv.book_mode) q.set('book_mode', String(volRv.book_mode));
     if (volRv.target_otm_delta != null) q.set('target_otm_delta', String(volRv.target_otm_delta));
     if (volRv.long_delta_threshold != null) {
       q.set('long_delta_threshold', String(volRv.long_delta_threshold));
     }
+    if (volRv.lambda_tilt != null) q.set('lambda_tilt', String(volRv.lambda_tilt));
+    if (volRv.l_min != null) q.set('l_min', String(volRv.l_min));
+    if (volRv.l_max != null) q.set('l_max', String(volRv.l_max));
     if (volRv.hedger_mode) q.set('hedger_mode', String(volRv.hedger_mode));
     if (volRv.option_fee_pct != null) q.set('option_fee_pct', String(volRv.option_fee_pct));
     if (volRv.option_slippage_pct != null) {

@@ -66,11 +66,32 @@ CACHE_TENOR = "IO-IF"
 CACHE_SIDE = "both"
 CACHE_SPREAD = "strangle"
 
-STYLE_PRESETS: Dict[str, Dict[str, float]] = {
-    "balanced": {"lambda_tilt": 1.0, "l_min": 0.5, "l_max": 2.5},
-    "carry": {"lambda_tilt": 0.5, "l_min": 0.25, "l_max": 1.25},
-    "defensive": {"lambda_tilt": 1.8, "l_min": 1.0, "l_max": 4.0},
+# book_mode:
+#   both        — near short ATM strangle + deferred long OTM strangle (balanced default)
+#   short_only  — near short ATM + delta hedge only (carry extreme default)
+#   long_only   — deferred long OTM + delta hedge only (defensive extreme default)
+STYLE_PRESETS: Dict[str, Dict[str, Any]] = {
+    "balanced": {
+        "lambda_tilt": 1.0,
+        "l_min": 0.5,
+        "l_max": 2.5,
+        "book_mode": "both",
+    },
+    "carry": {
+        "lambda_tilt": 0.5,
+        "l_min": 0.25,
+        "l_max": 1.25,
+        "book_mode": "short_only",
+    },
+    "defensive": {
+        "lambda_tilt": 1.8,
+        "l_min": 1.0,
+        "l_max": 4.0,
+        "book_mode": "long_only",
+    },
 }
+
+BOOK_MODES = ("both", "short_only", "long_only")
 
 # Universe registry — equity index options + SHFE gold + INE crude.
 VOL_RV_UNIVERSES: Dict[str, Dict[str, Any]] = {
@@ -342,6 +363,29 @@ def normalize_tilt(tilt: str) -> str:
     return key
 
 
+def normalize_book_mode(book_mode: Optional[str], tilt: Optional[str] = None) -> str:
+    """Resolve book composition; empty/None falls back to the tilt preset."""
+    raw = str(book_mode or "").strip().lower().replace("-", "_")
+    aliases = {
+        "both_legs": "both",
+        "pair": "both",
+        "rv": "both",
+        "short": "short_only",
+        "near_short": "short_only",
+        "carry_extreme": "short_only",
+        "long": "long_only",
+        "far_long": "long_only",
+        "defensive_extreme": "long_only",
+    }
+    if raw:
+        key = aliases.get(raw, raw)
+        if key not in BOOK_MODES:
+            raise ValueError(f"unknown book_mode {book_mode!r}; choose {list(BOOK_MODES)}")
+        return key
+    t = normalize_tilt(tilt or "balanced")
+    return str(STYLE_PRESETS[t]["book_mode"])
+
+
 def vol_rv_cache_sig(
     tilt: str,
     target_otm_delta: float,
@@ -351,10 +395,12 @@ def vol_rv_cache_sig(
     l_min: Optional[float] = None,
     l_max: Optional[float] = None,
     universe: Optional[str] = None,
+    book_mode: Optional[str] = None,
 ) -> str:
     """Fingerprint stored in qis_results_store.signal_mode column."""
     t = normalize_tilt(tilt)
     u = normalize_universe(universe)
+    bm = normalize_book_mode(book_mode, t)
     preset = STYLE_PRESETS[t]
     lam = float(preset["lambda_tilt"] if lambda_tilt is None else lambda_tilt)
     lo = float(preset["l_min"] if l_min is None else l_min)
@@ -364,7 +410,8 @@ def vol_rv_cache_sig(
     hm = str(hedger_mode or "eod_close").strip().lower().replace(" ", "")
     # Universe also encoded in tenor_pair PK; keep here for tilt fingerprint clarity.
     # fr1: dated futures leave the hedge the session before expiry, same n_roll as options.
-    return f"u{u}|tilt_{t}|d{d}|th{th}|{hm}|L{lam:.2f}_{lo:.2f}_{hi:.2f}|led1|fr1"
+    # bm: both | short_only | long_only book composition.
+    return f"u{u}|tilt_{t}|bm_{bm}|d{d}|th{th}|{hm}|L{lam:.2f}_{lo:.2f}_{hi:.2f}|led1|fr1"
 
 
 def _frame_records(df: pd.DataFrame) -> List[Dict[str, Any]]:
@@ -749,6 +796,7 @@ class Csi300VolRvEngine:
         lambda_tilt: Optional[float] = None,
         l_min: Optional[float] = None,
         l_max: Optional[float] = None,
+        book_mode: Optional[str] = None,
         daily_budget_frac: float = DEFAULT_DAILY_BUDGET_FRAC,
         n_roll: int = N_ROLL,
         short_min_dte: int = SHORT_MIN_DTE,
@@ -767,6 +815,7 @@ class Csi300VolRvEngine:
         self.cfg = universe_cfg(self.universe)
         self.tilt = normalize_tilt(tilt)
         preset = STYLE_PRESETS[self.tilt]
+        self.book_mode = normalize_book_mode(book_mode, self.tilt)
         self.lambda_tilt = float(preset["lambda_tilt"] if lambda_tilt is None else lambda_tilt)
         self.l_min = float(preset["l_min"] if l_min is None else l_min)
         self.l_max = float(preset["l_max"] if l_max is None else l_max)
@@ -1289,19 +1338,58 @@ class Csi300VolRvEngine:
                 )
         return lots
 
-    def _exit_date_for_short(
-        self, dates: Sequence[str], today_i: int, short_expiry: str
+    def _exit_date_for_expiry(
+        self, dates: Sequence[str], today_i: int, expiry: str
     ) -> str:
-        # Flat N_roll trading days before short expiry (last session with d < expiry and remaining >= N_roll after today).
-        candidates = [d for d in dates[today_i:] if d < short_expiry]
+        # Flat N_roll trading days before expiry.
+        candidates = [d for d in dates[today_i:] if d < expiry]
         if not candidates:
             return dates[min(today_i, len(dates) - 1)]
-        # Sessions strictly before expiry; exit when remaining trading days to expiry == N_roll.
         for d in candidates:
-            rem = trading_days_to_expiry(dates, d, short_expiry)
+            rem = trading_days_to_expiry(dates, d, expiry)
             if rem <= self.n_roll:
                 return d
         return candidates[-1]
+
+    def _exit_date_for_short(
+        self, dates: Sequence[str], today_i: int, short_expiry: str
+    ) -> str:
+        return self._exit_date_for_expiry(dates, today_i, short_expiry)
+
+    def _pick_long_legs(
+        self,
+        day_opts: pd.DataFrame,
+        short_exp: str,
+        d: str,
+        dates: Sequence[str],
+        n_abs: float,
+    ) -> Optional[Tuple[List[LegPos], str, float]]:
+        """Deferred OTM strangle; try ~90 DTE then deeper listed months."""
+        long_cands = select_long_expiry_candidates(
+            day_opts,
+            short_exp,
+            d,
+            dates,
+            prefer_quarter=True,
+            quarter_months=self.quarter_months,
+        )
+        for cand in long_cands:
+            long_slice = day_opts[day_opts["expiry"].astype(str).str[:10] == cand]
+            if long_slice.empty or len(long_slice) < 4:
+                continue
+            F_try = float(long_slice["forward"].median())
+            if not (math.isfinite(F_try) and F_try > 0):
+                continue
+            legs = self._build_strangle(
+                long_slice,
+                F_try,
+                n_abs,
+                leg="long",
+                otm_delta=self.target_otm_delta,
+            )
+            if legs:
+                return legs, cand, F_try
+        return None
 
     def _open_vintage(
         self,
@@ -1312,6 +1400,90 @@ class Csi300VolRvEngine:
         leverage: float,
         vintage_id: str,
     ) -> Optional[Vintage]:
+        budget = max(self.daily_budget_frac * nav, 0.0)
+        if budget <= 0:
+            return None
+        try:
+            i0 = list(dates).index(d)
+        except ValueError:
+            i0 = 0
+
+        # ---- short_only: near ATM strangle + futures hedge only ----
+        if self.book_mode == "short_only":
+            short_exp = select_short_expiry(day_opts, d, dates, self.short_min_dte)
+            if short_exp is None:
+                return None
+            short_slice = day_opts[day_opts["expiry"].astype(str).str[:10] == short_exp]
+            if short_slice.empty:
+                return None
+            F_s = float(short_slice["forward"].median())
+            if not (math.isfinite(F_s) and F_s > 0):
+                return None
+            K_atm = pick_atm_strike(short_slice, F_s)
+            if K_atm is None:
+                return None
+            prem = 0.0
+            for cp in ("C", "P"):
+                row = short_slice[(short_slice["strike"] == K_atm) & (short_slice["cp"] == cp)]
+                if row.empty:
+                    return None
+                prem += float(row.iloc[0]["mid_price"])
+            if prem <= 1e-12:
+                return None
+            n_short = budget / (prem * self.m_opt)
+            if n_short <= 0:
+                return None
+            short_legs = self._build_strangle(
+                short_slice, F_s, n_short, leg="short", otm_delta=None
+            )
+            if not short_legs:
+                return None
+            premium_pct = prem / F_s if F_s > 0 else float("nan")
+            return Vintage(
+                vintage_id=vintage_id,
+                open_date=d,
+                short_expiry=short_exp,
+                long_expiry=short_exp,
+                exit_date=self._exit_date_for_expiry(dates, i0, short_exp),
+                legs=short_legs,
+                leverage=1.0,
+                premium_pct=float(premium_pct) if math.isfinite(premium_pct) else float("nan"),
+            )
+
+        # ---- long_only: deferred OTM strangle + futures hedge only ----
+        if self.book_mode == "long_only":
+            # Anchor the deferred search against the usual near-month expiry.
+            short_exp = select_short_expiry(day_opts, d, dates, self.short_min_dte)
+            if short_exp is None:
+                return None
+            unit = self._pick_long_legs(day_opts, short_exp, d, dates, n_abs=1.0)
+            if unit is None:
+                return None
+            unit_legs, long_exp, F_l = unit
+            unit_prem = sum(abs(p.mid) for p in unit_legs)
+            if unit_prem <= 1e-12:
+                return None
+            n_long = budget / (unit_prem * self.m_opt) * float(leverage)
+            if n_long <= 0:
+                return None
+            picked = self._pick_long_legs(day_opts, short_exp, d, dates, n_abs=n_long)
+            if picked is None:
+                return None
+            long_legs, long_exp, F_l = picked
+            long_prem = sum(abs(p.mid) for p in long_legs)
+            premium_pct = (long_prem / abs(n_long)) / F_l if F_l > 0 and abs(n_long) > 0 else float("nan")
+            return Vintage(
+                vintage_id=vintage_id,
+                open_date=d,
+                short_expiry=short_exp,
+                long_expiry=long_exp,
+                exit_date=self._exit_date_for_expiry(dates, i0, long_exp),
+                legs=long_legs,
+                leverage=float(leverage),
+                premium_pct=float(premium_pct) if math.isfinite(premium_pct) else float("nan"),
+            )
+
+        # ---- both: near short ATM + deferred long OTM ----
         short_exp = select_short_expiry(day_opts, d, dates, self.short_min_dte)
         if short_exp is None:
             return None
@@ -1334,7 +1506,6 @@ class Csi300VolRvEngine:
             prem += float(row.iloc[0]["mid_price"])
         if prem <= 1e-12:
             return None
-        budget = max(self.daily_budget_frac * nav, 0.0)
         n_short = budget / (prem * self.m_opt)
         if n_short <= 0:
             return None
@@ -1343,47 +1514,20 @@ class Csi300VolRvEngine:
         if not short_legs:
             return None
 
-        # Deferred leg: try ~90 DTE first, then deeper listed months with enough strikes
-        # (CMDS often keeps only far ES months after near dated futures drop off).
-        long_cands = select_long_expiry_candidates(
-            day_opts,
-            short_exp,
-            d,
-            dates,
-            prefer_quarter=True,
-            quarter_months=self.quarter_months,
+        picked = self._pick_long_legs(
+            day_opts, short_exp, d, dates, n_abs=n_short * float(leverage)
         )
-        long_legs = None
-        long_exp = None
-        F_l = float("nan")
-        for cand in long_cands:
-            long_slice = day_opts[day_opts["expiry"].astype(str).str[:10] == cand]
-            if long_slice.empty or len(long_slice) < 4:
-                continue
-            F_try = float(long_slice["forward"].median())
-            if not (math.isfinite(F_try) and F_try > 0):
-                continue
-            legs = self._build_strangle(
-                long_slice, F_try, n_short * float(leverage), leg="long", otm_delta=self.target_otm_delta
-            )
-            if legs:
-                long_legs, long_exp, F_l = legs, cand, F_try
-                break
-        if not long_legs or long_exp is None:
+        if picked is None:
             return None
+        long_legs, long_exp, F_l = picked
         long_prem = sum(abs(p.mid) for p in long_legs)
         premium_pct = long_prem / F_l if F_l > 0 else float("nan")
-        try:
-            i0 = list(dates).index(d)
-        except ValueError:
-            i0 = 0
-        exit_d = self._exit_date_for_short(dates, i0, short_exp)
         return Vintage(
             vintage_id=vintage_id,
             open_date=d,
             short_expiry=short_exp,
             long_expiry=long_exp,
-            exit_date=exit_d,
+            exit_date=self._exit_date_for_expiry(dates, i0, short_exp),
             legs=short_legs + long_legs,
             leverage=float(leverage),
             premium_pct=float(premium_pct) if math.isfinite(premium_pct) else float("nan"),
@@ -2022,24 +2166,42 @@ class Csi300VolRvEngine:
             "strategy_id": STRATEGY_ID,
             "strategy_name": f"{self.cfg['strategy_name']} · {self.tilt}",
             "description": (
-                f"{self.cfg['label']} ({self.product}/{self.fut_root}) overlapping daily vintages: "
-                "short near-month ATM strangle + long deferred OTM strangle (target delta), "
-                "EOD futures hedge with long delta threshold, premium-inverse long leverage. "
-                f"tilt={self.tilt} λ={self.lambda_tilt} L∈[{self.l_min},{self.l_max}]."
+                f"{self.cfg['label']} ({self.product}/{self.fut_root}) overlapping daily vintages; "
+                f"book_mode={self.book_mode} "
+                + (
+                    "near short ATM strangle only + EOD delta hedge. "
+                    if self.book_mode == "short_only"
+                    else "deferred long OTM strangle only + EOD delta hedge. "
+                    if self.book_mode == "long_only"
+                    else "near short ATM + deferred long OTM, premium-inverse long leverage. "
+                )
+                + f"tilt={self.tilt} λ={self.lambda_tilt} L∈[{self.l_min},{self.l_max}]."
             ),
             "legs": [
-                {
-                    "id": f"{self.product}_short_atm_strangle",
-                    "weight": -1.0,
-                    "product": self.product,
-                    "tenor": "1M",
-                },
-                {
-                    "id": f"{self.product}_long_otm_strangle",
-                    "weight": 1.0,
-                    "product": self.product,
-                    "tenor": "3M-6M",
-                },
+                *(
+                    [
+                        {
+                            "id": f"{self.product}_short_atm_strangle",
+                            "weight": -1.0,
+                            "product": self.product,
+                            "tenor": "1M",
+                        }
+                    ]
+                    if self.book_mode in ("both", "short_only")
+                    else []
+                ),
+                *(
+                    [
+                        {
+                            "id": f"{self.product}_long_otm_strangle",
+                            "weight": 1.0,
+                            "product": self.product,
+                            "tenor": "3M-6M",
+                        }
+                    ]
+                    if self.book_mode in ("both", "long_only")
+                    else []
+                ),
                 {
                     "id": f"{self.fut_root}_hedge",
                     "weight": 0.0,
@@ -2062,6 +2224,7 @@ class Csi300VolRvEngine:
                 "product": self.product,
                 "fut_root": self.fut_root,
                 "tilt": self.tilt,
+                "book_mode": self.book_mode,
                 "lambda_tilt": self.lambda_tilt,
                 "l_min": self.l_min,
                 "l_max": self.l_max,
@@ -2088,6 +2251,7 @@ class Csi300VolRvEngine:
                     self.l_min,
                     self.l_max,
                     self.universe,
+                    self.book_mode,
                 ),
                 "m_opt": self.m_opt,
                 "m_fut": self.m_fut,

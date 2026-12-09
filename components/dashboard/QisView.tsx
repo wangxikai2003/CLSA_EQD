@@ -21,8 +21,10 @@ import {
   QisTradeMarker,
   QisBasketMethod,
   QisBasketSignal,
+  QisVolRvBookMode,
   QisVolRvTilt,
   QisVolRvUniverse,
+  VOL_RV_STYLE_PRESETS,
   QisHomUniverse,
   QisHomRebalance,
   QisHomKurtPreset,
@@ -229,6 +231,12 @@ const VOL_RV_TILTS: { key: QisVolRvTilt; label: string }[] = [
   { key: 'defensive', label: 'Defensive' },
 ];
 
+const VOL_RV_BOOK_MODES: { key: QisVolRvBookMode; label: string; hint: string }[] = [
+  { key: 'both', label: 'Both', hint: '近端卖 + 远端买' },
+  { key: 'short_only', label: 'Near short', hint: '只做近端卖权 + Δ hedge' },
+  { key: 'long_only', label: 'Far long', hint: '只做远端买权 + Δ hedge' },
+];
+
 const VOL_RV_UNIVERSES: { key: QisVolRvUniverse; label: string }[] = [
   { key: '300', label: 'CSI 300' },
   { key: '50', label: 'SSE 50' },
@@ -339,9 +347,24 @@ const QisView: React.FC = () => {
   const [reboundRatio, setReboundRatio] = useState(0.9);
   const [volUniverse, setVolUniverse] = useState<QisVolRvUniverse>('300');
   const [volTilt, setVolTilt] = useState<QisVolRvTilt>('balanced');
+  const [bookMode, setBookMode] = useState<QisVolRvBookMode>(
+    VOL_RV_STYLE_PRESETS.balanced.book_mode,
+  );
+  const [lambdaTilt, setLambdaTilt] = useState(VOL_RV_STYLE_PRESETS.balanced.lambda_tilt);
+  const [lMin, setLMin] = useState(VOL_RV_STYLE_PRESETS.balanced.l_min);
+  const [lMax, setLMax] = useState(VOL_RV_STYLE_PRESETS.balanced.l_max);
   const [targetOtmDelta, setTargetOtmDelta] = useState(0.15);
   const [longDeltaThr, setLongDeltaThr] = useState(0.05);
   const [hedgerMode, setHedgerMode] = useState<QisHedgerMode>('eod_close');
+
+  const applyVolTiltPreset = (tilt: QisVolRvTilt) => {
+    const preset = VOL_RV_STYLE_PRESETS[tilt];
+    setVolTilt(tilt);
+    setBookMode(preset.book_mode);
+    setLambdaTilt(preset.lambda_tilt);
+    setLMin(preset.l_min);
+    setLMax(preset.l_max);
+  };
   const [optFeePct, setOptFeePct] = useState(0);
   const [optSlipPct, setOptSlipPct] = useState(0);
   const [homUniverse, setHomUniverse] = useState<QisHomUniverse>('300');
@@ -465,6 +488,7 @@ const QisView: React.FC = () => {
         stopOn,
         volUniverse,
         volTilt,
+        bookMode,
         hedgerMode,
         basketMethod,
         basketTargetVol,
@@ -495,6 +519,7 @@ const QisView: React.FC = () => {
       stopOn,
       volUniverse,
       volTilt,
+      bookMode,
       hedgerMode,
       basketMethod,
       basketTargetVol,
@@ -524,6 +549,9 @@ const QisView: React.FC = () => {
       JSON.stringify({
         targetOtmDelta,
         longDeltaThr,
+        lambdaTilt,
+        lMin,
+        lMax,
         optFeePct,
         optSlipPct,
         maxDdPct,
@@ -542,6 +570,9 @@ const QisView: React.FC = () => {
     [
       targetOtmDelta,
       longDeltaThr,
+      lambdaTilt,
+      lMin,
+      lMax,
       optFeePct,
       optSlipPct,
       maxDdPct,
@@ -630,8 +661,12 @@ const QisView: React.FC = () => {
               ? {
                   universe: volUniverse,
                   tilt: volTilt,
+                  book_mode: bookMode,
                   target_otm_delta: targetOtmDelta,
                   long_delta_threshold: longDeltaThr,
+                  lambda_tilt: lambdaTilt,
+                  l_min: lMin,
+                  l_max: lMax,
                   hedger_mode: hedgerMode,
                   option_fee_pct: optFeePct,
                   option_slippage_pct: optSlipPct,
@@ -1132,6 +1167,7 @@ const QisView: React.FC = () => {
       spread_mode: activeSpread,
       vol_universe: isVolRv ? volUniverse : null,
       vol_tilt: isVolRv ? volTilt : null,
+      vol_book_mode: isVolRv ? bookMode : null,
       // Explicit: QIS has no exchange margin engine in this app
       margin_model: 'none_in_repo',
     },
@@ -1395,8 +1431,12 @@ const QisView: React.FC = () => {
                     ? {
                         universe: volUniverse,
                         tilt: volTilt,
+                        book_mode: bookMode,
                         target_otm_delta: targetOtmDelta,
                         long_delta_threshold: longDeltaThr,
+                        lambda_tilt: lambdaTilt,
+                        l_min: lMin,
+                        l_max: lMax,
                         hedger_mode: hedgerMode,
                         option_fee_pct: optFeePct,
                         option_slippage_pct: optSlipPct,
@@ -1842,10 +1882,34 @@ const QisView: React.FC = () => {
                         key={t.key}
                         type="button"
                         disabled={loading}
-                        onClick={() => setVolTilt(t.key)}
+                        title={
+                          t.key === 'carry'
+                            ? '默认近端卖权极端：short_only'
+                            : t.key === 'defensive'
+                              ? '默认远端买权极端：long_only'
+                              : '默认双侧：both'
+                        }
+                        onClick={() => applyVolTiltPreset(t.key)}
                         className={segBtnClass(volTilt === t.key, loading)}
                       >
                         {t.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+                <div className="flex items-center gap-1.5">
+                  <span className="text-[9px] font-bold uppercase tracking-wide text-slate-400">Book</span>
+                  <div className="flex rounded-md border border-slate-200 overflow-hidden">
+                    {VOL_RV_BOOK_MODES.map((m) => (
+                      <button
+                        key={m.key}
+                        type="button"
+                        disabled={loading}
+                        title={m.hint}
+                        onClick={() => setBookMode(m.key)}
+                        className={segBtnClass(bookMode === m.key, loading)}
+                      >
+                        {m.label}
                       </button>
                     ))}
                   </div>
@@ -1873,36 +1937,111 @@ const QisView: React.FC = () => {
                 </div>
               </div>
               <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5 justify-end">
-                <label className="flex items-center gap-1 text-[10px] text-slate-500">
+                <label
+                  className={`flex items-center gap-1 text-[10px] ${
+                    bookMode === 'short_only' ? 'text-slate-300' : 'text-slate-500'
+                  }`}
+                  title={bookMode === 'short_only' ? '近端卖权书不使用远端 OTM Δ' : '远端买权目标 |delta|'}
+                >
                   OTM Δ
                   <input
                     type="number"
                     min={0.05}
                     max={0.4}
                     step={0.01}
-                    disabled={loading}
+                    disabled={loading || bookMode === 'short_only'}
                     value={targetOtmDelta}
                     onChange={(e) => {
                       const v = Number(e.target.value);
                       if (Number.isFinite(v) && v > 0.01 && v < 0.5) setTargetOtmDelta(v);
                     }}
-                    className="w-14 px-1 py-0.5 border border-slate-200 rounded text-[10px] font-bold text-[#000066]"
+                    className="w-14 px-1 py-0.5 border border-slate-200 rounded text-[10px] font-bold text-[#000066] disabled:opacity-40"
                   />
                 </label>
-                <label className="flex items-center gap-1 text-[10px] text-slate-500">
+                <label
+                  className={`flex items-center gap-1 text-[10px] ${
+                    bookMode === 'short_only' ? 'text-slate-300' : 'text-slate-500'
+                  }`}
+                  title={
+                    bookMode === 'short_only'
+                      ? '近端卖权书只用空头腿 flatten hedge'
+                      : '远端净 delta 超过阈值才再对冲'
+                  }
+                >
                   Long Δ thr
                   <input
                     type="number"
                     min={0}
                     max={0.5}
                     step={0.01}
-                    disabled={loading}
+                    disabled={loading || bookMode === 'short_only'}
                     value={longDeltaThr}
                     onChange={(e) => {
                       const v = Number(e.target.value);
                       if (Number.isFinite(v) && v >= 0 && v <= 1) setLongDeltaThr(v);
                     }}
-                    className="w-14 px-1 py-0.5 border border-slate-200 rounded text-[10px] font-bold text-[#000066]"
+                    className="w-14 px-1 py-0.5 border border-slate-200 rounded text-[10px] font-bold text-[#000066] disabled:opacity-40"
+                  />
+                </label>
+                <label
+                  className={`flex items-center gap-1 text-[10px] ${
+                    bookMode === 'short_only' ? 'text-slate-300' : 'text-slate-500'
+                  }`}
+                  title="权利金逆向杠杆 λ；short_only 不调远端规模"
+                >
+                  λ
+                  <input
+                    type="number"
+                    min={0.05}
+                    max={5}
+                    step={0.05}
+                    disabled={loading || bookMode === 'short_only'}
+                    value={lambdaTilt}
+                    onChange={(e) => {
+                      const v = Number(e.target.value);
+                      if (Number.isFinite(v) && v > 0) setLambdaTilt(v);
+                    }}
+                    className="w-14 px-1 py-0.5 border border-slate-200 rounded text-[10px] font-bold text-[#000066] disabled:opacity-40"
+                  />
+                </label>
+                <label
+                  className={`flex items-center gap-1 text-[10px] ${
+                    bookMode === 'short_only' ? 'text-slate-300' : 'text-slate-500'
+                  }`}
+                >
+                  Lmin
+                  <input
+                    type="number"
+                    min={0.05}
+                    max={10}
+                    step={0.05}
+                    disabled={loading || bookMode === 'short_only'}
+                    value={lMin}
+                    onChange={(e) => {
+                      const v = Number(e.target.value);
+                      if (Number.isFinite(v) && v > 0) setLMin(v);
+                    }}
+                    className="w-14 px-1 py-0.5 border border-slate-200 rounded text-[10px] font-bold text-[#000066] disabled:opacity-40"
+                  />
+                </label>
+                <label
+                  className={`flex items-center gap-1 text-[10px] ${
+                    bookMode === 'short_only' ? 'text-slate-300' : 'text-slate-500'
+                  }`}
+                >
+                  Lmax
+                  <input
+                    type="number"
+                    min={0.05}
+                    max={10}
+                    step={0.05}
+                    disabled={loading || bookMode === 'short_only'}
+                    value={lMax}
+                    onChange={(e) => {
+                      const v = Number(e.target.value);
+                      if (Number.isFinite(v) && v > 0) setLMax(v);
+                    }}
+                    className="w-14 px-1 py-0.5 border border-slate-200 rounded text-[10px] font-bold text-[#000066] disabled:opacity-40"
                   />
                 </label>
                 <label className="flex items-center gap-1 text-[10px] text-slate-500">
@@ -2348,7 +2487,7 @@ const QisView: React.FC = () => {
                   ? ` · tenor=${tenorLabel} · side=${sideLabel} · spread=${spreadLabel} · signal=${signalLabel}`
                   : ''}
                 {isVolRv
-                  ? ` · u=${String(data.params.universe ?? volUniverse)} · tilt=${String(data.params.tilt ?? volTilt)} · δ=${String(data.params.target_otm_delta ?? targetOtmDelta)} · thr=${String(data.params.long_delta_threshold ?? longDeltaThr)}`
+                  ? ` · u=${String(data.params.universe ?? volUniverse)} · tilt=${String(data.params.tilt ?? volTilt)} · book=${String(data.params.book_mode ?? bookMode)} · δ=${String(data.params.target_otm_delta ?? targetOtmDelta)} · thr=${String(data.params.long_delta_threshold ?? longDeltaThr)} · λ=${String(data.params.lambda_tilt ?? lambdaTilt)}`
                   : ''}
                 {isBasket
                   ? ` · ${String(data.params.method ?? basketMethod)} · tv=${(
@@ -2469,12 +2608,11 @@ const QisView: React.FC = () => {
                 <p>{data.description}</p>
                 {isVolRv && (
                   <p>
-                    Black-76 希腊分解（下方 Cumulative / Daily Greeks）：
-                    ΔPnL≈(m_opt·ΣnΔ + m_fut·n_IF)·dS；
-                    Γ≈½ m_opt·ΣnΓ·(dS)²；
-                    Vega≈m_opt·Σ n·vega·ΔIV；
-                    Theta≈m_opt·ΣnΘ·(1/365)；
-                    Basis≈m_fut·Σ n_IF·Δ(F−S)；
+                    Book：both=近端卖+远端买；short_only=只做近端卖权+Δ对冲（Carry 默认）；
+                    long_only=只做远端买权+Δ对冲（Defensive 默认）。λ / Lmin / Lmax 可覆盖。
+                    Black-76 希腊分解：ΔPnL≈(m_opt·ΣnΔ + m_fut·n_IF)·dS；
+                    Γ≈½ m_opt·ΣnΓ·(dS)²；Vega≈m_opt·Σ n·vega·ΔIV；
+                    Theta≈m_opt·ΣnΘ·(1/365)；Basis≈m_fut·Σ n_IF·Δ(F−S)；
                     Residual = actual − (Δ+Γ+Vega+Θ+Basis)。
                   </p>
                 )}
@@ -2630,8 +2768,12 @@ const QisView: React.FC = () => {
                 strategy_id: 'csi300_vol_rv',
                 universe: volUniverse,
                 tilt: volTilt,
+                book_mode: bookMode,
                 target_otm_delta: targetOtmDelta,
                 long_delta_threshold: longDeltaThr,
+                lambda_tilt: lambdaTilt,
+                l_min: lMin,
+                l_max: lMax,
                 hedger_mode: hedgerMode,
                 option_fee_pct: optFeePct,
                 option_slippage_pct: optSlipPct,

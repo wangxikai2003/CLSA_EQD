@@ -209,6 +209,7 @@ def _ensure_vol_rv(
     lambda_tilt: Optional[float],
     l_min: Optional[float],
     l_max: Optional[float],
+    book_mode: Optional[str],
     option_fee_pct: float,
     option_slippage_pct: float,
     futures_fee_pct: float,
@@ -220,6 +221,7 @@ def _ensure_vol_rv(
         CACHE_SIDE,
         CACHE_SPREAD,
         cache_tenor_for,
+        normalize_book_mode,
         normalize_tilt,
         normalize_universe,
         run_csi300_vol_rv,
@@ -229,6 +231,7 @@ def _ensure_vol_rv(
     try:
         t = normalize_tilt(tilt)
         uni = normalize_universe(universe)
+        bm = normalize_book_mode(book_mode, t)
     except ValueError as e:
         raise HTTPException(400, str(e)) from e
     cache_tenor = cache_tenor_for(uni)
@@ -245,6 +248,7 @@ def _ensure_vol_rv(
         l_min,
         l_max,
         uni,
+        bm,
     )
     strategy_id = "csi300_vol_rv"
     mem_key = (
@@ -298,6 +302,7 @@ def _ensure_vol_rv(
             lambda_tilt=lambda_tilt,
             l_min=l_min,
             l_max=l_max,
+            book_mode=bm,
             option_fee_pct=option_fee_pct,
             option_slippage_pct=option_slippage_pct,
             futures_fee_pct=futures_fee_pct,
@@ -630,12 +635,23 @@ def list_strategies():
                 "name": "Vol RV",
                 "status": "live",
                 "blurb": (
-                    "Near-month ATM short strangle + deferred OTM long strangle; "
-                    "EOD futures hedge with long threshold; premium-inverse leverage. "
+                    "Balanced: near short ATM + deferred long OTM. "
+                    "Carry default: near short only. Defensive default: deferred long only. "
+                    "Book mode and leverage knobs are overridable. "
                     f"universes={list(VOL_RV_UNIVERSES)}; tilts={list(STYLE_PRESETS)}"
                 ),
                 "family": "csi300_vol_rv",
                 "tilts": list(STYLE_PRESETS.keys()),
+                "book_modes": ["both", "short_only", "long_only"],
+                "style_presets": {
+                    k: {
+                        "lambda_tilt": float(v["lambda_tilt"]),
+                        "l_min": float(v["l_min"]),
+                        "l_max": float(v["l_max"]),
+                        "book_mode": str(v["book_mode"]),
+                    }
+                    for k, v in STYLE_PRESETS.items()
+                },
                 "universes": [
                     {
                         "key": u["key"],
@@ -651,7 +667,10 @@ def list_strategies():
                     "target_otm_delta": 0.15,
                     "long_delta_threshold": 0.05,
                     "hedger_mode": "eod_close",
-                    **STYLE_PRESETS["balanced"],
+                    "book_mode": STYLE_PRESETS["balanced"]["book_mode"],
+                    "lambda_tilt": STYLE_PRESETS["balanced"]["lambda_tilt"],
+                    "l_min": STYLE_PRESETS["balanced"]["l_min"],
+                    "l_max": STYLE_PRESETS["balanced"]["l_max"],
                 },
             },
             *hom_catalog,
@@ -731,6 +750,16 @@ def list_strategies():
         "spread_modes": list(SPREAD_MODES),
         "signal_modes": list(SIGNAL_MODES),
         "vol_rv_tilts": list(STYLE_PRESETS.keys()),
+        "vol_rv_book_modes": ["both", "short_only", "long_only"],
+        "vol_rv_style_presets": {
+            k: {
+                "lambda_tilt": float(v["lambda_tilt"]),
+                "l_min": float(v["l_min"]),
+                "l_max": float(v["l_max"]),
+                "book_mode": str(v["book_mode"]),
+            }
+            for k, v in STYLE_PRESETS.items()
+        },
         "vol_rv_universes": list(VOL_RV_UNIVERSES.keys()),
         "hom_strategy_ids": list(STRATEGY_IDS),
         "hom_universes": list(HOM_UNIVERSES.keys()),
@@ -798,6 +827,10 @@ def backtest(
     lambda_tilt: Optional[float] = Query(None, description="Override tilt λ; default from STYLE_PRESETS"),
     l_min: Optional[float] = Query(None, description="Override leverage floor"),
     l_max: Optional[float] = Query(None, description="Override leverage cap"),
+    book_mode: Optional[str] = Query(
+        None,
+        description="Vol RV book: both | short_only | long_only; default from STYLE_PRESETS[tilt]",
+    ),
     hedger_mode: str = Query("eod_close", description="eod_close | intraday_curve (stub)"),
     option_fee_pct: float = Query(0.0, ge=0.0, le=0.05),
     option_slippage_pct: float = Query(0.0, ge=0.0, le=0.05),
@@ -1072,6 +1105,7 @@ def backtest(
             lambda_tilt=lambda_tilt,
             l_min=l_min,
             l_max=l_max,
+            book_mode=book_mode,
             option_fee_pct=option_fee_pct,
             option_slippage_pct=option_slippage_pct,
             futures_fee_pct=futures_fee_pct,
@@ -1462,6 +1496,7 @@ def download_ledger(
     lambda_tilt: Optional[float] = Query(None),
     l_min: Optional[float] = Query(None),
     l_max: Optional[float] = Query(None),
+    book_mode: Optional[str] = Query(None),
     hedger_mode: str = Query("eod_close"),
     option_fee_pct: float = Query(0.0, ge=0.0, le=0.05),
     option_slippage_pct: float = Query(0.0, ge=0.0, le=0.05),
@@ -1535,6 +1570,7 @@ def download_ledger(
             lambda_tilt=lambda_tilt,
             l_min=l_min,
             l_max=l_max,
+            book_mode=book_mode,
             option_fee_pct=option_fee_pct,
             option_slippage_pct=option_slippage_pct,
             futures_fee_pct=futures_fee_pct,
@@ -1680,6 +1716,10 @@ def download_holdings(
     tilt: str = Query("balanced", description="Vol RV tilt"),
     target_otm_delta: float = Query(0.15, gt=0.01, lt=0.5),
     long_delta_threshold: float = Query(0.05, ge=0.0, le=1.0),
+    lambda_tilt: Optional[float] = Query(None),
+    l_min: Optional[float] = Query(None),
+    l_max: Optional[float] = Query(None),
+    book_mode: Optional[str] = Query(None),
     hedger_mode: str = Query("eod_close"),
     option_fee_pct: float = Query(0.0, ge=0.0, le=0.05),
     option_slippage_pct: float = Query(0.0, ge=0.0, le=0.05),
@@ -1696,6 +1736,10 @@ def download_holdings(
             tilt=tilt,
             target_otm_delta=target_otm_delta,
             long_delta_threshold=long_delta_threshold,
+            lambda_tilt=lambda_tilt,
+            l_min=l_min,
+            l_max=l_max,
+            book_mode=book_mode,
             hedger_mode=hedger_mode,
             option_fee_pct=option_fee_pct,
             option_slippage_pct=option_slippage_pct,
@@ -1726,6 +1770,10 @@ def download_holdings(
                     {"key": "strategy_id", "value": strategy_id},
                     {"key": "universe", "value": universe},
                     {"key": "tilt", "value": tilt},
+                    {"key": "book_mode", "value": eng.book_mode},
+                    {"key": "lambda_tilt", "value": eng.lambda_tilt},
+                    {"key": "l_min", "value": eng.l_min},
+                    {"key": "l_max", "value": eng.l_max},
                     {"key": "target_otm_delta", "value": target_otm_delta},
                     {"key": "long_delta_threshold", "value": long_delta_threshold},
                     {"key": "hedger_mode", "value": hedger_mode},
