@@ -16,6 +16,7 @@ import {
   ComposedChart,
   ReferenceLine,
   Cell,
+  LabelList,
 } from 'recharts';
 import { CalendarClock, ExternalLink, Info } from 'lucide-react';
 
@@ -48,6 +49,14 @@ interface Bridge {
   event_vol_5s: number;
 }
 
+interface IeTrajectoryPoint {
+  offset: number;
+  obs_date: string;
+  ie?: number | null;
+  bg_vol?: number | null;
+  status?: string | null;
+}
+
 interface PanelRow {
   ticker: string;
   ead_date: string;
@@ -70,6 +79,9 @@ interface PanelRow {
   num_events_covered?: number | null;
   upcoming_eads?: string[];
   curve_points?: CurvePoint[];
+  ie_trajectory?: IeTrajectoryPoint[];
+  hist_re_mean?: number | null;
+  hist_re_median?: number | null;
   s0?: number | null;
   s1?: number | null;
   T0?: number | null;
@@ -170,6 +182,7 @@ const EventDrivenStudyView: React.FC = () => {
   const [status, setStatus] = useState<StatusFilter>('INVERTED');
   const [showAlgo, setShowAlgo] = useState(false);
   const [selectedKey, setSelectedKey] = useState<string | null>(null);
+  const [showExPostRe, setShowExPostRe] = useState(true);
 
   useEffect(() => {
     const ac = new AbortController();
@@ -351,11 +364,18 @@ const EventDrivenStudyView: React.FC = () => {
         : okRows.filter((r) => r.ticker === ticker);
     return [...pool]
       .sort((a, b) => String(a.ead_date).localeCompare(String(b.ead_date)))
-      .map((r) => ({
-        d: String(r.ead_date).slice(0, 10),
-        re: 100 * (r.realised_earning_move as number),
-        ie: 100 * (r.implied_earning_move as number),
-      }));
+      .map((r) => {
+        const ie = 100 * (r.implied_earning_move as number);
+        const re = 100 * (r.realised_earning_move as number);
+        const erp = ie - re;
+        return {
+          d: String(r.ead_date).slice(0, 10),
+          ie,
+          re,
+          erp,
+          reFill: erp > 0 ? SLATE : ROSE,
+        };
+      });
   }, [okRows, ticker, selectedEvent]);
 
   const erpBars = useMemo(() => {
@@ -384,16 +404,89 @@ const EventDrivenStudyView: React.FC = () => {
       }));
   }, [selectedEvent]);
 
-  const bridgeBars = useMemo(() => {
+  /** Rule-5× waterfall in variance bps (×10,000); floating segments sum toward T1. */
+  const waterfallBars = useMemo(() => {
     const b = selectedEvent?.bridge;
-    if (!b) return [] as { name: string; v: number; fill: string }[];
+    if (!b) return [] as {
+      name: string;
+      base: number;
+      rise: number;
+      fill: string;
+      share: number;
+      bps: number;
+    }[];
+    const t0 = Number(b.total_var_T0) || 0;
+    const bg = Number(b.bg_var_segment) || 0;
+    const jump = Number(b.event_var_jump) || 0;
+    const t1 = Number(b.total_var_T1) || 0;
+    const toBps = (v: number) => 10000 * v;
+    const share = (v: number) => (t1 > 0 ? (100 * v) / t1 : NaN);
+    const t0b = toBps(t0);
+    const bgb = toBps(bg);
+    const jb = toBps(jump);
+    const t1b = toBps(t1);
     return [
-      { name: 'Total Var T0', v: b.total_var_T0, fill: MUTED },
-      { name: 'Bg Segment', v: b.bg_var_segment, fill: NAVY },
-      { name: 'Event Jump', v: b.event_var_jump, fill: GOLD },
-      { name: 'Total Var T1', v: b.total_var_T1, fill: SLATE },
+      { name: 'T0 Total', base: 0, rise: t0b, fill: MUTED, share: share(t0), bps: t0b },
+      { name: 'Normal Diff', base: t0b, rise: bgb, fill: NAVY, share: share(bg), bps: bgb },
+      { name: 'Event Jump', base: t0b + bgb, rise: jb, fill: GOLD, share: share(jump), bps: jb },
+      { name: 'T1 Total', base: 0, rise: t1b, fill: SLATE, share: 100, bps: t1b },
     ];
   }, [selectedEvent]);
+
+  const ieEvolution = useMemo(() => {
+    const pts = selectedEvent?.ie_trajectory || [];
+    return [...pts]
+      .filter((p) => Number.isFinite(p.offset))
+      .sort((a, b) => a.offset - b.offset)
+      .map((p) => ({
+        offset: p.offset,
+        obs: String(p.obs_date || '').slice(0, 10),
+        ie: p.ie != null && Number.isFinite(p.ie) ? 100 * p.ie : null,
+        bg: p.bg_vol != null && Number.isFinite(p.bg_vol) ? 100 * p.bg_vol : null,
+        status: p.status || '',
+      }));
+  }, [selectedEvent]);
+
+  const histRePct = useMemo(() => {
+    if (!selectedEvent) return null as number | null;
+    const fromRow = selectedEvent.hist_re_mean;
+    if (fromRow != null && Number.isFinite(fromRow)) return 100 * fromRow;
+    // Fallback: mean of prior same-ticker REs in this mode panel (ex-ante).
+    const tkr = selectedEvent.ticker;
+    const ead = String(selectedEvent.ead_date);
+    const prior = (modeData?.panel || [])
+      .filter((r) => r.ticker === tkr && String(r.ead_date) < ead)
+      .map((r) => r.realised_earning_move)
+      .filter((x): x is number => x != null && Number.isFinite(x));
+    if (!prior.length) return null;
+    return 100 * mean(prior.slice(-8));
+  }, [selectedEvent, modeData]);
+
+  const exPostRePct = useMemo(() => {
+    const re = selectedEvent?.realised_earning_move;
+    return re != null && Number.isFinite(re) ? 100 * re : null;
+  }, [selectedEvent]);
+
+  const crossMode = useMemo(() => {
+    if (!payload?.modes || !selectedEvent) return null;
+    const key = `${selectedEvent.ticker}|${String(selectedEvent.ead_date).slice(0, 10)}`;
+    const find = (m: ModeKey) =>
+      (payload.modes?.[m]?.panel || []).find(
+        (r) => `${r.ticker}|${String(r.ead_date).slice(0, 10)}` === key
+      );
+    const orats = find('orats');
+    const rule = find('rule_5x');
+    const ieO = orats?.implied_earning_move;
+    const ieR = rule?.implied_earning_move;
+    if (ieO == null || ieR == null || !Number.isFinite(ieO) || !Number.isFinite(ieR)) return null;
+    const gap = Math.abs(ieO - ieR);
+    return {
+      ieOrats: ieO,
+      ieRule: ieR,
+      gap,
+      dislocation: gap > 0.015,
+    };
+  }, [payload, selectedEvent]);
 
   const summaryRows = useMemo(() => {
     if (!modeData) return [] as TickerSummary[];
@@ -539,9 +632,13 @@ const EventDrivenStudyView: React.FC = () => {
               title={
                 mode === 'orats'
                   ? `Term Structure · ${selectedEvent ? `${selectedEvent.ticker} ${String(selectedEvent.ead_date).slice(0, 10)}` : '—'}`
-                  : `Variance Bridge · ${selectedEvent ? `${selectedEvent.ticker} ${String(selectedEvent.ead_date).slice(0, 10)}` : '—'}`
+                  : `Variance Waterfall · ${selectedEvent ? `${selectedEvent.ticker} ${String(selectedEvent.ead_date).slice(0, 10)}` : '—'}`
               }
-              note={mode === 'orats' ? 'X=Expiration · Y=ATM IV%' : 'X=component · Y=variance'}
+              note={
+                mode === 'orats'
+                  ? 'X=Expiration · Y=ATM IV%'
+                  : 'Waterfall · variance bps + % of T1'
+              }
             >
               {mode === 'orats' ? (
                 curveSeries.length ? (
@@ -586,30 +683,64 @@ const EventDrivenStudyView: React.FC = () => {
                 ) : (
                   <div className="h-full flex items-center justify-center text-xs text-slate-400">No curve_points for selection</div>
                 )
-              ) : bridgeBars.length ? (
+              ) : waterfallBars.length ? (
                 <div className="h-full flex flex-col">
                   <div className="text-[11px] text-[#000066] mb-1 font-mono font-bold">
-                    Daily vol s={pct(selectedEvent?.s_daily_1d)} · Event 5s={pct(selectedEvent?.event_vol_5s ?? selectedEvent?.implied_earning_move)}
+                    Daily vol s={pct(selectedEvent?.s_daily_1d)} · Event 5s=
+                    {pct(selectedEvent?.event_vol_5s ?? selectedEvent?.implied_earning_move)} · Y in
+                    variance bps
                   </div>
                   <div className="flex-1 min-h-0">
                     <ResponsiveContainer width="100%" height="100%">
-                      <BarChart data={bridgeBars} margin={{ top: 20, right: 12, left: 8, bottom: 28 }}>
+                      <BarChart data={waterfallBars} margin={{ top: 28, right: 12, left: 8, bottom: 28 }}>
                         <CartesianGrid strokeDasharray="3 3" stroke="#e2e8f0" />
                         <XAxis
                           dataKey="name"
                           tick={{ fontSize: 10, fill: AXIS }}
-                          label={{ value: 'Variance component', position: 'insideBottom', offset: -12, fontSize: 11, fill: AXIS, fontWeight: 600 }}
+                          label={{
+                            value: 'Variance waterfall',
+                            position: 'insideBottom',
+                            offset: -12,
+                            fontSize: 11,
+                            fill: AXIS,
+                            fontWeight: 600,
+                          }}
                         />
                         <YAxis
                           tick={{ fontSize: 10, fill: AXIS }}
-                          width={48}
-                          label={{ value: 'Total variance', angle: -90, position: 'insideLeft', offset: 4, fontSize: 11, fill: AXIS, fontWeight: 600 }}
+                          width={52}
+                          label={{
+                            value: 'Variance (bps)',
+                            angle: -90,
+                            position: 'insideLeft',
+                            offset: 4,
+                            fontSize: 11,
+                            fill: AXIS,
+                            fontWeight: 600,
+                          }}
                         />
-                        <Tooltip contentStyle={{ fontSize: 11 }} />
-                        <Bar dataKey="v" name="Variance" radius={[3, 3, 0, 0]}>
-                          {bridgeBars.map((d, i) => (
+                        <Tooltip
+                          contentStyle={{ fontSize: 11 }}
+                          formatter={(v: number, name: string, ctx: { payload?: { share?: number; bps?: number } }) => {
+                            if (name === 'base') return [null, null];
+                            const share = ctx?.payload?.share;
+                            const bps = ctx?.payload?.bps ?? v;
+                            const shareTxt =
+                              share != null && Number.isFinite(share) ? ` · ${share.toFixed(1)}% of T1` : '';
+                            return [`${Number(bps).toFixed(1)} bps${shareTxt}`, 'Component'];
+                          }}
+                        />
+                        <Bar dataKey="base" stackId="wf" fill="transparent" legendType="none" isAnimationActive={false} />
+                        <Bar dataKey="rise" stackId="wf" name="Variance bps" radius={[3, 3, 0, 0]}>
+                          {waterfallBars.map((d, i) => (
                             <Cell key={i} fill={d.fill} />
                           ))}
+                          <LabelList
+                            dataKey="share"
+                            position="top"
+                            formatter={(v: number) => (v == null || !Number.isFinite(v) ? '' : `${v.toFixed(0)}%`)}
+                            style={{ fontSize: 10, fill: AXIS, fontWeight: 600 }}
+                          />
                         </Bar>
                       </BarChart>
                     </ResponsiveContainer>
@@ -657,9 +788,12 @@ const EventDrivenStudyView: React.FC = () => {
               </ResponsiveContainer>
             </ChartCard>
 
-            <ChartCard title={`Quarterly Track · ${trackData.length ? (ticker === 'ALL' ? selectedEvent?.ticker : ticker) : '—'}`} note="X=EAD · Y=move %">
+            <ChartCard
+              title={`Quarterly Track · ${trackData.length ? (ticker === 'ALL' ? selectedEvent?.ticker : ticker) : '—'}`}
+              note="Grouped bars · IE navy · RE slate/rose"
+            >
               <ResponsiveContainer width="100%" height="100%">
-                <ComposedChart data={trackData} margin={{ top: 28, right: 12, left: 8, bottom: 28 }}>
+                <BarChart data={trackData} margin={{ top: 28, right: 12, left: 8, bottom: 28 }}>
                   <CartesianGrid strokeDasharray="3 3" stroke="#e2e8f0" />
                   <XAxis
                     dataKey="d"
@@ -673,11 +807,23 @@ const EventDrivenStudyView: React.FC = () => {
                     width={44}
                     label={{ value: 'Move %', angle: -90, position: 'insideLeft', offset: 4, fontSize: 11, fill: AXIS, fontWeight: 600 }}
                   />
-                  <Tooltip contentStyle={{ fontSize: 11 }} />
+                  <Tooltip
+                    contentStyle={{ fontSize: 11 }}
+                    formatter={(v: number, name: string, ctx: { payload?: { erp?: number } }) => {
+                      const erp = ctx?.payload?.erp;
+                      const erpTxt =
+                        erp != null && Number.isFinite(erp) ? ` · ERP ${erp >= 0 ? '+' : ''}${erp.toFixed(2)}%` : '';
+                      return [`${Number(v).toFixed(2)}%${name === 'IE %' ? erpTxt : ''}`, name];
+                    }}
+                  />
                   <Legend verticalAlign="top" align="right" height={22} wrapperStyle={{ fontSize: 10 }} />
-                  <Bar dataKey="re" name="RE %" fill={MUTED} radius={[2, 2, 0, 0]} maxBarSize={18} />
-                  <Line type="monotone" dataKey="ie" name="IE %" stroke={NAVY} strokeWidth={2} dot={{ r: 3, fill: GOLD, stroke: NAVY }} />
-                </ComposedChart>
+                  <Bar dataKey="ie" name="IE %" fill={NAVY} radius={[2, 2, 0, 0]} maxBarSize={16} />
+                  <Bar dataKey="re" name="RE %" radius={[2, 2, 0, 0]} maxBarSize={16}>
+                    {trackData.map((d, i) => (
+                      <Cell key={i} fill={d.reFill} />
+                    ))}
+                  </Bar>
+                </BarChart>
               </ResponsiveContainer>
             </ChartCard>
 
@@ -717,6 +863,148 @@ const EventDrivenStudyView: React.FC = () => {
             </ChartCard>
           </div>
 
+          <ChartCard
+            tall
+            title={`IE Evolution · ${selectedEvent ? `${selectedEvent.ticker} ${String(selectedEvent.ead_date).slice(0, 10)}` : '—'}`}
+            note="X=days to t0 · Y=IE% · refs=Hist RE / Ex-Post RE"
+          >
+            {ieEvolution.length ? (
+              <div className="h-full flex flex-col">
+                <div className="flex items-center justify-end gap-3 mb-1">
+                  <label className="text-[10px] text-slate-500 flex items-center gap-1 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      className="accent-[#000066]"
+                      checked={showExPostRe}
+                      onChange={(e) => setShowExPostRe(e.target.checked)}
+                    />
+                    Show Ex-Post RE
+                  </label>
+                </div>
+                <div className="flex-1 min-h-0">
+                  <ResponsiveContainer width="100%" height="100%">
+                    <ComposedChart data={ieEvolution} margin={{ top: 20, right: 48, left: 8, bottom: 28 }}>
+                      <CartesianGrid strokeDasharray="3 3" stroke="#e2e8f0" />
+                      <XAxis
+                        dataKey="offset"
+                        type="number"
+                        domain={['dataMin', 0]}
+                        tick={{ fontSize: 10, fill: AXIS }}
+                        label={{
+                          value: 'Trading days to t0',
+                          position: 'insideBottom',
+                          offset: -12,
+                          fontSize: 11,
+                          fill: AXIS,
+                          fontWeight: 600,
+                        }}
+                      />
+                      <YAxis
+                        yAxisId="ie"
+                        tick={{ fontSize: 10, fill: AXIS }}
+                        unit="%"
+                        width={48}
+                        label={{
+                          value: 'IE %',
+                          angle: -90,
+                          position: 'insideLeft',
+                          offset: 4,
+                          fontSize: 11,
+                          fill: AXIS,
+                          fontWeight: 600,
+                        }}
+                      />
+                      <YAxis
+                        yAxisId="bg"
+                        orientation="right"
+                        tick={{ fontSize: 10, fill: SLATE }}
+                        unit="%"
+                        width={48}
+                        label={{
+                          value: 'BgVol %',
+                          angle: 90,
+                          position: 'insideRight',
+                          offset: 4,
+                          fontSize: 11,
+                          fill: SLATE,
+                          fontWeight: 600,
+                        }}
+                      />
+                      <Tooltip
+                        contentStyle={{ fontSize: 11 }}
+                        formatter={(v: number, name: string) => [
+                          v == null || !Number.isFinite(v) ? '—' : `${Number(v).toFixed(2)}%`,
+                          name,
+                        ]}
+                        labelFormatter={(_, p) => {
+                          const row = p?.[0]?.payload;
+                          return row
+                            ? `offset=${row.offset} · ${row.obs}${row.status ? ` · ${row.status}` : ''}`
+                            : '';
+                        }}
+                      />
+                      <Legend verticalAlign="top" align="right" height={22} wrapperStyle={{ fontSize: 10 }} />
+                      <ReferenceLine yAxisId="ie" x={0} stroke={MUTED} strokeDasharray="3 3" />
+                      {histRePct != null ? (
+                        <ReferenceLine
+                          yAxisId="ie"
+                          y={histRePct}
+                          stroke={GOLD}
+                          strokeDasharray="2 4"
+                          label={{
+                            value: `Hist 8Q RE ${histRePct.toFixed(1)}%`,
+                            position: 'insideTopLeft',
+                            fill: GOLD,
+                            fontSize: 10,
+                          }}
+                        />
+                      ) : null}
+                      {showExPostRe && exPostRePct != null ? (
+                        <ReferenceLine
+                          yAxisId="ie"
+                          y={exPostRePct}
+                          stroke={ROSE}
+                          strokeDasharray="6 3"
+                          label={{
+                            value: `Ex-Post RE ${exPostRePct.toFixed(1)}%`,
+                            position: 'insideBottomLeft',
+                            fill: ROSE,
+                            fontSize: 10,
+                          }}
+                        />
+                      ) : null}
+                      <Line
+                        yAxisId="ie"
+                        type="monotone"
+                        dataKey="ie"
+                        name="IE %"
+                        stroke={NAVY}
+                        strokeWidth={2.2}
+                        connectNulls={false}
+                        dot={{ r: 3.5, fill: GOLD, stroke: NAVY }}
+                      />
+                      <Line
+                        yAxisId="bg"
+                        type="monotone"
+                        dataKey="bg"
+                        name="BgVol %"
+                        stroke={SLATE}
+                        strokeDasharray="5 4"
+                        strokeWidth={1.6}
+                        connectNulls={false}
+                        dot={false}
+                      />
+                    </ComposedChart>
+                  </ResponsiveContainer>
+                </div>
+              </div>
+            ) : (
+              <div className="h-full flex items-center justify-center text-xs text-slate-400">
+                No ie_trajectory for selection
+              </div>
+            )}
+          </ChartCard>
+
           <ChartCard title="ERP (IE − RE) over time" note="X=EAD · Y=ERP %">
             <ResponsiveContainer width="100%" height="100%">
               <BarChart data={erpBars} margin={{ top: 20, right: 12, left: 8, bottom: 28 }}>
@@ -745,7 +1033,32 @@ const EventDrivenStudyView: React.FC = () => {
           </ChartCard>
 
           <div className="bg-white border border-slate-200 rounded-lg p-3 shadow-sm space-y-2">
-            <h3 className="text-xs font-bold text-[#000066]">Event Panel · click row to inspect</h3>
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h3 className="text-xs font-bold text-[#000066]">Event Panel · click row to inspect</h3>
+              {crossMode ? (
+                <div className="flex items-center gap-2 text-[11px]">
+                  <span className="px-2 py-0.5 rounded border border-slate-200 bg-slate-50 tabular-nums">
+                    ORATS IE <span className="font-bold text-[#000066]">{pct(crossMode.ieOrats)}</span>
+                  </span>
+                  <span className="px-2 py-0.5 rounded border border-slate-200 bg-slate-50 tabular-nums">
+                    Rule 5× IE <span className="font-bold text-[#000066]">{pct(crossMode.ieRule)}</span>
+                  </span>
+                  <span
+                    className={`px-2 py-0.5 rounded font-bold ${
+                      crossMode.dislocation
+                        ? 'bg-rose-50 text-rose-700 border border-rose-100'
+                        : 'bg-emerald-50 text-emerald-700 border border-emerald-100'
+                    }`}
+                  >
+                    {crossMode.dislocation
+                      ? `Front-End Dislocation · Δ ${(100 * crossMode.gap).toFixed(1)}%`
+                      : `Aligned · Δ ${(100 * crossMode.gap).toFixed(1)}%`}
+                  </span>
+                </div>
+              ) : selectedEvent ? (
+                <span className="text-[10px] text-slate-400">Cross-mode IE unavailable for selection</span>
+              ) : null}
+            </div>
             <div className="overflow-auto max-h-[380px] border border-slate-100 rounded-md">
               <table className="w-full text-[11px] whitespace-nowrap min-w-[1100px]">
                 <thead className="bg-slate-50 sticky top-0">

@@ -395,13 +395,19 @@ def build_event_expiry_points(
     max_events: int = 4,
 ) -> tuple[list[ExpiryVariancePoint], pd.DataFrame, str]:
     """Build ATM expiry points for a stripper. Returns (points, panel, status_if_empty)."""
-    opt = options_df.copy()
-    opt["quote_date"] = pd.to_datetime(opt["quote_date"]).dt.date
-    opt["expiration"] = pd.to_datetime(opt["expiration"]).dt.date
-    snap = opt.loc[
-        (opt["quote_date"] == _as_date(quote_date))
-        & (opt["ticker"].astype(str) == str(ticker))
-    ]
+    # Prefer pre-normalized date columns (backtest path). Fallback: parse once on a copy.
+    qd = _as_date(quote_date)
+    tkr = str(ticker)
+    opt = options_df
+    sample = opt["quote_date"].iloc[0] if len(opt) else None
+    if sample is not None and not isinstance(sample, date):
+        opt = opt.copy()
+        opt["quote_date"] = pd.to_datetime(opt["quote_date"]).dt.date
+        opt["expiration"] = pd.to_datetime(opt["expiration"]).dt.date
+    mask = (opt["quote_date"] == qd) & (opt["ticker"].astype(str).str.upper() == tkr.upper())
+    snap = opt.loc[mask].copy()
+    if not snap.empty and not isinstance(snap["expiration"].iloc[0], date):
+        snap["expiration"] = pd.to_datetime(snap["expiration"]).dt.date
     if snap.empty:
         return [], pd.DataFrame(), "NO_OPTIONS_ON_T0"
 

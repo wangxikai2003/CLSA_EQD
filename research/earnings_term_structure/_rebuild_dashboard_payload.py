@@ -105,6 +105,10 @@ def _algorithms_orats() -> dict[str, str]:
         "earning_risk_premium": "ERP = IE − RE (positive ⇒ ex-ante rich / short-vol favorable).",
         "std_move": "r / √(IE² + max(α_bg,0)·ΔT_eff(t0,t1)).",
         "win_rate": "P(ERP > 0) among inverted OK / OK_LOW_DOF events.",
+        "ie_trajectory": (
+            "Pre-event IE evolution: re-strip on each of the last 10 trading sessions "
+            "through t0 using only that day's option quotes + spot (offset −10…0)."
+        ),
     }
 
 
@@ -123,6 +127,10 @@ def _algorithms_rule5x() -> dict[str, str]:
         "earning_risk_premium": "ERP = IE − RE.",
         "std_move": "r / √(IE² + max(α_bg,0)·ΔT_eff(t0,t1)).",
         "win_rate": "P(ERP > 0) among OK_RULE_5X events.",
+        "ie_trajectory": (
+            "Pre-event IE evolution: re-strip Rule-5× on each of the last 10 trading "
+            "sessions through t0 (offset −10…0); AMC may use synthetic T0 on late days."
+        ),
     }
 
 
@@ -135,7 +143,20 @@ def _panel_records(panel: pd.DataFrame) -> list[dict[str, Any]]:
 def _run_mode(name: str, stripper: Any, events: pd.DataFrame, prices: pd.DataFrame, options: pd.DataFrame, rates: pd.DataFrame) -> dict[str, Any]:
     print(f"Running backtest [{name}]…", flush=True)
     engine = EarningsBacktestEngine(stripper=stripper)
-    panel = engine.run(options, events, prices, rates)
+    # Per-ticker option slices keep peak RAM bounded (full OPRA frame × trajectory OOMs).
+    events = events.copy()
+    events["ticker"] = events["ticker"].astype(str).str.upper()
+    options = options.copy()
+    options["ticker"] = options["ticker"].astype(str).str.upper()
+    tickers = sorted(events["ticker"].unique().tolist())
+    chunks: list[pd.DataFrame] = []
+    for i, tkr in enumerate(tickers, start=1):
+        ev_t = events.loc[events["ticker"] == tkr]
+        opt_t = options.loc[options["ticker"] == tkr]
+        print(f"  [{name}] {i}/{len(tickers)} {tkr} events={len(ev_t)} opt_rows={len(opt_t)}", flush=True)
+        chunk = engine.run(opt_t, ev_t, prices, rates)
+        chunks.append(chunk)
+    panel = pd.concat(chunks, ignore_index=True) if chunks else pd.DataFrame()
     print(f"  rows={len(panel)}", flush=True)
     panel = _normalize_panel_dates(panel)
 

@@ -29,9 +29,14 @@ from earnings_term_structure.wls_strip import (
     fit_wls_term_structure,
 )
 from earnings_term_structure.earnings_vrp_backtest import (
+    BacktestConfig,
+    build_ie_trajectory,
     generate_vrp_report,
     is_inverted_ok_status,
+    observation_offsets_to_t0,
 )
+from earnings_term_structure.effective_variance_time import TradingCalendar
+from earnings_term_structure.wls_strip import TermStructureResult
 
 
 def _steep_weekly_panel() -> list[ExpiryVariancePoint]:
@@ -269,3 +274,79 @@ def test_panel_fit_alpha_units_annualized():
     assert res.alpha_bg_var >= ALPHA_BG_VAR_FLOOR - 1e-9
     # Recovered IE ≈ sqrt(0.006) ≈ 0.077
     assert res.implied_earning_move == pytest.approx(np.sqrt(0.006), rel=0.15)
+
+
+def test_observation_offsets_end_at_zero():
+    cal = TradingCalendar.build(date(2025, 1, 2), date(2025, 2, 28))
+    t0 = date(2025, 2, 14)  # Friday
+    while not cal.is_trading_day(t0):
+        t0 = cal.prev_trading_day(t0)
+    offs = observation_offsets_to_t0(cal, t0, lookback_obs_days=10)
+    assert offs[-1] == (0, t0)
+    assert offs[0][0] == -10
+    assert len(offs) == 11
+    assert all(o[0] == i - 10 for i, o in enumerate(offs))
+
+
+def test_build_ie_trajectory_uses_anchor_and_marks_missing_quotes():
+    cal = TradingCalendar.build(date(2025, 1, 2), date(2025, 2, 28))
+    t0 = date(2025, 2, 14)
+    while not cal.is_trading_day(t0):
+        t0 = cal.prev_trading_day(t0)
+    offs = observation_offsets_to_t0(cal, t0, lookback_obs_days=3)
+    # Only t0 has "options"; earlier days should be NO_OPTIONS_ON_OBS.
+    quote_dates = {t0}
+    prices = pd.DataFrame(
+        [
+            {"quote_date": d, "ticker": "AAA", "close": 100.0, "adj_close": 100.0}
+            for _, d in offs
+        ]
+    )
+    anchor = TermStructureResult(
+        ticker="AAA",
+        quote_date=t0,
+        ead_date=t0,
+        implied_earning_move=0.08,
+        background_vol=0.25,
+        alpha_bg_var=0.0625,
+        beta_jump_var=0.0064,
+        beta_tstat=3.0,
+        r_squared=0.9,
+        num_expiries=4,
+        max_resid_expiry=None,
+        max_std_resid=0.0,
+        status="OK",
+    )
+
+    class _StubStripper(BaseTermStructureStripper):
+        def strip_earnings_variance(self, expiry_points, upcoming_eads):
+            raise AssertionError("should not strip when quotes missing / offset=0 anchored")
+
+    traj = build_ie_trajectory(
+        options_df=pd.DataFrame(
+            columns=["quote_date", "ticker", "expiration", "iv", "strike", "cp_flag", "bid", "ask", "mid"]
+        ),
+        prices=prices,
+        calendar=cal,
+        ticker="AAA",
+        t0=t0,
+        ead_date=t0,
+        ead_timing="AMC",
+        next_ead_date=None,
+        next_ead_timing=None,
+        ex_div_date=None,
+        upcoming_eads=[(t0, "AMC")],
+        rates_df=None,
+        atm_config=None,
+        stripper=_StubStripper(),
+        beta_prior=None,
+        lookback_obs_days=3,
+        quote_dates_with_options=quote_dates,
+        anchor_strip=anchor,
+    )
+    assert [p["offset"] for p in traj] == [-3, -2, -1, 0]
+    assert traj[-1]["ie"] == pytest.approx(0.08)
+    assert traj[-1]["bg_vol"] == pytest.approx(0.25)
+    assert traj[-1]["status"] == "OK"
+    assert all(p["status"] == "NO_OPTIONS_ON_OBS" for p in traj[:-1])
+    assert BacktestConfig().lookback_obs_days == 10

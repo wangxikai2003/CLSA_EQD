@@ -48,8 +48,10 @@ def is_inverted_ok_status(status: str | None) -> bool:
 class BacktestConfig:
     beta_lookback: int = 60
     hist_window: int = 8
-    hist_min_periods: int = 4
+    # Research panels often have ≤4 EADs/ticker; keep hist RE actionable from the 2nd event.
+    hist_min_periods: int = 1
     benchmark_ticker: str = "SPY"
+    lookback_obs_days: int = 10
     calendar: CalendarConfig = CalendarConfig()
     alignment: AlignmentConfig = AlignmentConfig()
     atm: ATMConfig = ATMConfig()
@@ -173,7 +175,7 @@ def add_historical_benchmarks(
     panel: pd.DataFrame,
     *,
     window: int = 8,
-    min_periods: int = 4,
+    min_periods: int = 1,
 ) -> pd.DataFrame:
     """Point-in-time rolling hist stats on prior realised_earning_move (excludes current)."""
     if panel.empty:
@@ -237,6 +239,141 @@ def _upcoming_eads_for_ticker(
         if len(rows) >= max_events:
             break
     return rows
+
+
+def observation_offsets_to_t0(
+    calendar: TradingCalendar,
+    t0: date,
+    *,
+    lookback_obs_days: int = 10,
+) -> list[tuple[int, date]]:
+    """Return [(offset, obs_date), ...] with offset in [-lookback, 0] ending at t0."""
+    t0 = _as_date(t0)
+    lookback = max(0, int(lookback_obs_days))
+    try:
+        start = calendar.prev_trading_day(t0) - timedelta(days=max(lookback * 3, 20))
+    except ValueError:
+        start = t0 - timedelta(days=max(lookback * 3, 20))
+    try:
+        days = [_as_date(d) for d in calendar.trading_days(start, t0, inclusive="both")]
+    except ValueError:
+        days = []
+    days = [d for d in days if d <= t0]
+    if t0 not in days:
+        days.append(t0)
+        days = sorted(set(days))
+    if not days:
+        return [(0, t0)]
+    window = days[-(lookback + 1) :]
+    # Align offsets so the last day is always 0 (= t0 when t0 is a session).
+    return [(i - (len(window) - 1), d) for i, d in enumerate(window)]
+
+
+def build_ie_trajectory(
+    *,
+    options_df: pd.DataFrame,
+    prices: pd.DataFrame,
+    calendar: TradingCalendar,
+    ticker: str,
+    t0: date,
+    ead_date: date,
+    ead_timing: str,
+    next_ead_date: date | None,
+    next_ead_timing: str | None,
+    ex_div_date: date | None,
+    upcoming_eads: list[tuple[date, str]],
+    rates_df: pd.DataFrame | None,
+    atm_config: ATMConfig,
+    stripper: BaseTermStructureStripper,
+    beta_prior: float | None,
+    lookback_obs_days: int = 10,
+    quote_dates_with_options: set[date] | None = None,
+    anchor_strip: TermStructureResult | None = None,
+) -> list[dict[str, Any]]:
+    """Strip IE on each of the last ``lookback_obs_days`` trading sessions through t0.
+
+    Only uses market data observable on ``obs_d`` (quote_date=obs_d, spot=close(obs_d)).
+    When ``anchor_strip`` is provided it is reused for offset=0 (the final t0 strip).
+    """
+    offsets = observation_offsets_to_t0(
+        calendar, t0, lookback_obs_days=lookback_obs_days
+    )
+    traj: list[dict[str, Any]] = []
+    opt_dates = quote_dates_with_options
+    if opt_dates is None:
+        qd = pd.to_datetime(options_df["quote_date"]).dt.date
+        opt_dates = set(qd.unique().tolist())
+
+    for offset, obs_d in offsets:
+        obs_d = _as_date(obs_d)
+        if offset == 0 and anchor_strip is not None:
+            ie = float(anchor_strip.implied_earning_move)
+            bg = float(anchor_strip.background_vol)
+            traj.append(
+                {
+                    "offset": int(offset),
+                    "obs_date": obs_d.isoformat(),
+                    "ie": ie if np.isfinite(ie) else None,
+                    "bg_vol": bg if np.isfinite(bg) else None,
+                    "status": str(anchor_strip.status or ""),
+                }
+            )
+            continue
+
+        if obs_d not in opt_dates:
+            traj.append(
+                {
+                    "offset": int(offset),
+                    "obs_date": obs_d.isoformat(),
+                    "ie": None,
+                    "bg_vol": None,
+                    "status": "NO_OPTIONS_ON_OBS",
+                }
+            )
+            continue
+
+        spot = _price_on(prices, ticker, obs_d, "close")
+        if not (np.isfinite(spot) and spot > 0):
+            traj.append(
+                {
+                    "offset": int(offset),
+                    "obs_date": obs_d.isoformat(),
+                    "ie": None,
+                    "bg_vol": None,
+                    "status": "NO_SPOT_ON_OBS",
+                }
+            )
+            continue
+
+        strip = strip_earnings_from_chain(
+            options_df,
+            ticker=ticker,
+            quote_date=obs_d,
+            ead_date=ead_date,
+            ead_timing=ead_timing,
+            spot=float(spot),
+            calendar=calendar,
+            next_ead_date=next_ead_date,
+            next_ead_timing=next_ead_timing,
+            upcoming_eads=upcoming_eads,
+            rates_df=rates_df,
+            ex_div_date=ex_div_date,
+            atm_config=atm_config,
+            stripper=stripper,
+            beta_prior=beta_prior,
+        )
+        ie = float(strip.implied_earning_move)
+        bg = float(strip.background_vol)
+        traj.append(
+            {
+                "offset": int(offset),
+                "obs_date": obs_d.isoformat(),
+                "ie": ie if np.isfinite(ie) else None,
+                "bg_vol": bg if np.isfinite(bg) else None,
+                "status": str(strip.status or ""),
+            }
+        )
+    return traj
 
 
 def _flatten_strip_diagnostics(diag: dict[str, Any] | None) -> dict[str, Any]:
@@ -338,12 +475,27 @@ def run_earnings_vrp_backtest(
     # Chronological per ticker so ORATS can use rolling realized-event-variance prior.
     aligned = sorted(aligned, key=lambda e: (str(e.ticker), e.ead_date))
 
+    # Per-ticker option slices with date columns normalized once (trajectory is ~11× denser).
+    options_by_ticker: dict[str, pd.DataFrame] = {}
+    quote_dates_by_ticker: dict[str, set[date]] = {}
+    for t, g in options.groupby(options["ticker"].astype(str).str.upper()):
+        gg = g.copy()
+        gg["quote_date"] = pd.to_datetime(gg["quote_date"]).dt.date
+        gg["expiration"] = pd.to_datetime(gg["expiration"]).dt.date
+        gg["ticker"] = str(t).upper()
+        options_by_ticker[str(t).upper()] = gg
+        quote_dates_by_ticker[str(t).upper()] = set(gg["quote_date"].unique().tolist())
+
     hist_re2: dict[str, list[float]] = {}
     cross_re2: list[float] = []
     rows: list[dict[str, Any]] = []
     max_events = int(getattr(active_stripper, "max_events", 4))
 
-    for ev in aligned:
+    for i_ev, ev in enumerate(aligned):
+        tkr = str(ev.ticker).upper()
+        opt_t = options_by_ticker.get(tkr, options.iloc[0:0])
+        if i_ev > 0 and i_ev % 10 == 0:
+            print(f"  …stripped {i_ev}/{len(aligned)} events", flush=True)
         spot = _price_on(prices, ev.ticker, ev.t0, "close")
         upcoming = _upcoming_eads_for_ticker(
             events, ev.ticker, ev.ead_date, max_events=max_events
@@ -357,7 +509,7 @@ def run_earnings_vrp_backtest(
             beta_prior = None
 
         strip: TermStructureResult = strip_earnings_from_chain(
-            options,
+            opt_t,
             ticker=ev.ticker,
             quote_date=ev.t0,
             ead_date=ev.ead_date,
@@ -372,6 +524,26 @@ def run_earnings_vrp_backtest(
             atm_config=cfg.atm,
             stripper=active_stripper,
             beta_prior=beta_prior,
+        )
+        ie_trajectory = build_ie_trajectory(
+            options_df=opt_t,
+            prices=prices,
+            calendar=calendar,
+            ticker=ev.ticker,
+            t0=ev.t0,
+            ead_date=ev.ead_date,
+            ead_timing=ev.ead_timing,
+            next_ead_date=ev.next_ead_date,
+            next_ead_timing=ev.next_ead_timing,
+            ex_div_date=ev.ex_div_date,
+            upcoming_eads=upcoming,
+            rates_df=rates_df,
+            atm_config=cfg.atm,
+            stripper=active_stripper,
+            beta_prior=beta_prior,
+            lookback_obs_days=cfg.lookback_obs_days,
+            quote_dates_with_options=quote_dates_by_ticker.get(tkr, set()),
+            anchor_strip=strip,
         )
         realised = realized_moves(
             prices,
@@ -432,6 +604,7 @@ def run_earnings_vrp_backtest(
             "wls_status": strip.status,
             "alpha_floor_hit": strip.alpha_floor_hit,
             "calendar_source": strip.calendar_source,
+            "ie_trajectory": ie_trajectory,
             **realised,
             "earning_risk_premium": erp,
             "surprise_ratio": surprise,

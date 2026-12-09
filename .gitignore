@@ -32,3 +32,6 @@ data/us_equity_eod_corr.parquet
 data/synth_tenors_cache.json.gz
 
 .venv-rag/
+
+# Earnings IE trajectory rebuild intermediates
+research/earnings_term_structure/data/_traj_chunks/
