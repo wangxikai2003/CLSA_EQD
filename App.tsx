@@ -412,10 +412,13 @@ const App: React.FC = () => {
                     onClick={() => setActiveTab(tab)}
                     className={`px-4 py-1.5 text-xs font-bold rounded transition flex items-center gap-2 ${activeTab === tab ? 'bg-[#FFF100] text-[#000066]' : 'text-blue-200 hover:text-white'}`}
                  >
+                    {tab === ActiveTab.VANILLA && <BarChart2 size={14} />}
+                    {tab === ActiveTab.EXOTIC && <Zap size={14} />}
+                    {tab === ActiveTab.QIS && <Layers size={14} />}
                     {tab === ActiveTab.RESEARCH && <Microscope size={14} />}
+                    {tab === ActiveTab.VOL_SURFACE && <Grid size={14} />}
                     {tab === ActiveTab.MARKET && <LineChart size={14} />}
                     {tab === ActiveTab.SPREAD && <SplitSquareHorizontal size={14} />}
-                    {tab === ActiveTab.QIS && <Layers size={14} />}
                     {tab === ActiveTab.EVENT_DRIVEN && <CalendarClock size={14} />}
                     {tab}
                  </button>
@@ -425,10 +428,10 @@ const App: React.FC = () => {
             type="button"
             onClick={() => setCopilotDrawerOpen(true)}
             className="ml-2 inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-bold rounded bg-[#FFF100] text-[#000066] hover:brightness-95"
-            title="Quant Copilot · Ask AI / 问 AI"
+            title="ASK Agent"
           >
             <Sparkles size={14} />
-            Ask AI · 问 AI
+            ASK Agent
           </button>
         </div>
       </header>
