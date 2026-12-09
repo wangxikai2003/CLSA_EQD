@@ -172,15 +172,6 @@ const EventDrivenStudyView: React.FC = () => {
   const [showAlgo, setShowAlgo] = useState(false);
   const [selectedKey, setSelectedKey] = useState<string | null>(null);
 
-  useSyncAgentContext({
-    viewName: 'EventDrivenStudyView',
-    moduleTag: 'event_driven',
-    activeRunId: null,
-    focusTarget: null,
-    activeParams: { mode, ticker, status },
-    kpiSummary: { loading, err: err || null },
-  });
-
   useEffect(() => {
     const ac = new AbortController();
     setLoading(true);
@@ -283,6 +274,50 @@ const EventDrivenStudyView: React.FC = () => {
       sigmaSm: stdev(sm),
     };
   }, [okRows]);
+
+  useSyncAgentContext({
+    viewName: 'EventDrivenStudyView',
+    moduleTag: 'event_driven',
+    activeRunId: null,
+    focusTarget: selectedEvent
+      ? `${selectedEvent.ticker}|${selectedEvent.ead_date}`
+      : ticker !== 'ALL'
+        ? ticker
+        : null,
+    activeParams: {
+      mode,
+      ticker_filter: ticker,
+      // UI dropdown label — NOT the strip's wls_status field
+      status_filter: status,
+      status_filter_meaning:
+        status === 'INVERTED'
+          ? 'show strips with wls_status starting OK and without NON_INVERTED (is_inverted_ok_status)'
+          : status === 'NON_INVERTED'
+            ? 'show strips whose wls_status contains NON_INVERTED'
+            : 'show all strips',
+      selected_ticker: selectedEvent?.ticker ?? null,
+      selected_ead: selectedEvent?.ead_date ?? null,
+      selected_wls_status: selectedEvent?.wls_status ?? null,
+    },
+    kpiSummary: {
+      loading,
+      err: err || null,
+      n_filtered: filtered.length,
+      n_ok_rows: okRows.length,
+      background_vol: selectedEvent?.background_vol ?? null,
+      alpha_bg_var: selectedEvent?.alpha_bg_var ?? null,
+      implied_earning_move: selectedEvent?.implied_earning_move ?? null,
+      beta_jump_var: selectedEvent?.beta_jump_var ?? null,
+      realised_earning_move: selectedEvent?.realised_earning_move ?? null,
+      earning_risk_premium: selectedEvent?.earning_risk_premium ?? null,
+      r_squared: selectedEvent?.r_squared ?? null,
+      num_expiries: selectedEvent?.num_expiries ?? null,
+      n_curve_points: selectedEvent?.curve_points?.length ?? null,
+      sample_mean_IE: Number.isFinite(kpis.meanIE) ? kpis.meanIE : null,
+      sample_mean_RE: Number.isFinite(kpis.meanRE) ? kpis.meanRE : null,
+      sample_mean_ERP: Number.isFinite(kpis.meanERP) ? kpis.meanERP : null,
+    },
+  });
 
   const scatterIeRe = useMemo(
     () =>

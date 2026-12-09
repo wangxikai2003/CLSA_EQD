@@ -31,6 +31,8 @@ import {
 import ChartZoomFrame from './ChartZoomFrame';
 import HomQisPanel from './HomQisPanel';
 import QisLedgerPanel from './QisLedgerPanel';
+import { useSyncAgentContext } from '../../hooks/useSyncAgentContext';
+import AskAiButton from '../agent/AskAiButton';
 
 const CAL_VOL_TENORS: { key: QisTenorPair; label: string }[] = [
   { key: '3M-6M', label: '3M–6M' },
@@ -1052,6 +1054,43 @@ const QisView: React.FC = () => {
       : typeof data?.signal?.signal_mode === 'string'
         ? data.signal.signal_mode
         : signalMode) as QisSignalMode;
+
+  const maxMetrics = data?.metrics?.max;
+  useSyncAgentContext({
+    viewName: 'QisView',
+    moduleTag: 'qis',
+    activeRunId: data?._cache?.run_id ? String(data._cache.run_id) : null,
+    focusTarget: strategyId,
+    activeParams: {
+      strategy_id: strategyId,
+      strategy_name: data?.strategy_name ?? null,
+      family,
+      signal_mode: activeSignal,
+      tenor_pair: activeTenor,
+      side_mode: activeSide,
+      spread_mode: activeSpread,
+      vol_universe: isVolRv ? volUniverse : null,
+      vol_tilt: isVolRv ? volTilt : null,
+      // Explicit: QIS has no exchange margin engine in this app
+      margin_model: 'none_in_repo',
+    },
+    kpiSummary: {
+      loading,
+      err: err || null,
+      final_nav_multiple: data?.summary?.final_nav_multiple ?? null,
+      final_nav: data?.summary?.final_nav ?? null,
+      ann_return: maxMetrics?.ann_return ?? null,
+      sharpe: maxMetrics?.sharpe ?? null,
+      max_dd: maxMetrics?.max_dd ?? null,
+      cache_hit: data?._cache?.hit ?? null,
+      signal_impl_hint: isCalVol
+        ? 'backend/engine/calendar_vol_strategy.py'
+        : isVolRv
+          ? 'backend/engine (csi300_vol_rv)'
+          : null,
+    },
+  });
+
   const tenorLabel = CAL_VOL_TENORS.find((t) => t.key === activeTenor)?.label ?? activeTenor;
   const sideLabel = CAL_VOL_SIDES.find((s) => s.key === activeSide)?.label ?? activeSide;
   const spreadLabel = CAL_VOL_SPREADS.find((s) => s.key === activeSpread)?.label ?? activeSpread;
@@ -2097,7 +2136,13 @@ const QisView: React.FC = () => {
         <>
           <div className="bg-white rounded-lg border border-slate-200 p-4 space-y-3">
             <div className="flex flex-wrap items-baseline justify-between gap-2">
-              <h3 className="font-bold text-[#000066] text-sm">{data.strategy_name}</h3>
+              <h3 className="font-bold text-[#000066] text-sm flex items-center gap-2">
+                <AskAiButton
+                  prompt="解释当前策略信号与变量公式"
+                  focus={strategyId}
+                />
+                {data.strategy_name}
+              </h3>
               <div className="text-[10px] font-mono text-slate-500">
                 {data.summary.start} → {data.summary.end} · final ×{data.summary.final_nav_multiple.toFixed(3)} ·
                 NAV {data.summary.final_nav.toLocaleString('en-CN', { maximumFractionDigits: 0 })}

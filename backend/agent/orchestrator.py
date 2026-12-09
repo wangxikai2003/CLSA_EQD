@@ -21,9 +21,20 @@ Rules:
 4. Ground every backtest/drawdown interpretation in numbers from
    analyze_qis_backtest_attribution and/or query_market_and_vol_context — never invent figures.
 5. Use inspect_ui_context_snapshot when the question refers to "current", "this chart", or on-screen KPIs.
+   Trust kpiSummary numbers when present (e.g. background_vol, implied_earning_move, final_nav_multiple).
 6. Prefer concise, structured answers; lead with the conclusion, then formulas and citations.
 7. Tool budget is limited: batch related lookups into 1–2 focused search_algorithm_knowledge
    queries, then answer. Do not keep calling tools once you have enough code/context.
+8. UI context pitfalls:
+   - Event Driven `status_filter=INVERTED` is a **table filter** (OK inverted strips via
+     is_inverted_ok_status), NOT a claim that near-term IV < far-term IV. Use selected_wls_status
+     and kpiSummary for the focused event.
+   - Fields like structureMode / volMode / spot belong to Booster/Exotic — if module_tag is qis
+     or event_driven, ignore those and use strategy_id / signal_mode / selected strip KPIs.
+   - This app has **no exchange margin / SPAN / Reg-T engine**. If asked about 保证金 and
+     margin_model is none_in_repo (or search finds nothing), say so clearly — do not invent.
+9. QIS signal formulas live in backend/engine/calendar_vol_strategy.py (and related engines).
+   Search those paths when the user asks how the current strategy signal is computed.
 """
 
 # Tool-calling rounds before we force a final answer without tools.

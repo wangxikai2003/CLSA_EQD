@@ -18,7 +18,7 @@ import { fetchSurface, fetchProducts, fetchDates, ProductCode, SurfaceResponse, 
 import JwParamPanel from './components/JwParamPanel';
 import { StrikeAxisMode } from './utils/strikeAxis';
 import QuantCopilotDrawer from './components/agent/QuantCopilotDrawer';
-import { setAgentContext, setCopilotDrawerOpen } from './store/agentContextStore';
+import { replaceAgentContext, setAgentContext, setCopilotDrawerOpen } from './store/agentContextStore';
 import { Activity, BarChart2, TrendingUp, Settings, Zap, ChevronDown, Anchor, Shield, TrendingDown, ZoomIn, Maximize2, MoveHorizontal, MoveVertical, Layers, Grid, BarChart3, Microscope, Split, RefreshCw, Calculator, Copy, Link2, Database, Globe, Server, LineChart, SplitSquareHorizontal, CalendarClock, Sparkles } from 'lucide-react';
 
 // Tabs Enum
@@ -94,22 +94,33 @@ const App: React.FC = () => {
                   ? 'exotic_pricer'
                   : 'general';
 
-  // Shell-level context — tab switch clears run/focus; views refill via useSyncAgentContext.
+  // Tab switch fully replaces context so Booster/Exotic params cannot leak into QIS/Event.
+  // Child views refill details via useSyncAgentContext (replace).
   useEffect(() => {
-    setAgentContext({
+    replaceAgentContext({
       viewName: String(activeTab),
       moduleTag: appModuleTag as any,
       activeRunId: null,
       focusTarget: null,
+      activeParams: {},
+      kpiSummary: {},
     });
   }, [activeTab, appModuleTag]);
 
+  // Shell market params only for pricing/surface tabs — never merge into QIS/Event.
   useEffect(() => {
+    if (
+      activeTab !== ActiveTab.VANILLA &&
+      activeTab !== ActiveTab.VOL_SURFACE &&
+      activeTab !== ActiveTab.RESEARCH
+    ) {
+      return;
+    }
     setAgentContext({
       activeParams: { product, tradeDate, volMethod },
       kpiSummary: { spotPrice, flatVol, apiStatus },
     });
-  }, [product, tradeDate, volMethod, spotPrice, flatVol, apiStatus]);
+  }, [activeTab, product, tradeDate, volMethod, spotPrice, flatVol, apiStatus]);
 
   // Load product catalog once
   useEffect(() => {
