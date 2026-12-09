@@ -115,9 +115,12 @@ CREATE INDEX IF NOT EXISTS idx_rag_embedding_hnsw
   ON rag_knowledge_chunks USING hnsw (embedding vector_cosine_ops);
 
 -- Quant Copilot chat persistence (Cloud SQL; not GCS)
+-- workspace_key scopes a shared desk history (cross-device / cross-person).
 CREATE TABLE IF NOT EXISTS agent_chat_sessions (
   session_id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
   client_key VARCHAR(64),
+  workspace_key VARCHAR(64) NOT NULL DEFAULT 'clsa-eqd',
+  author_label VARCHAR(80),
   module_tag VARCHAR(48),
   view_name VARCHAR(80),
   title TEXT,
@@ -128,6 +131,9 @@ CREATE TABLE IF NOT EXISTS agent_chat_sessions (
 
 CREATE INDEX IF NOT EXISTS idx_agent_chat_sessions_client
   ON agent_chat_sessions (client_key, updated_at DESC);
+
+CREATE INDEX IF NOT EXISTS idx_agent_chat_sessions_workspace
+  ON agent_chat_sessions (workspace_key, updated_at DESC);
 
 CREATE TABLE IF NOT EXISTS agent_chat_messages (
   message_id UUID PRIMARY KEY DEFAULT gen_random_uuid(),

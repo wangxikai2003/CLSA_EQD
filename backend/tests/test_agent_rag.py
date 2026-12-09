@@ -274,6 +274,7 @@ def test_agent_routes_exist():
             paths.add(p)
     assert "/chat" in paths
     assert "/health" in paths
+    assert "/sessions" in paths
 
     app = FastAPI()
     app.include_router(agent_routes.router, prefix="/api/v1/agent")
@@ -284,3 +285,5 @@ def test_agent_routes_exist():
     assert "grok_ready" in body or "gemini_ready" in body
     assert "rag_chunks" in body
     assert body.get("provider") == "xai"
+    assert body.get("chat_sharing") == "workspace"
+    assert body.get("default_workspace_key") == "clsa-eqd"

@@ -18,6 +18,8 @@ export type AgentHealth = {
   agent_model?: string;
   max_tool_rounds_per_question?: number;
   chat_persistence?: boolean;
+  default_workspace_key?: string;
+  chat_sharing?: string;
 };
 
 export type AgentStoredMessage = {
@@ -29,8 +31,25 @@ export type AgentStoredMessage = {
   created_at?: string | null;
 };
 
+export type AgentSessionSummary = {
+  session_id: string;
+  workspace_key?: string;
+  client_key?: string | null;
+  author_label?: string | null;
+  module_tag?: string | null;
+  view_name?: string | null;
+  title?: string | null;
+  message_count?: number;
+  first_user_message?: string | null;
+  created_at?: string | null;
+  updated_at?: string | null;
+};
+
 const CLIENT_KEY_LS = 'clsa_copilot_client_key';
 const SESSION_LS = 'clsa_copilot_session_id';
+const WORKSPACE_LS = 'clsa_copilot_workspace_key';
+const AUTHOR_LS = 'clsa_copilot_author_label';
+export const DEFAULT_WORKSPACE_KEY = 'clsa-eqd';
 
 export function getOrCreateClientKey(): string {
   try {
@@ -42,6 +61,40 @@ export function getOrCreateClientKey(): string {
     return k;
   } catch {
     return crypto.randomUUID();
+  }
+}
+
+export function loadWorkspaceKey(): string {
+  try {
+    const v = localStorage.getItem(WORKSPACE_LS);
+    if (v && v.trim()) return v.trim().slice(0, 64);
+  } catch {
+    /* ignore */
+  }
+  return DEFAULT_WORKSPACE_KEY;
+}
+
+export function storeWorkspaceKey(key: string) {
+  try {
+    localStorage.setItem(WORKSPACE_LS, (key || DEFAULT_WORKSPACE_KEY).trim().slice(0, 64));
+  } catch {
+    /* ignore */
+  }
+}
+
+export function loadAuthorLabel(): string {
+  try {
+    return localStorage.getItem(AUTHOR_LS) || '';
+  } catch {
+    return '';
+  }
+}
+
+export function storeAuthorLabel(label: string) {
+  try {
+    localStorage.setItem(AUTHOR_LS, (label || '').trim().slice(0, 80));
+  } catch {
+    /* ignore */
   }
 }
 
@@ -75,10 +128,31 @@ export async function getAgentHealth(signal?: AbortSignal): Promise<AgentHealth>
   return res.json();
 }
 
+export async function listAgentSessions(opts?: {
+  workspace_key?: string;
+  limit?: number;
+  signal?: AbortSignal;
+}): Promise<{ workspace_key: string; sessions: AgentSessionSummary[] }> {
+  const wk = opts?.workspace_key || loadWorkspaceKey();
+  const qs = new URLSearchParams({
+    workspace_key: wk,
+    limit: String(opts?.limit ?? 50),
+  });
+  const res = await fetch(`${API_BASE}/api/v1/agent/sessions?${qs}`, { signal: opts?.signal });
+  if (!res.ok) throw new Error(`${res.status} list sessions`);
+  const body = await res.json();
+  return {
+    workspace_key: String(body.workspace_key || wk),
+    sessions: Array.isArray(body.sessions) ? body.sessions : [],
+  };
+}
+
 export async function createAgentSession(opts: {
   module_tag?: string;
   view_name?: string;
   title?: string;
+  workspace_key?: string;
+  author_label?: string;
   signal?: AbortSignal;
 }): Promise<string> {
   const res = await fetch(`${API_BASE}/api/v1/agent/sessions`, {
@@ -86,6 +160,8 @@ export async function createAgentSession(opts: {
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({
       client_key: getOrCreateClientKey(),
+      workspace_key: opts.workspace_key || loadWorkspaceKey(),
+      author_label: (opts.author_label ?? loadAuthorLabel()) || undefined,
       module_tag: opts.module_tag,
       view_name: opts.view_name,
       title: opts.title,

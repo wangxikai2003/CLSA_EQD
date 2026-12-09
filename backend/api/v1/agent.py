@@ -1,9 +1,9 @@
-"""Quant Copilot SSE chat + health + chat persistence."""
+"""Quant Copilot SSE chat + health + shared chat persistence."""
 from __future__ import annotations
 
 from typing import Any, Dict, List, Optional
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, HTTPException, Query
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 
@@ -50,6 +50,8 @@ class ChatRequest(BaseModel):
 
 class CreateSessionRequest(BaseModel):
     client_key: Optional[str] = None
+    workspace_key: Optional[str] = None
+    author_label: Optional[str] = None
     module_tag: Optional[str] = None
     view_name: Optional[str] = None
     title: Optional[str] = None
@@ -83,6 +85,7 @@ def agent_chat(body: ChatRequest):
 
 @router.get("/health")
 def agent_health():
+    from agent.chat_store import DEFAULT_WORKSPACE_KEY
     from config.storage_config import get_storage_settings
     from rag.indexer import rag_chunk_count
 
@@ -102,6 +105,23 @@ def agent_health():
         "postgres": settings.use_postgres,
         "max_tool_rounds_per_question": 6,
         "chat_persistence": settings.use_postgres,
+        "default_workspace_key": DEFAULT_WORKSPACE_KEY,
+        "chat_sharing": "workspace",
+    }
+
+
+@router.get("/sessions")
+def list_chat_sessions(
+    workspace_key: Optional[str] = Query(None, description="Shared desk key; default clsa-eqd"),
+    limit: int = Query(50, ge=1, le=200),
+):
+    from agent import chat_store
+
+    chat_store.ensure_schema()
+    wk = workspace_key or chat_store.DEFAULT_WORKSPACE_KEY
+    return {
+        "workspace_key": chat_store._norm_workspace(wk),
+        "sessions": chat_store.list_sessions(workspace_key=wk, limit=limit),
     }
 
 
@@ -112,13 +132,29 @@ def create_chat_session(body: CreateSessionRequest):
     chat_store.ensure_schema()
     sid = chat_store.create_session(
         client_key=body.client_key,
+        workspace_key=body.workspace_key,
+        author_label=body.author_label,
         module_tag=body.module_tag,
         view_name=body.view_name,
         title=body.title,
     )
     if not sid:
         raise HTTPException(503, "chat persistence unavailable (DATABASE_URL / Postgres)")
-    return {"session_id": sid}
+    return {
+        "session_id": sid,
+        "workspace_key": chat_store._norm_workspace(body.workspace_key),
+    }
+
+
+@router.get("/sessions/{session_id}")
+def get_chat_session(session_id: str):
+    from agent import chat_store
+
+    chat_store.ensure_schema()
+    row = chat_store.get_session(session_id)
+    if not row:
+        raise HTTPException(404, "session not found")
+    return row
 
 
 @router.get("/sessions/{session_id}/messages")
@@ -136,7 +172,11 @@ def append_chat_messages(session_id: str, body: AppendMessagesRequest):
     chat_store.ensure_schema()
     n = chat_store.append_messages(session_id, body.messages)
     if n == 0 and body.messages:
-        # session missing or postgres down
         raise HTTPException(404, "session not found or persistence unavailable")
-    chat_store.touch_session(session_id)
+    # Promote first user line into title when still generic
+    first_user = next((m for m in body.messages if m.get("role") == "user" and str(m.get("content") or "").strip()), None)
+    title = None
+    if first_user:
+        title = str(first_user["content"]).strip().replace("\n", " ")[:80]
+    chat_store.touch_session(session_id, title=title)
     return {"session_id": session_id, "inserted": n}

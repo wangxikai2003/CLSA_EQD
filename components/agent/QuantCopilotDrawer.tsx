@@ -1,6 +1,6 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { X, Sparkles, Loader2 } from 'lucide-react';
+import { X, Sparkles, Loader2, History, RefreshCw, PanelLeftClose, PanelLeft } from 'lucide-react';
 import ReactMarkdown from 'react-markdown';
 import remarkMath from 'remark-math';
 import rehypeKatex from 'rehype-katex';
@@ -12,15 +12,22 @@ import {
   useDraftPrompt,
 } from '../../store/agentContextStore';
 import {
+  AgentHealth,
+  AgentSessionSummary,
   appendAgentSessionMessages,
   clearStoredSessionId,
   createAgentSession,
+  DEFAULT_WORKSPACE_KEY,
   fetchAgentSessionMessages,
   getAgentHealth,
+  listAgentSessions,
+  loadAuthorLabel,
   loadStoredSessionId,
+  loadWorkspaceKey,
+  storeAuthorLabel,
   storeSessionId,
+  storeWorkspaceKey,
   streamAgentChat,
-  AgentHealth,
 } from '../../services/api_v1/agent';
 
 type ChatTurn = { role: 'user' | 'assistant'; content: string };
@@ -28,6 +35,7 @@ type Citation = { path?: string; symbol?: string; module?: string };
 type Lang = 'zh' | 'en';
 
 const LANG_LS = 'clsa_copilot_lang';
+const HISTORY_OPEN_LS = 'clsa_copilot_history_open';
 
 const UI = {
   zh: {
@@ -38,9 +46,24 @@ const UI = {
     empty:
       '针对当前模块提问：公式、变量口径或回测归因。每问独立最多 6 轮工具调用。回答会引用后端源码；有 run_id 时用真实数字解释。',
     connecting: '连接中…',
-    persistOn: '聊天已写入 Cloud SQL',
+    persistOn: '已写入共享工作区',
     persistOff: '未连接库 · 仅内存会话',
     toolBudget: '每问工具上限 6 轮',
+    history: '历史',
+    historyTitle: '共享历史',
+    historyHint: '同工作区密钥下，跨设备 / 跨人可见',
+    workspace: '工作区',
+    author: '显示名',
+    authorPh: '你的名字（他人可见）',
+    refresh: '刷新',
+    openId: '打开会话 ID',
+    openIdPh: '粘贴 session UUID…',
+    open: '打开',
+    emptyHistory: '尚无共享会话。发一条消息后会出现在这里。',
+    mine: '我',
+    msgs: '条',
+    copyId: '复制 ID',
+    shared: '团队共享',
   },
   en: {
     title: 'Quant Copilot',
@@ -50,9 +73,24 @@ const UI = {
     empty:
       'Ask about this module: formulas, field conventions, or backtest attribution. Each question gets up to 6 tool rounds. Answers cite backend paths; with a run_id they use real numbers.',
     connecting: 'Connecting…',
-    persistOn: 'Chats saved to Cloud SQL',
+    persistOn: 'Saved to shared workspace',
     persistOff: 'DB offline · in-memory only',
     toolBudget: '6 tool rounds / question',
+    history: 'History',
+    historyTitle: 'Shared history',
+    historyHint: 'Same workspace key → visible across devices & people',
+    workspace: 'Workspace',
+    author: 'Display name',
+    authorPh: 'Your name (visible to others)',
+    refresh: 'Refresh',
+    openId: 'Open session ID',
+    openIdPh: 'Paste session UUID…',
+    open: 'Open',
+    emptyHistory: 'No shared sessions yet. Send a message to create one.',
+    mine: 'me',
+    msgs: 'msgs',
+    copyId: 'Copy ID',
+    shared: 'Team shared',
   },
 } as const;
 
@@ -115,6 +153,38 @@ function loadLang(): Lang {
   return 'zh';
 }
 
+function loadHistoryOpen(): boolean {
+  try {
+    return localStorage.getItem(HISTORY_OPEN_LS) !== '0';
+  } catch {
+    return true;
+  }
+}
+
+function fmtWhen(iso: string | null | undefined, lang: Lang): string {
+  if (!iso) return '';
+  try {
+    const d = new Date(iso);
+    return d.toLocaleString(lang === 'zh' ? 'zh-CN' : 'en-US', {
+      month: 'short',
+      day: 'numeric',
+      hour: '2-digit',
+      minute: '2-digit',
+    });
+  } catch {
+    return iso.slice(0, 16);
+  }
+}
+
+function sessionLabel(s: AgentSessionSummary): string {
+  const t = (s.title || '').trim();
+  if (t && !t.startsWith('general ·') && !t.includes('T')) return t;
+  const first = (s.first_user_message || '').trim();
+  if (first) return first.length > 48 ? `${first.slice(0, 48)}…` : first;
+  if (t) return t;
+  return s.session_id.slice(0, 8);
+}
+
 const QuantCopilotDrawer: React.FC = () => {
   const open = useCopilotDrawerOpen();
   const ctx = useAgentContextStore();
@@ -128,6 +198,12 @@ const QuantCopilotDrawer: React.FC = () => {
   const [health, setHealth] = useState<AgentHealth | null>(null);
   const [sessionId, setSessionId] = useState<string | null>(loadStoredSessionId());
   const [persistOk, setPersistOk] = useState(false);
+  const [historyOpen, setHistoryOpen] = useState(loadHistoryOpen);
+  const [workspaceKey, setWorkspaceKey] = useState(loadWorkspaceKey);
+  const [authorLabel, setAuthorLabel] = useState(loadAuthorLabel);
+  const [sessions, setSessions] = useState<AgentSessionSummary[]>([]);
+  const [historyLoading, setHistoryLoading] = useState(false);
+  const [openIdDraft, setOpenIdDraft] = useState('');
   const abortRef = useRef<AbortController | null>(null);
   const bottomRef = useRef<HTMLDivElement | null>(null);
   const hydratedRef = useRef(false);
@@ -147,14 +223,49 @@ const QuantCopilotDrawer: React.FC = () => {
   }, [lang]);
 
   useEffect(() => {
+    try {
+      localStorage.setItem(HISTORY_OPEN_LS, historyOpen ? '1' : '0');
+    } catch {
+      /* ignore */
+    }
+  }, [historyOpen]);
+
+  const refreshSessions = useCallback(
+    async (signal?: AbortSignal) => {
+      if (!persistOk && health && !health.chat_persistence) return;
+      setHistoryLoading(true);
+      try {
+        const res = await listAgentSessions({ workspace_key: workspaceKey, limit: 50, signal });
+        setSessions(res.sessions);
+        setPersistOk(true);
+      } catch {
+        /* keep prior list */
+      } finally {
+        setHistoryLoading(false);
+      }
+    },
+    [workspaceKey, persistOk, health],
+  );
+
+  useEffect(() => {
     if (!open) return;
     getAgentHealth()
       .then((h) => {
         setHealth(h);
         setPersistOk(!!h.chat_persistence);
+        if (h.default_workspace_key && workspaceKey === DEFAULT_WORKSPACE_KEY) {
+          /* keep local override */
+        }
       })
       .catch(() => setHealth(null));
-  }, [open]);
+  }, [open, workspaceKey]);
+
+  useEffect(() => {
+    if (!open || !historyOpen) return;
+    const ac = new AbortController();
+    void refreshSessions(ac.signal);
+    return () => ac.abort();
+  }, [open, historyOpen, workspaceKey, refreshSessions]);
 
   useEffect(() => {
     if (draft) {
@@ -167,30 +278,35 @@ const QuantCopilotDrawer: React.FC = () => {
     bottomRef.current?.scrollIntoView({ behavior: 'smooth' });
   }, [turns, status, streaming]);
 
-  // Hydrate from Cloud SQL once per mount when a stored session exists
+  const loadSession = useCallback(async (sid: string) => {
+    const id = sid.trim();
+    if (!id) return;
+    setStatus(copy.connecting);
+    try {
+      const msgs = await fetchAgentSessionMessages(id);
+      const restored: ChatTurn[] = msgs
+        .filter((m) => m.role === 'user' || m.role === 'assistant')
+        .map((m) => ({ role: m.role as 'user' | 'assistant', content: m.content }));
+      storeSessionId(id);
+      setSessionId(id);
+      setTurns(restored);
+      setCitations([]);
+      setPersistOk(true);
+      setStatus('');
+      setOpenIdDraft('');
+    } catch (e: any) {
+      setStatus(`Load failed: ${e?.message || e}`);
+    }
+  }, [copy.connecting]);
+
+  // Hydrate from Cloud SQL once when drawer first opens
   useEffect(() => {
     if (!open || hydratedRef.current) return;
     hydratedRef.current = true;
     const sid = loadStoredSessionId();
     if (!sid) return;
-    const ac = new AbortController();
-    fetchAgentSessionMessages(sid, ac.signal)
-      .then((msgs) => {
-        const restored: ChatTurn[] = msgs
-          .filter((m) => m.role === 'user' || m.role === 'assistant')
-          .map((m) => ({ role: m.role as 'user' | 'assistant', content: m.content }));
-        if (restored.length) {
-          setTurns(restored);
-          setSessionId(sid);
-          setPersistOk(true);
-        }
-      })
-      .catch(() => {
-        clearStoredSessionId();
-        setSessionId(null);
-      });
-    return () => ac.abort();
-  }, [open]);
+    void loadSession(sid);
+  }, [open, loadSession]);
 
   if (!open) return null;
 
@@ -201,10 +317,13 @@ const QuantCopilotDrawer: React.FC = () => {
         module_tag: ctx.moduleTag,
         view_name: ctx.viewName,
         title: `${ctx.moduleTag || 'general'} · ${new Date().toISOString().slice(0, 16)}`,
+        workspace_key: workspaceKey,
+        author_label: authorLabel,
       });
       storeSessionId(sid);
       setSessionId(sid);
       setPersistOk(true);
+      void refreshSessions();
       return sid;
     } catch {
       setPersistOk(false);
@@ -225,6 +344,7 @@ const QuantCopilotDrawer: React.FC = () => {
         { role: 'assistant', content: assistantText, citations: cites },
       ]);
       setPersistOk(true);
+      void refreshSessions();
     } catch {
       setPersistOk(false);
     }
@@ -256,7 +376,6 @@ const QuantCopilotDrawer: React.FC = () => {
     abortRef.current = ac;
     const sid = await ensureSession();
     try {
-      // Each send = one question; server resets the 6-round tool budget on this request.
       await streamAgentChat(
         nextTurns.map((t) => ({ role: t.role, content: t.content })),
         ctx,
@@ -288,141 +407,272 @@ const QuantCopilotDrawer: React.FC = () => {
     }
   };
 
+  const applyWorkspace = (v: string) => {
+    const k = (v || DEFAULT_WORKSPACE_KEY).trim().slice(0, 64) || DEFAULT_WORKSPACE_KEY;
+    setWorkspaceKey(k);
+    storeWorkspaceKey(k);
+  };
+
+  const applyAuthor = (v: string) => {
+    const a = v.trim().slice(0, 80);
+    setAuthorLabel(a);
+    storeAuthorLabel(a);
+  };
+
   return createPortal(
     <div className="fixed inset-0 z-[90] flex justify-end bg-black/20" onClick={() => setCopilotDrawerOpen(false)}>
       <aside
-        className="h-full w-full max-w-md bg-white shadow-2xl border-l border-slate-200 flex flex-col"
+        className={`h-full bg-white shadow-2xl border-l border-slate-200 flex ${
+          historyOpen ? 'w-full max-w-3xl' : 'w-full max-w-md'
+        }`}
         onClick={(e) => e.stopPropagation()}
       >
-        <div className="px-4 py-3 border-b border-slate-200 bg-[#000066] text-white flex items-start justify-between gap-3">
-          <div className="min-w-0">
-            <div className="flex items-center gap-2 font-bold text-sm">
-              <Sparkles size={16} className="text-[#FFF100]" />
-              {copy.title}
+        {historyOpen && (
+          <div className="w-[220px] shrink-0 border-r border-slate-200 bg-slate-50 flex flex-col">
+            <div className="px-3 py-2 border-b border-slate-200">
+              <div className="flex items-center justify-between gap-1">
+                <div className="text-[11px] font-bold text-[#000066] flex items-center gap-1">
+                  <History size={12} /> {copy.historyTitle}
+                </div>
+                <button
+                  type="button"
+                  className="text-slate-400 hover:text-[#000066]"
+                  title={copy.refresh}
+                  onClick={() => void refreshSessions()}
+                >
+                  <RefreshCw size={12} className={historyLoading ? 'animate-spin' : ''} />
+                </button>
+              </div>
+              <p className="mt-1 text-[9px] text-slate-500 leading-snug">{copy.historyHint}</p>
+              <label className="mt-2 block text-[9px] font-bold uppercase tracking-wide text-slate-400">
+                {copy.workspace}
+              </label>
+              <input
+                value={workspaceKey}
+                onChange={(e) => setWorkspaceKey(e.target.value)}
+                onBlur={(e) => applyWorkspace(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') applyWorkspace(workspaceKey);
+                }}
+                className="mt-0.5 w-full text-[10px] font-mono border border-slate-200 rounded px-1.5 py-1 bg-white"
+              />
+              <label className="mt-2 block text-[9px] font-bold uppercase tracking-wide text-slate-400">
+                {copy.author}
+              </label>
+              <input
+                value={authorLabel}
+                onChange={(e) => setAuthorLabel(e.target.value)}
+                onBlur={(e) => applyAuthor(e.target.value)}
+                placeholder={copy.authorPh}
+                className="mt-0.5 w-full text-[10px] border border-slate-200 rounded px-1.5 py-1 bg-white"
+              />
             </div>
-            <div className="mt-1 text-[11px] text-blue-100 truncate">
-              {ctx.viewName || '—'} · {ctx.moduleTag}
-              {ctx.activeRunId ? ` · run ${ctx.activeRunId.slice(0, 8)}…` : ''}
+
+            <div className="flex-1 overflow-y-auto">
+              {sessions.length === 0 && (
+                <p className="px-3 py-3 text-[10px] text-slate-500 leading-relaxed">{copy.emptyHistory}</p>
+              )}
+              {sessions.map((s) => {
+                const active = s.session_id === sessionId;
+                return (
+                  <button
+                    key={s.session_id}
+                    type="button"
+                    onClick={() => void loadSession(s.session_id)}
+                    className={`w-full text-left px-3 py-2 border-b border-slate-100 hover:bg-white ${
+                      active ? 'bg-white border-l-2 border-l-[#000066]' : ''
+                    }`}
+                  >
+                    <div className="text-[11px] text-[#000066] font-semibold leading-snug line-clamp-2">
+                      {sessionLabel(s)}
+                    </div>
+                    <div className="mt-0.5 text-[9px] text-slate-500 flex flex-wrap gap-x-1.5">
+                      <span>{s.author_label || '—'}</span>
+                      <span>·</span>
+                      <span>{s.module_tag || 'general'}</span>
+                      <span>·</span>
+                      <span>
+                        {s.message_count ?? 0} {copy.msgs}
+                      </span>
+                    </div>
+                    <div className="text-[9px] text-slate-400">{fmtWhen(s.updated_at, lang)}</div>
+                  </button>
+                );
+              })}
             </div>
-            {health && (
-              <div className="mt-1 text-[10px] text-blue-200">
-                RAG {health.rag_chunks} ({health.rag_backend}) · Grok{' '}
-                {(health.grok_ready ?? health.gemini_ready) ? 'ready' : 'missing XAI_API_KEY'} ·{' '}
-                {copy.toolBudget}
+
+            <div className="p-2 border-t border-slate-200 space-y-1">
+              <div className="text-[9px] font-bold uppercase tracking-wide text-slate-400">{copy.openId}</div>
+              <div className="flex gap-1">
+                <input
+                  value={openIdDraft}
+                  onChange={(e) => setOpenIdDraft(e.target.value)}
+                  placeholder={copy.openIdPh}
+                  className="flex-1 min-w-0 text-[10px] font-mono border border-slate-200 rounded px-1.5 py-1"
+                />
+                <button
+                  type="button"
+                  className="shrink-0 text-[10px] px-2 py-1 rounded bg-[#000066] text-white font-bold"
+                  onClick={() => void loadSession(openIdDraft)}
+                >
+                  {copy.open}
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
+
+        <div className="flex-1 min-w-0 flex flex-col">
+          <div className="px-4 py-3 border-b border-slate-200 bg-[#000066] text-white flex items-start justify-between gap-3">
+            <div className="min-w-0">
+              <div className="flex items-center gap-2 font-bold text-sm">
+                <button
+                  type="button"
+                  className="text-blue-100 hover:text-white"
+                  title={copy.history}
+                  onClick={() => setHistoryOpen((v) => !v)}
+                >
+                  {historyOpen ? <PanelLeftClose size={16} /> : <PanelLeft size={16} />}
+                </button>
+                <Sparkles size={16} className="text-[#FFF100]" />
+                {copy.title}
+              </div>
+              <div className="mt-1 text-[11px] text-blue-100 truncate">
+                {ctx.viewName || '—'} · {ctx.moduleTag}
+                {ctx.activeRunId ? ` · run ${ctx.activeRunId.slice(0, 8)}…` : ''}
+              </div>
+              {health && (
+                <div className="mt-1 text-[10px] text-blue-200">
+                  RAG {health.rag_chunks} ({health.rag_backend}) · Grok{' '}
+                  {(health.grok_ready ?? health.gemini_ready) ? 'ready' : 'missing XAI_API_KEY'} ·{' '}
+                  {copy.toolBudget}
+                </div>
+              )}
+              <div className="mt-1 text-[10px] text-blue-200/90">
+                {persistOk ? copy.persistOn : copy.persistOff}
+                {` · ${copy.shared} · ${workspaceKey}`}
+                {sessionId ? ` · ${sessionId.slice(0, 8)}…` : ''}
+              </div>
+            </div>
+            <div className="flex flex-col items-end gap-1.5 shrink-0">
+              <div className="flex rounded border border-blue-300/40 overflow-hidden text-[10px] font-bold">
+                <button
+                  type="button"
+                  className={`px-2 py-0.5 ${lang === 'zh' ? 'bg-[#FFF100] text-[#000066]' : 'text-blue-100'}`}
+                  onClick={() => setLang('zh')}
+                >
+                  中文
+                </button>
+                <button
+                  type="button"
+                  className={`px-2 py-0.5 ${lang === 'en' ? 'bg-[#FFF100] text-[#000066]' : 'text-blue-100'}`}
+                  onClick={() => setLang('en')}
+                >
+                  EN
+                </button>
+              </div>
+              <button
+                type="button"
+                className="text-[10px] text-blue-100 hover:text-white underline"
+                onClick={startNewChat}
+              >
+                {copy.clear}
+              </button>
+              {sessionId && (
+                <button
+                  type="button"
+                  className="text-[10px] text-blue-100 hover:text-white underline"
+                  onClick={() => {
+                    void navigator.clipboard?.writeText(sessionId);
+                  }}
+                >
+                  {copy.copyId}
+                </button>
+              )}
+              <button type="button" className="text-blue-100 hover:text-white" onClick={() => setCopilotDrawerOpen(false)}>
+                <X size={18} />
+              </button>
+            </div>
+          </div>
+
+          <div className="px-3 py-2 border-b border-slate-100 flex flex-wrap gap-1.5">
+            {chips.map((c) => (
+              <button
+                key={c}
+                type="button"
+                className="text-[10px] px-2 py-1 rounded border border-slate-200 text-slate-600 hover:border-[#000066] hover:text-[#000066] text-left"
+                onClick={() => send(c)}
+              >
+                {c}
+              </button>
+            ))}
+          </div>
+
+          <div className="flex-1 overflow-y-auto px-4 py-3 space-y-3 bg-slate-50">
+            {turns.length === 0 && (
+              <p className="text-xs text-slate-500 leading-relaxed">{copy.empty}</p>
+            )}
+            {turns.map((t, i) => (
+              <div
+                key={i}
+                className={`rounded-lg px-3 py-2 text-sm leading-relaxed ${
+                  t.role === 'user' ? 'bg-[#000066] text-white ml-8' : 'bg-white border border-slate-200 mr-4'
+                }`}
+              >
+                {t.role === 'assistant' ? (
+                  <div className="prose prose-sm max-w-none prose-p:my-1 prose-headings:my-2">
+                    <ReactMarkdown remarkPlugins={[remarkMath]} rehypePlugins={[rehypeKatex]}>
+                      {t.content || (streaming ? '…' : '')}
+                    </ReactMarkdown>
+                  </div>
+                ) : (
+                  t.content
+                )}
+              </div>
+            ))}
+            {citations.length > 0 && (
+              <div className="flex flex-wrap gap-1.5">
+                {citations.map((c, i) => (
+                  <details key={`${c.path}-${c.symbol}-${i}`} className="text-[10px] bg-white border border-slate-200 rounded px-2 py-1">
+                    <summary className="cursor-pointer text-[#000066] font-semibold">
+                      {(c.symbol || 'symbol') + ' @ ' + (c.path || '?')}
+                    </summary>
+                    <div className="text-slate-500 mt-1">{c.module}</div>
+                  </details>
+                ))}
               </div>
             )}
-            <div className="mt-1 text-[10px] text-blue-200/90">
-              {persistOk ? copy.persistOn : copy.persistOff}
-              {sessionId ? ` · ${sessionId.slice(0, 8)}…` : ''}
-            </div>
+            {status && (
+              <div className="flex items-center gap-2 text-[11px] text-slate-500">
+                <Loader2 size={12} className="animate-spin" />
+                {status}
+              </div>
+            )}
+            <div ref={bottomRef} />
           </div>
-          <div className="flex flex-col items-end gap-1.5 shrink-0">
-            <div className="flex rounded border border-blue-300/40 overflow-hidden text-[10px] font-bold">
-              <button
-                type="button"
-                className={`px-2 py-0.5 ${lang === 'zh' ? 'bg-[#FFF100] text-[#000066]' : 'text-blue-100'}`}
-                onClick={() => setLang('zh')}
-              >
-                中文
-              </button>
-              <button
-                type="button"
-                className={`px-2 py-0.5 ${lang === 'en' ? 'bg-[#FFF100] text-[#000066]' : 'text-blue-100'}`}
-                onClick={() => setLang('en')}
-              >
-                EN
-              </button>
-            </div>
-            <button
-              type="button"
-              className="text-[10px] text-blue-100 hover:text-white underline"
-              onClick={startNewChat}
-            >
-              {copy.clear}
-            </button>
-            <button type="button" className="text-blue-100 hover:text-white" onClick={() => setCopilotDrawerOpen(false)}>
-              <X size={18} />
-            </button>
-          </div>
-        </div>
 
-        <div className="px-3 py-2 border-b border-slate-100 flex flex-wrap gap-1.5">
-          {chips.map((c) => (
-            <button
-              key={c}
-              type="button"
-              className="text-[10px] px-2 py-1 rounded border border-slate-200 text-slate-600 hover:border-[#000066] hover:text-[#000066] text-left"
-              onClick={() => send(c)}
-            >
-              {c}
-            </button>
-          ))}
-        </div>
-
-        <div className="flex-1 overflow-y-auto px-4 py-3 space-y-3 bg-slate-50">
-          {turns.length === 0 && (
-            <p className="text-xs text-slate-500 leading-relaxed">{copy.empty}</p>
-          )}
-          {turns.map((t, i) => (
-            <div
-              key={i}
-              className={`rounded-lg px-3 py-2 text-sm leading-relaxed ${
-                t.role === 'user' ? 'bg-[#000066] text-white ml-8' : 'bg-white border border-slate-200 mr-4'
-              }`}
-            >
-              {t.role === 'assistant' ? (
-                <div className="prose prose-sm max-w-none prose-p:my-1 prose-headings:my-2">
-                  <ReactMarkdown remarkPlugins={[remarkMath]} rehypePlugins={[rehypeKatex]}>
-                    {t.content || (streaming ? '…' : '')}
-                  </ReactMarkdown>
-                </div>
-              ) : (
-                t.content
-              )}
-            </div>
-          ))}
-          {citations.length > 0 && (
-            <div className="flex flex-wrap gap-1.5">
-              {citations.map((c, i) => (
-                <details key={`${c.path}-${c.symbol}-${i}`} className="text-[10px] bg-white border border-slate-200 rounded px-2 py-1">
-                  <summary className="cursor-pointer text-[#000066] font-semibold">
-                    {(c.symbol || 'symbol') + ' @ ' + (c.path || '?')}
-                  </summary>
-                  <div className="text-slate-500 mt-1">{c.module}</div>
-                </details>
-              ))}
-            </div>
-          )}
-          {status && (
-            <div className="flex items-center gap-2 text-[11px] text-slate-500">
-              <Loader2 size={12} className="animate-spin" />
-              {status}
-            </div>
-          )}
-          <div ref={bottomRef} />
-        </div>
-
-        <form
-          className="p-3 border-t border-slate-200 flex gap-2"
-          onSubmit={(e) => {
-            e.preventDefault();
-            void send(input);
-          }}
-        >
-          <input
-            value={input}
-            onChange={(e) => setInput(e.target.value)}
-            placeholder={copy.placeholder}
-            className="flex-1 text-sm border border-slate-200 rounded px-3 py-2 focus:outline-none focus:border-[#000066]"
-          />
-          <button
-            type="submit"
-            disabled={streaming || !input.trim()}
-            className="px-3 py-2 text-xs font-bold rounded bg-[#000066] text-white disabled:opacity-40"
+          <form
+            className="p-3 border-t border-slate-200 flex gap-2"
+            onSubmit={(e) => {
+              e.preventDefault();
+              void send(input);
+            }}
           >
-            {copy.send}
-          </button>
-        </form>
+            <input
+              value={input}
+              onChange={(e) => setInput(e.target.value)}
+              placeholder={copy.placeholder}
+              className="flex-1 text-sm border border-slate-200 rounded px-3 py-2 focus:outline-none focus:border-[#000066]"
+            />
+            <button
+              type="submit"
+              disabled={streaming || !input.trim()}
+              className="px-3 py-2 text-xs font-bold rounded bg-[#000066] text-white disabled:opacity-40"
+            >
+              {copy.send}
+            </button>
+          </form>
+        </div>
       </aside>
     </div>,
     document.body,
