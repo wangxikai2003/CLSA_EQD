@@ -51,7 +51,8 @@ class BacktestConfig:
     # Research panels often have ≤4 EADs/ticker; keep hist RE actionable from the 2nd event.
     hist_min_periods: int = 1
     benchmark_ticker: str = "SPY"
-    lookback_obs_days: int = 10
+    # Store ~1 month of sessions (UI default); longer windows need a heavier rebuild.
+    lookback_obs_days: int = 21
     calendar: CalendarConfig = CalendarConfig()
     alignment: AlignmentConfig = AlignmentConfig()
     atm: ATMConfig = ATMConfig()
@@ -245,7 +246,7 @@ def observation_offsets_to_t0(
     calendar: TradingCalendar,
     t0: date,
     *,
-    lookback_obs_days: int = 10,
+    lookback_obs_days: int = 21,
 ) -> list[tuple[int, date]]:
     """Return [(offset, obs_date), ...] with offset in [-lookback, 0] ending at t0."""
     t0 = _as_date(t0)
@@ -286,7 +287,7 @@ def build_ie_trajectory(
     atm_config: ATMConfig,
     stripper: BaseTermStructureStripper,
     beta_prior: float | None,
-    lookback_obs_days: int = 10,
+    lookback_obs_days: int = 21,
     quote_dates_with_options: set[date] | None = None,
     anchor_strip: TermStructureResult | None = None,
 ) -> list[dict[str, Any]]:

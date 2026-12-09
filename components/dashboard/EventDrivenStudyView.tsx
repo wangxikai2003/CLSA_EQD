@@ -135,6 +135,13 @@ const MUTED = '#94a3b8';
 const SLATE = '#64748b';
 const ROSE = '#dc2626';
 const AXIS = '#475569';
+/** Trading-session windows for IE Evolution (payload stores up to ~42). */
+const IE_LOOKBACK_OPTIONS: { days: number; label: string }[] = [
+  { days: 5, label: '1W' },
+  { days: 10, label: '2W' },
+  { days: 21, label: '1M' },
+];
+const IE_LOOKBACK_DEFAULT = 21;
 
 const isInvertedOk = (s?: string | null) =>
   !!s && s.startsWith('OK') && !s.includes('NON_INVERTED') && !s.includes('MISSING');
@@ -183,6 +190,7 @@ const EventDrivenStudyView: React.FC = () => {
   const [showAlgo, setShowAlgo] = useState(false);
   const [selectedKey, setSelectedKey] = useState<string | null>(null);
   const [showExPostRe, setShowExPostRe] = useState(true);
+  const [ieLookbackDays, setIeLookbackDays] = useState<number>(IE_LOOKBACK_DEFAULT);
 
   useEffect(() => {
     const ac = new AbortController();
@@ -336,26 +344,54 @@ const EventDrivenStudyView: React.FC = () => {
       okRows.map((r) => {
         const ie = 100 * (r.implied_earning_move as number);
         const re = 100 * (r.realised_earning_move as number);
-        return { re, ie, erpPos: ie >= re, ticker: r.ticker, ead: r.ead_date };
+        return {
+          x: re,
+          y: ie,
+          re,
+          ie,
+          erpPos: ie >= re,
+          ticker: r.ticker,
+          ead: String(r.ead_date).slice(0, 10),
+        };
       }),
     [okRows]
   );
 
   const regimeData = useMemo(
     () =>
-      okRows
-        .filter((r) => r.background_vol != null && Number.isFinite(r.background_vol))
-        .map((r) => ({
-          bg: 100 * (r.background_vol as number),
-          ie: 100 * (r.implied_earning_move as number),
-          erpPos: (r.earning_risk_premium as number) > 0,
-          ticker: r.ticker,
-          ead: r.ead_date,
-          re: r.realised_earning_move,
-          erp: r.earning_risk_premium,
-        })),
-    [okRows]
+      filtered
+        .filter(
+          (r) =>
+            isInvertedOk(r.wls_status) &&
+            r.background_vol != null &&
+            Number.isFinite(r.background_vol) &&
+            r.implied_earning_move != null &&
+            Number.isFinite(r.implied_earning_move)
+        )
+        .map((r) => {
+          const bg = 100 * (r.background_vol as number);
+          const ie = 100 * (r.implied_earning_move as number);
+          const erp = r.earning_risk_premium;
+          const erpPos = erp != null && Number.isFinite(erp) ? erp > 0 : null;
+          return {
+            x: bg,
+            y: ie,
+            bg,
+            ie,
+            erpPos,
+            ticker: r.ticker,
+            ead: String(r.ead_date).slice(0, 10),
+            selected:
+              selectedEvent != null &&
+              r.ticker === selectedEvent.ticker &&
+              String(r.ead_date).slice(0, 10) === String(selectedEvent.ead_date).slice(0, 10),
+          };
+        }),
+    [filtered, selectedEvent]
   );
+  const regimePos = useMemo(() => regimeData.filter((d) => d.erpPos === true), [regimeData]);
+  const regimeNeg = useMemo(() => regimeData.filter((d) => d.erpPos === false), [regimeData]);
+  const regimeUnk = useMemo(() => regimeData.filter((d) => d.erpPos == null), [regimeData]);
 
   const trackData = useMemo(() => {
     const pool =
@@ -392,16 +428,25 @@ const EventDrivenStudyView: React.FC = () => {
     return [...pts]
       .filter((p) => Number.isFinite(p.t_eff))
       .sort((a, b) => a.t_eff - b.t_eff)
-      .map((p) => ({
-        // Category axis = expiration (ordered by t_eff). Keep t_eff for tooltip.
-        exp: String(p.expiration).slice(5, 10), // MM-DD for readability
-        expFull: String(p.expiration).slice(0, 10),
-        tEff: p.t_eff,
-        obs: 100 * p.obs_iv,
-        bg: 100 * p.bg_iv,
-        fit: 100 * p.fitted_iv,
-        w: Math.max(p.weight || 1, 0.1),
-      }));
+      .map((p) => {
+        const obs = 100 * p.obs_iv;
+        const bg = 100 * p.bg_iv;
+        const fit = 100 * p.fitted_iv;
+        // Event vol contribution at this tenor: √max(fit² − bg², 0) ≡ √(Σ D_m β_m / T).
+        const evtVar = Math.max((p.fitted_iv || 0) ** 2 - (p.bg_iv || 0) ** 2, 0);
+        const eventVol = 100 * Math.sqrt(evtVar);
+        return {
+          // Category axis = expiration (ordered by t_eff). Keep t_eff for tooltip.
+          exp: String(p.expiration).slice(5, 10), // MM-DD for readability
+          expFull: String(p.expiration).slice(0, 10),
+          tEff: p.t_eff,
+          obs,
+          bg,
+          fit,
+          eventVol: Number.isFinite(eventVol) ? eventVol : null,
+          w: Math.max(p.weight || 1, 0.1),
+        };
+      });
   }, [selectedEvent]);
 
   /** Rule-5× waterfall in variance bps (×10,000); floating segments sum toward T1. */
@@ -433,10 +478,21 @@ const EventDrivenStudyView: React.FC = () => {
     ];
   }, [selectedEvent]);
 
+  const trajMaxLookback = useMemo(() => {
+    const pts = selectedEvent?.ie_trajectory || [];
+    if (!pts.length) return 0;
+    return Math.max(0, ...pts.map((p) => (Number.isFinite(p.offset) ? -p.offset : 0)));
+  }, [selectedEvent]);
+
+  const effectiveIeLookback = useMemo(() => {
+    if (trajMaxLookback <= 0) return ieLookbackDays;
+    return Math.min(ieLookbackDays, trajMaxLookback);
+  }, [ieLookbackDays, trajMaxLookback]);
+
   const ieEvolution = useMemo(() => {
     const pts = selectedEvent?.ie_trajectory || [];
     return [...pts]
-      .filter((p) => Number.isFinite(p.offset))
+      .filter((p) => Number.isFinite(p.offset) && p.offset >= -effectiveIeLookback)
       .sort((a, b) => a.offset - b.offset)
       .map((p) => ({
         offset: p.offset,
@@ -445,7 +501,7 @@ const EventDrivenStudyView: React.FC = () => {
         bg: p.bg_vol != null && Number.isFinite(p.bg_vol) ? 100 * p.bg_vol : null,
         status: p.status || '',
       }));
-  }, [selectedEvent]);
+  }, [selectedEvent, effectiveIeLookback]);
 
   const histRePct = useMemo(() => {
     if (!selectedEvent) return null as number | null;
@@ -636,8 +692,8 @@ const EventDrivenStudyView: React.FC = () => {
               }
               note={
                 mode === 'orats'
-                  ? 'X=Expiration · Y=ATM IV%'
-                  : 'Waterfall · variance bps + % of T1'
+                  ? 'X=Expiration · Y=ATM IV% · Event Vol=√(fit²−bg²)'
+                  : 'T0→T1 variance bridge · bps + % of T1'
               }
             >
               {mode === 'orats' ? (
@@ -678,6 +734,16 @@ const EventDrivenStudyView: React.FC = () => {
                       <Scatter name="Obs ATM IV" dataKey="obs" fill={NAVY} fillOpacity={0.8} />
                       <Line type="monotone" dataKey="bg" name="Bg IV" stroke={SLATE} strokeDasharray="5 4" dot={false} strokeWidth={1.8} />
                       <Line type="stepAfter" dataKey="fit" name="Fitted IV" stroke={GOLD} dot={false} strokeWidth={2} />
+                      <Line
+                        type="monotone"
+                        dataKey="eventVol"
+                        name="Event Vol"
+                        stroke={ROSE}
+                        strokeDasharray="2 3"
+                        dot={{ r: 2.5, fill: ROSE, stroke: ROSE }}
+                        strokeWidth={1.8}
+                        connectNulls={false}
+                      />
                     </ComposedChart>
                   </ResponsiveContainer>
                 ) : (
@@ -685,6 +751,9 @@ const EventDrivenStudyView: React.FC = () => {
                 )
               ) : waterfallBars.length ? (
                 <div className="h-full flex flex-col">
+                  <div className="text-[10px] text-slate-600 mb-1 leading-snug">
+                    把 T1 总方差拆成：已在 T0 里的背景方差 → 跨事件窗口的背景增量 → 事件日 jump（= IE²）。柱顶 % 是该段占 T1 的比重。
+                  </div>
                   <div className="text-[11px] text-[#000066] mb-1 font-mono font-bold">
                     Daily vol s={pct(selectedEvent?.s_daily_1d)} · Event 5s=
                     {pct(selectedEvent?.event_vol_5s ?? selectedEvent?.implied_earning_move)} · Y in
@@ -698,7 +767,7 @@ const EventDrivenStudyView: React.FC = () => {
                           dataKey="name"
                           tick={{ fontSize: 10, fill: AXIS }}
                           label={{
-                            value: 'Variance waterfall',
+                            value: 'Variance bridge components',
                             position: 'insideBottom',
                             offset: -12,
                             fontSize: 11,
@@ -721,13 +790,13 @@ const EventDrivenStudyView: React.FC = () => {
                         />
                         <Tooltip
                           contentStyle={{ fontSize: 11 }}
-                          formatter={(v: number, name: string, ctx: { payload?: { share?: number; bps?: number } }) => {
+                          formatter={(v: number, name: string, ctx: { payload?: { share?: number; bps?: number; name?: string } }) => {
                             if (name === 'base') return [null, null];
                             const share = ctx?.payload?.share;
                             const bps = ctx?.payload?.bps ?? v;
                             const shareTxt =
                               share != null && Number.isFinite(share) ? ` · ${share.toFixed(1)}% of T1` : '';
-                            return [`${Number(bps).toFixed(1)} bps${shareTxt}`, 'Component'];
+                            return [`${Number(bps).toFixed(1)} bps${shareTxt}`, ctx?.payload?.name || 'Component'];
                           }}
                         />
                         <Bar dataKey="base" stackId="wf" fill="transparent" legendType="none" isAnimationActive={false} />
@@ -751,41 +820,68 @@ const EventDrivenStudyView: React.FC = () => {
               )}
             </ChartCard>
 
-            <ChartCard title="Vol Regime · BgVol vs IE" note="navy ERP&gt;0 · red ERP≤0">
-              <ResponsiveContainer width="100%" height="100%">
-                <ScatterChart margin={{ top: 28, right: 12, left: 10, bottom: 32 }}>
-                  <CartesianGrid strokeDasharray="3 3" stroke="#e2e8f0" />
-                  <XAxis
-                    type="number"
-                    dataKey="bg"
-                    name="BgVol"
-                    unit="%"
-                    tick={{ fontSize: 10, fill: AXIS }}
-                    label={{ value: 'BgVol % (annualized)', position: 'insideBottom', offset: -14, fontSize: 11, fill: AXIS, fontWeight: 600 }}
-                  />
-                  <YAxis
-                    type="number"
-                    dataKey="ie"
-                    name="IE"
-                    unit="%"
-                    width={52}
-                    tick={{ fontSize: 10, fill: AXIS }}
-                    label={{ value: 'IE %', angle: -90, position: 'insideLeft', offset: 6, fontSize: 11, fill: AXIS, fontWeight: 600 }}
-                  />
-                  <ZAxis range={[40, 40]} />
-                  <Tooltip
-                    contentStyle={{ fontSize: 11 }}
-                    labelFormatter={(_, p) => {
-                      const row = p?.[0]?.payload;
-                      return row ? `${row.ticker} · ${row.ead}` : '';
-                    }}
-                    formatter={(v: number, name: string) => [`${Number(v).toFixed(2)}%`, name === 'bg' ? 'BgVol' : 'IE']}
-                  />
-                  <Legend verticalAlign="top" align="right" height={22} wrapperStyle={{ fontSize: 10 }} />
-                  <Scatter name="ERP &gt; 0" data={regimeData.filter((d) => d.erpPos)} fill={NAVY} fillOpacity={0.8} />
-                  <Scatter name="ERP ≤ 0" data={regimeData.filter((d) => !d.erpPos)} fill={ROSE} fillOpacity={0.85} />
-                </ScatterChart>
-              </ResponsiveContainer>
+            <ChartCard title="Vol Regime · BgVol vs IE" note="navy ERP&gt;0 · red ERP≤0 · gold=selected">
+              {regimeData.length ? (
+                <ResponsiveContainer width="100%" height="100%">
+                  <ScatterChart margin={{ top: 28, right: 12, left: 10, bottom: 32 }}>
+                    <CartesianGrid strokeDasharray="3 3" stroke="#e2e8f0" />
+                    <XAxis
+                      type="number"
+                      dataKey="x"
+                      name="BgVol"
+                      unit="%"
+                      domain={[0, 'auto']}
+                      allowDataOverflow={false}
+                      tick={{ fontSize: 10, fill: AXIS }}
+                      label={{ value: 'BgVol % (annualized)', position: 'insideBottom', offset: -14, fontSize: 11, fill: AXIS, fontWeight: 600 }}
+                    />
+                    <YAxis
+                      type="number"
+                      dataKey="y"
+                      name="IE"
+                      unit="%"
+                      domain={[0, 'auto']}
+                      allowDataOverflow={false}
+                      width={52}
+                      tick={{ fontSize: 10, fill: AXIS }}
+                      label={{ value: 'IE %', angle: -90, position: 'insideLeft', offset: 6, fontSize: 11, fill: AXIS, fontWeight: 600 }}
+                    />
+                    <Tooltip
+                      contentStyle={{ fontSize: 11 }}
+                      cursor={{ strokeDasharray: '3 3' }}
+                      formatter={(v: number, name: string) => {
+                        const label = name === 'BgVol' || name === 'x' ? 'BgVol' : 'IE';
+                        return [`${Number(v).toFixed(2)}%`, label];
+                      }}
+                      labelFormatter={(_, p) => {
+                        const row = p?.[0]?.payload;
+                        return row ? `${row.ticker} · ${row.ead}` : '';
+                      }}
+                    />
+                    <Legend verticalAlign="top" align="right" height={22} wrapperStyle={{ fontSize: 10 }} />
+                    {regimePos.length ? (
+                      <Scatter name="ERP > 0" data={regimePos} fill={NAVY} fillOpacity={0.8} isAnimationActive={false} />
+                    ) : null}
+                    {regimeNeg.length ? (
+                      <Scatter name="ERP ≤ 0" data={regimeNeg} fill={ROSE} fillOpacity={0.85} isAnimationActive={false} />
+                    ) : null}
+                    {regimeUnk.length ? (
+                      <Scatter name="ERP n/a" data={regimeUnk} fill={MUTED} fillOpacity={0.7} isAnimationActive={false} />
+                    ) : null}
+                    {regimeData.some((d) => d.selected) ? (
+                      <Scatter
+                        name="Selected"
+                        data={regimeData.filter((d) => d.selected)}
+                        fill={GOLD}
+                        fillOpacity={1}
+                        isAnimationActive={false}
+                      />
+                    ) : null}
+                  </ScatterChart>
+                </ResponsiveContainer>
+              ) : (
+                <div className="h-full flex items-center justify-center text-xs text-slate-400">No regime points for filter</div>
+              )}
             </ChartCard>
 
             <ChartCard
@@ -833,31 +929,51 @@ const EventDrivenStudyView: React.FC = () => {
                   <CartesianGrid strokeDasharray="3 3" stroke="#e2e8f0" />
                   <XAxis
                     type="number"
-                    dataKey="re"
+                    dataKey="x"
+                    name="RE"
                     unit="%"
+                    domain={[0, 'auto']}
                     tick={{ fontSize: 10, fill: AXIS }}
                     label={{ value: 'RE (C2C) %', position: 'insideBottom', offset: -14, fontSize: 11, fill: AXIS, fontWeight: 600 }}
                   />
                   <YAxis
                     type="number"
-                    dataKey="ie"
+                    dataKey="y"
+                    name="IE"
                     unit="%"
+                    domain={[0, 'auto']}
                     width={52}
                     tick={{ fontSize: 10, fill: AXIS }}
                     label={{ value: 'IE %', angle: -90, position: 'insideLeft', offset: 6, fontSize: 11, fill: AXIS, fontWeight: 600 }}
                   />
-                  <ZAxis range={[40, 40]} />
-                  <Tooltip contentStyle={{ fontSize: 11 }} />
+                  <Tooltip contentStyle={{ fontSize: 11 }} cursor={{ strokeDasharray: '3 3' }} />
                   <Legend verticalAlign="top" align="right" height={22} wrapperStyle={{ fontSize: 10 }} />
-                  <Scatter
-                    name="45° (IE = RE)"
-                    data={[{ re: 0, ie: 0 }, { re: 40, ie: 40 }]}
-                    line={{ stroke: MUTED, strokeDasharray: '4 4' }}
-                    shape={() => null}
-                    legendType="line"
+                  <ReferenceLine
+                    segment={[
+                      { x: 0, y: 0 },
+                      {
+                        x: Math.max(40, ...scatterIeRe.map((d) => d.re), 0),
+                        y: Math.max(40, ...scatterIeRe.map((d) => d.ie), 0),
+                      },
+                    ]}
+                    stroke={MUTED}
+                    strokeDasharray="4 4"
+                    ifOverflow="extendDomain"
                   />
-                  <Scatter name="ERP ≥ 0" data={scatterIeRe.filter((d) => d.erpPos)} fill={NAVY} fillOpacity={0.75} />
-                  <Scatter name="ERP &lt; 0" data={scatterIeRe.filter((d) => !d.erpPos)} fill={ROSE} fillOpacity={0.85} />
+                  <Scatter
+                    name="ERP ≥ 0"
+                    data={scatterIeRe.filter((d) => d.erpPos)}
+                    fill={NAVY}
+                    fillOpacity={0.75}
+                    isAnimationActive={false}
+                  />
+                  <Scatter
+                    name="ERP &lt; 0"
+                    data={scatterIeRe.filter((d) => !d.erpPos)}
+                    fill={ROSE}
+                    fillOpacity={0.85}
+                    isAnimationActive={false}
+                  />
                 </ScatterChart>
               </ResponsiveContainer>
             </ChartCard>
@@ -866,11 +982,43 @@ const EventDrivenStudyView: React.FC = () => {
           <ChartCard
             tall
             title={`IE Evolution · ${selectedEvent ? `${selectedEvent.ticker} ${String(selectedEvent.ead_date).slice(0, 10)}` : '—'}`}
-            note="X=days to t0 · Y=IE% · refs=Hist RE / Ex-Post RE"
+            note={`X=days to t0 · window=${effectiveIeLookback}d (avail ${trajMaxLookback})`}
           >
             {ieEvolution.length ? (
               <div className="h-full flex flex-col">
-                <div className="flex items-center justify-end gap-3 mb-1">
+                <div className="flex items-center justify-end flex-wrap gap-3 mb-1">
+                  <div className="flex items-center gap-1">
+                    <span className="text-[10px] text-slate-500">Lookback</span>
+                    <div className="flex gap-0.5 p-0.5 bg-slate-100 rounded">
+                      {IE_LOOKBACK_OPTIONS.map((opt) => {
+                        const truncated = trajMaxLookback > 0 && opt.days > trajMaxLookback;
+                        const active = ieLookbackDays === opt.days;
+                        return (
+                          <button
+                            key={opt.days}
+                            type="button"
+                            title={
+                              truncated
+                                ? `${opt.label} · payload has ${trajMaxLookback}d — showing max available`
+                                : `${opt.label} · ${opt.days} trading days`
+                            }
+                            onClick={() => setIeLookbackDays(opt.days)}
+                            className={`text-[10px] px-1.5 py-0.5 rounded ${
+                              active
+                                ? 'bg-white text-[#000066] shadow-sm font-bold'
+                                : 'text-slate-500 hover:text-slate-700'
+                            }`}
+                          >
+                            {opt.label}
+                            {truncated && active ? '*' : ''}
+                          </button>
+                        );
+                      })}
+                    </div>
+                    {trajMaxLookback > 0 && ieLookbackDays > trajMaxLookback ? (
+                      <span className="text-[10px] text-amber-600">avail {trajMaxLookback}d</span>
+                    ) : null}
+                  </div>
                   <label className="text-[10px] text-slate-500 flex items-center gap-1 cursor-pointer">
                     <input
                       type="checkbox"
@@ -888,7 +1036,7 @@ const EventDrivenStudyView: React.FC = () => {
                       <XAxis
                         dataKey="offset"
                         type="number"
-                        domain={['dataMin', 0]}
+                        domain={[-effectiveIeLookback, 0]}
                         tick={{ fontSize: 10, fill: AXIS }}
                         label={{
                           value: 'Trading days to t0',

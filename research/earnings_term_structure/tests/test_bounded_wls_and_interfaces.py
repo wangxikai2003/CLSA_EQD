@@ -349,4 +349,4 @@ def test_build_ie_trajectory_uses_anchor_and_marks_missing_quotes():
     assert traj[-1]["bg_vol"] == pytest.approx(0.25)
     assert traj[-1]["status"] == "OK"
     assert all(p["status"] == "NO_OPTIONS_ON_OBS" for p in traj[:-1])
-    assert BacktestConfig().lookback_obs_days == 10
+    assert BacktestConfig().lookback_obs_days == 21

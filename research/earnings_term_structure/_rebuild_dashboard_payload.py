@@ -106,8 +106,9 @@ def _algorithms_orats() -> dict[str, str]:
         "std_move": "r / √(IE² + max(α_bg,0)·ΔT_eff(t0,t1)).",
         "win_rate": "P(ERP > 0) among inverted OK / OK_LOW_DOF events.",
         "ie_trajectory": (
-            "Pre-event IE evolution: re-strip on each of the last 10 trading sessions "
-            "through t0 using only that day's option quotes + spot (offset −10…0)."
+            "Pre-event IE evolution: re-strip on each of the last 21 trading sessions "
+            "through t0 using only that day's option quotes + spot (offset −21…0). "
+            "UI defaults to 1M (21) with selectable 1W/2W/1M windows."
         ),
     }
 
@@ -128,8 +129,9 @@ def _algorithms_rule5x() -> dict[str, str]:
         "std_move": "r / √(IE² + max(α_bg,0)·ΔT_eff(t0,t1)).",
         "win_rate": "P(ERP > 0) among OK_RULE_5X events.",
         "ie_trajectory": (
-            "Pre-event IE evolution: re-strip Rule-5× on each of the last 10 trading "
-            "sessions through t0 (offset −10…0); AMC may use synthetic T0 on late days."
+            "Pre-event IE evolution: re-strip Rule-5× on each of the last 21 trading "
+            "sessions through t0 (offset −21…0); AMC may use synthetic T0 on late days. "
+            "UI defaults to 1M (21) with selectable 1W/2W/1M windows."
         ),
     }
 
