@@ -93,8 +93,8 @@ def report_greeks(
 
     - ``delta``: PV change when the underlier moves **+1%**
       (= ∂PV/∂F × 0.01 × F)
-    - ``gamma``: change in that report-delta when the underlier moves **+1%**
-      (= ∂(delta_1%)/∂F × 0.01 × F)
+    - ``gamma``: net cash gamma PnL if the underlier moves **±1%**
+      (= ½ × ∂²PV/∂F² × (0.01 × F)²); same for up or down to second order
     - ``vega``: PV change when IV moves **+1 vol point** (absolute +0.01)
     - ``theta``: PV change over **one calendar day** (year theta / 365)
 
@@ -119,13 +119,14 @@ def report_greeks(
     pv_ff = g * m
     bump = 0.01 * F
     delta_1pct = pv_f * bump
-    # d(delta_1pct)/dF = 0.01 * (pv_f + F * pv_ff); times another 1% bump.
-    gamma_1pct = bump * 0.01 * (pv_f + F * pv_ff)
+    # ±1% move: second-order (gamma) cash PnL — odd delta term cancels in the
+    # up/down average; even part is ½ Γ (ΔS)².
+    gamma_1pct_pnl = 0.5 * pv_ff * (bump ** 2)
     vega_1pt = (v / 100.0) * m
     theta_1d = (th / 365.0) * m
     return {
         "delta": float(delta_1pct),
-        "gamma": float(gamma_1pct),
+        "gamma": float(gamma_1pct_pnl),
         "vega": float(vega_1pt),
         "theta": float(theta_1d),
     }

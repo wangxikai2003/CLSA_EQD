@@ -453,10 +453,10 @@ def vol_rv_cache_sig(
     # fr1: dated futures leave the hedge the session before expiry, same n_roll as options.
     # bm: both | short_only | long_only book composition.
     # ss: short_only ATM shape strangle|call|put.
-    # rg1: report greeks = 1% underlier Δ/Γ, 1 vol-pt ν, 1D Θ (cash PV).
+    # rg2: report Δ=1% PV; Γ=±1% gamma cash PnL (½Γ(ΔS)²); ν=1vol; Θ=1D.
     return (
         f"u{u}|tilt_{t}|bm_{bm}|ss_{ss}|d{d}|th{th}|{hm}|"
-        f"L{lam:.2f}_{lo:.2f}_{hi:.2f}|led1|fr1|rg1"
+        f"L{lam:.2f}_{lo:.2f}_{hi:.2f}|led1|fr1|rg2"
     )
 
 
