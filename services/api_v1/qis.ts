@@ -410,6 +410,49 @@ export interface QisMerqubeDiagnostics {
   compare_nav?: { d: string; caie: number; mqautocl: number; spot: number; l1: number }[];
 }
 
+export type QisTengboMode = 'cohort' | 'book';
+
+export interface QisTengboParams {
+  mode?: QisTengboMode;
+  variant?: string;
+  enable_option?: boolean;
+  enable_take_profit?: boolean;
+  take_profit_pa?: number;
+  fee_pa?: number;
+  mmf_rate?: number;
+  start?: string;
+  end?: string;
+  tenure_days?: number;
+  book_launch_step?: number;
+  book_max_cohorts?: number;
+  refresh?: boolean;
+  params?: Record<string, unknown>;
+}
+
+export interface QisTengboCohortSummary {
+  inception?: string;
+  end?: string;
+  take_profit?: boolean;
+  end_month?: number;
+  total_return?: number;
+  ann_return?: number;
+  mdd?: number;
+  calmar?: number;
+  fut_return?: number;
+  opt_return?: number;
+  idx_return?: number;
+  min_idle_ratio?: number;
+}
+
+export interface QisTengboDiagnostics {
+  mode?: QisTengboMode | string;
+  variant?: string;
+  take_profit_rate?: number;
+  cohort_summaries?: QisTengboCohortSummary[];
+  attribution?: Record<string, { d: string; nav: number }[]>;
+  data_notes?: string[];
+}
+
 export interface QisAutocallInspectResponse {
   date: string;
   strategy_type: string;
@@ -489,6 +532,8 @@ export interface QisBacktestResponse {
   citic?: QisCiticDiagnostics;
   /** MerQube / CAIE 三层阶梯 deep-dive block. */
   merqube?: QisMerqubeDiagnostics;
+  /** 腾波慧盈 deep-dive block. */
+  tengbo?: QisTengboDiagnostics;
   /** Result-store reuse: hit=true means engine was skipped. */
   _cache?: {
     hit: boolean;
@@ -790,6 +835,33 @@ export function qisHoldingsExcelUrl(
   }
   q.set('persist', 'true');
   return `/api/v1/qis/backtest/${encodeURIComponent(strategyId)}/holdings.xlsx?${q}`;
+}
+
+export async function fetchTengboHuiyingRun(
+  body: QisTengboParams,
+  signal?: AbortSignal,
+): Promise<QisBacktestResponse> {
+  const { params: nested, ...rest } = body;
+  const payload = {
+    ...rest,
+    ...(nested || {}),
+    params: {
+      ...(nested || {}),
+      mode: rest.mode ?? (nested as { mode?: string } | undefined)?.mode,
+      variant: rest.variant,
+      enable_option: rest.enable_option,
+      enable_take_profit: rest.enable_take_profit,
+      take_profit_pa: rest.take_profit_pa,
+      fee_pa: rest.fee_pa,
+      mmf_rate: rest.mmf_rate,
+      start: rest.start,
+      end: rest.end,
+      tenure_days: rest.tenure_days,
+      book_launch_step: rest.book_launch_step,
+      book_max_cohorts: rest.book_max_cohorts,
+    },
+  };
+  return postJson<QisBacktestResponse>('/api/v1/qis/tengbo-huiying/run', payload, signal);
 }
 
 export async function fetchAutocallSnowballRun(

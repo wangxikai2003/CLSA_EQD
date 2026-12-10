@@ -7,6 +7,7 @@ import {
   fetchAutocallSnowballRun,
   fetchQisBacktest,
   fetchQisStrategies,
+  fetchTengboHuiyingRun,
   qisHoldingsExcelUrl,
   QisAutocallMarket,
   QisAutocallStrategyType,
@@ -31,6 +32,7 @@ import {
   QisHomKurtPreset,
   QisHomCorridorPreset,
   QisHomInventoryMode,
+  QisTengboMode,
   isHomStrategyId,
   isRegime2SignalMode,
   isRegimeSignalMode,
@@ -39,6 +41,7 @@ import ChartZoomFrame from './ChartZoomFrame';
 import HomQisPanel from './HomQisPanel';
 import AutocallableSnowballPanel from './AutocallableSnowballPanel';
 import AutocallableSnowballInspector from './AutocallableSnowballInspector';
+import TengboHuiyingPanel from './TengboHuiyingPanel';
 import QisLedgerPanel from './QisLedgerPanel';
 import { useSyncAgentContext } from '../../hooks/useSyncAgentContext';
 const CAL_VOL_TENORS: { key: QisTenorPair; label: string }[] = [
@@ -144,7 +147,8 @@ type FamilyKey =
   | 'qis_kurt_corr_var_rv'
   | 'qis_kurt_term_structure'
   | 'qis_basket'
-  | 'autocallable_snowball';
+  | 'autocallable_snowball'
+  | 'tengbo_huiying';
 
 const AUTOCALL_UNIVERSES_CN: { key: QisAutocallUniverse; label: string }[] = [
   { key: 'CN-300', label: 'CSI 300 + IF' },
@@ -491,6 +495,12 @@ const QisView: React.FC = () => {
   const [acStrategyType, setAcStrategyType] = useState<QisAutocallStrategyType>('citic');
   const [acMarket, setAcMarket] = useState<QisAutocallMarket>('CN');
   const [acUniverse, setAcUniverse] = useState<QisAutocallUniverse>('CN-300');
+  const [tbMode, setTbMode] = useState<QisTengboMode>('book');
+  const [tbEnableOption, setTbEnableOption] = useState(true);
+  const [tbEnableTp, setTbEnableTp] = useState(true);
+  const [tbTakeProfitPa, setTbTakeProfitPa] = useState(0.06);
+  const [tbFeePa, setTbFeePa] = useState(0.01);
+  const [tbMmfRate, setTbMmfRate] = useState(0.02);
   const [acPreset, setAcPreset] = useState(1);
   const [acVolTarget, setAcVolTarget] = useState(0.35);
   const [acDeduction, setAcDeduction] = useState(0.06);
@@ -515,6 +525,7 @@ const QisView: React.FC = () => {
         ? 'autocall_snowball_merqube'
         : 'autocall_snowball_citic';
     }
+    if (family === 'tengbo_huiying') return 'tengbo_huiying';
     if (HOM_FAMILIES.includes(family)) return family;
     return CAL_VOL_UNIVERSES.find((u) => u.key === universe)?.id ?? 'equity_3_6_calendar_vol_300';
   }, [family, universe, acStrategyType]);
@@ -600,6 +611,9 @@ const QisView: React.FC = () => {
         acVolTarget,
         acDeduction,
         acCouponBarrier,
+        tbMode,
+        tbEnableOption,
+        tbEnableTp,
       }),
     [
       strategyId,
@@ -632,6 +646,9 @@ const QisView: React.FC = () => {
       acVolTarget,
       acDeduction,
       acCouponBarrier,
+      tbMode,
+      tbEnableOption,
+      tbEnableTp,
     ],
   );
 
@@ -658,6 +675,9 @@ const QisView: React.FC = () => {
         homShockPct,
         homMinMny,
         homMaxMny,
+        tbTakeProfitPa,
+        tbFeePa,
+        tbMmfRate,
       }),
     [
       targetOtmDelta,
@@ -679,6 +699,9 @@ const QisView: React.FC = () => {
       homShockPct,
       homMinMny,
       homMaxMny,
+      tbTakeProfitPa,
+      tbFeePa,
+      tbMmfRate,
     ],
   );
   const paramsDirty = appliedManualKey != null && appliedManualKey !== manualParamKey;
@@ -735,6 +758,22 @@ const QisView: React.FC = () => {
               deduction_pa: acDeduction,
               coupon_barrier: acCouponBarrier,
               n_paths_coupon: 200,
+            },
+            signal,
+          )
+        : family === 'tengbo_huiying'
+        ? fetchTengboHuiyingRun(
+            {
+              mode: tbMode,
+              variant: '300_1000',
+              enable_option: tbEnableOption,
+              enable_take_profit: tbEnableTp,
+              take_profit_pa: tbTakeProfitPa,
+              fee_pa: tbFeePa,
+              mmf_rate: tbMmfRate,
+              refresh,
+              book_max_cohorts: 12,
+              book_launch_step: 42,
             },
             signal,
           )
@@ -1382,6 +1421,7 @@ const QisView: React.FC = () => {
   const isHomFamily = isHom || isHomStrategyId(strategyId);
   const isBasket = strategyId === 'qis_basket';
   const isAutocall = family === 'autocallable_snowball';
+  const isTengbo = family === 'tengbo_huiying';
 
   const basketWeightChart = useMemo(() => {
     const rows = data?.basket?.weights;
@@ -1668,6 +1708,7 @@ const QisView: React.FC = () => {
               <option value="qis_kurt_term_structure">Kurtosis Term Structure</option>
               <option value="qis_basket">QIS Basket</option>
               <option value="autocallable_snowball">Autocallable Snowball</option>
+              <option value="tengbo_huiying">腾波慧盈</option>
             </select>
             <button
               type="button"
@@ -1983,6 +2024,112 @@ const QisView: React.FC = () => {
                     </div>
                   </>
                 )}
+              </div>
+            </div>
+          )}
+          {family === 'tengbo_huiying' && (
+            <div className="flex flex-col gap-1.5 w-full max-w-4xl">
+              <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5 justify-end">
+                <div className="flex items-center gap-1.5">
+                  <span className="text-[9px] font-bold uppercase tracking-wide text-slate-400">Mode</span>
+                  <div className="flex rounded-md border border-slate-200 overflow-hidden">
+                    {([
+                      { key: 'book' as QisTengboMode, label: '滚动批次' },
+                      { key: 'cohort' as QisTengboMode, label: '单批次' },
+                    ]).map((m) => (
+                      <button
+                        key={m.key}
+                        type="button"
+                        disabled={loading}
+                        onClick={() => setTbMode(m.key)}
+                        className={segBtnClass(tbMode === m.key, loading)}
+                      >
+                        {m.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+                <div className="flex items-center gap-1.5">
+                  <span className="text-[9px] font-bold uppercase tracking-wide text-slate-400">Option</span>
+                  <div className="flex rounded-md border border-slate-200 overflow-hidden">
+                    <button
+                      type="button"
+                      disabled={loading}
+                      onClick={() => setTbEnableOption(true)}
+                      className={segBtnClass(tbEnableOption, loading)}
+                    >
+                      MO Put On
+                    </button>
+                    <button
+                      type="button"
+                      disabled={loading}
+                      onClick={() => setTbEnableOption(false)}
+                      className={segBtnClass(!tbEnableOption, loading)}
+                    >
+                      Off
+                    </button>
+                  </div>
+                </div>
+                <div className="flex items-center gap-1.5">
+                  <span className="text-[9px] font-bold uppercase tracking-wide text-slate-400">止盈</span>
+                  <div className="flex rounded-md border border-slate-200 overflow-hidden">
+                    <button
+                      type="button"
+                      disabled={loading}
+                      onClick={() => setTbEnableTp(true)}
+                      className={segBtnClass(tbEnableTp, loading)}
+                    >
+                      On
+                    </button>
+                    <button
+                      type="button"
+                      disabled={loading}
+                      onClick={() => setTbEnableTp(false)}
+                      className={segBtnClass(!tbEnableTp, loading)}
+                    >
+                      Off
+                    </button>
+                  </div>
+                </div>
+                <label className="flex items-center gap-1 text-[10px] text-slate-500">
+                  TP%
+                  <input
+                    type="number"
+                    step="0.01"
+                    min="0"
+                    className="w-14 px-1 py-0.5 border border-slate-200 rounded text-[11px]"
+                    value={tbTakeProfitPa}
+                    disabled={loading}
+                    onChange={(e) => setTbTakeProfitPa(Number(e.target.value))}
+                  />
+                </label>
+                <label className="flex items-center gap-1 text-[10px] text-slate-500">
+                  Fee%
+                  <input
+                    type="number"
+                    step="0.005"
+                    min="0"
+                    className="w-14 px-1 py-0.5 border border-slate-200 rounded text-[11px]"
+                    value={tbFeePa}
+                    disabled={loading}
+                    onChange={(e) => setTbFeePa(Number(e.target.value))}
+                  />
+                </label>
+                <label className="flex items-center gap-1 text-[10px] text-slate-500">
+                  MMF%
+                  <input
+                    type="number"
+                    step="0.005"
+                    min="0"
+                    className="w-14 px-1 py-0.5 border border-slate-200 rounded text-[11px]"
+                    value={tbMmfRate}
+                    disabled={loading}
+                    onChange={(e) => setTbMmfRate(Number(e.target.value))}
+                  />
+                </label>
+              </div>
+              <div className="text-[10px] text-slate-400 text-right">
+                标的：沪深300 IF + 中证1000 IM · 次月合约分批建仓 · notebook 腾波慧盈复现
               </div>
             </div>
           )}
@@ -3199,6 +3346,7 @@ const QisView: React.FC = () => {
               }}
             />
           )}
+          {isTengbo && data?.tengbo && <TengboHuiyingPanel data={data} />}
 
           {isBasket && data.basket && (
             <>

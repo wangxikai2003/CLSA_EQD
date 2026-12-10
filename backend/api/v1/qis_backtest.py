@@ -375,6 +375,88 @@ def run_cross_calendar_carry(
         raise HTTPException(503, str(e)) from e
 
 
+def _ensure_tengbo_huiying(
+    *,
+    src: str,
+    refresh: bool,
+    params: Optional[Dict[str, Any]] = None,
+) -> Dict[str, Any]:
+    from api.v1 import qis_results_store as qrs
+    from engine.tengbo_huiying_strategy import (
+        CACHE_SIDE,
+        CACHE_SPREAD,
+        STRATEGY_IDS,
+        run_tengbo,
+        tengbo_cache_sig,
+    )
+
+    sid = STRATEGY_IDS[0]
+    p = dict(params or {})
+    sig = tengbo_cache_sig(p)
+    tenor = str(p.get("variant") or "300_1000")
+    mem_key = (sid, 252, src, _INITIAL_NAV, tenor, CACHE_SIDE, CACHE_SPREAD, sig)
+    if not refresh:
+        hit = qrs.get_cached(
+            sid,
+            252,
+            _INITIAL_NAV,
+            src,
+            tenor_pair=tenor,
+            side_mode=CACHE_SIDE,
+            spread_mode=CACHE_SPREAD,
+            signal_mode=sig,
+        )
+        if hit is not None:
+            return hit
+        mem = _cache.get("tengbo_map") or {}
+        if mem_key in mem:
+            return qrs.attach_cache_meta(
+                mem[mem_key],
+                hit=True,
+                source="memory",
+                source_key=src,
+                tenor_pair=tenor,
+                side_mode=CACHE_SIDE,
+                spread_mode=CACHE_SPREAD,
+                signal_mode=sig,
+            )
+    try:
+        payload = run_tengbo(p)
+    except FileNotFoundError as e:
+        raise HTTPException(503, str(e)) from e
+    except ValueError as e:
+        raise HTTPException(400, str(e)) from e
+    except Exception as e:
+        raise HTTPException(500, f"tengbo_huiying failed: {e}") from e
+
+    qrs.put_cached(
+        sid,
+        252,
+        _INITIAL_NAV,
+        src,
+        payload,
+        tenor_pair=tenor,
+        side_mode=CACHE_SIDE,
+        spread_mode=CACHE_SPREAD,
+        signal_mode=sig,
+    )
+    clean = {k: v for k, v in payload.items() if not str(k).startswith("_")}
+    mem = _cache.get("tengbo_map") or {}
+    mem[mem_key] = clean
+    _cache["tengbo_map"] = mem
+    return qrs.attach_cache_meta(
+        payload,
+        hit=False,
+        source="miss",
+        source_key=src,
+        persisted=True,
+        tenor_pair=tenor,
+        side_mode=CACHE_SIDE,
+        spread_mode=CACHE_SPREAD,
+        signal_mode=sig,
+    )
+
+
 def _ensure_autocall_snowball(
     *,
     strategy_type: str,
@@ -749,6 +831,26 @@ def list_strategies():
                     "universe": "US-ES",
                     "vol_target": 0.35,
                     "deduction_pa": 0.06,
+                },
+            },
+            {
+                "id": "tengbo_huiying",
+                "name": "腾波慧盈",
+                "status": "live",
+                "blurb": (
+                    "IF+IM 分批建仓次月合约多头 + MO 虚值认沽动量叠加；"
+                    "货基闲置资金、管理费与年化止盈（产品模拟 notebook 复现）"
+                ),
+                "family": "tengbo_huiying",
+                "variants": ["300_1000"],
+                "defaults": {
+                    "mode": "book",
+                    "variant": "300_1000",
+                    "enable_option": True,
+                    "enable_take_profit": True,
+                    "take_profit_pa": 0.06,
+                    "fee_pa": 0.01,
+                    "mmf_rate": 0.02,
                 },
             },
         ],
@@ -1363,7 +1465,53 @@ def backtest(
             params={"preset": 1, "compare_presets": True} if stype == "citic" else {"n_paths_coupon": 200},
         )
 
+    if strategy_id == "tengbo_huiying":
+        return _ensure_tengbo_huiying(
+            src=src,
+            refresh=bool(refresh),
+            params={
+                "mode": "book",
+                "variant": "300_1000",
+                "enable_option": True,
+                "enable_take_profit": True,
+            },
+        )
+
     raise HTTPException(404, f"Unknown strategy: {strategy_id}")
+
+
+@router.post("/tengbo-huiying/run")
+def tengbo_huiying_run(body: Dict[str, Any] = Body(default_factory=dict)):
+    """Run 腾波慧盈 product simulation QIS backtest."""
+    from api.v1 import qis_results_store as qrs
+
+    db = st._equity_db()
+    spot = next((p for p in st._SPOT_CANDIDATES if p.exists()), None)
+    src = qrs.source_key(db, spot)
+    body = body or {}
+    refresh = bool(body.get("refresh") or False)
+    params = body.get("params") if isinstance(body.get("params"), dict) else {}
+    for k in (
+        "mode",
+        "variant",
+        "enable_option",
+        "enable_take_profit",
+        "take_profit_pa",
+        "fee_pa",
+        "mmf_rate",
+        "start",
+        "end",
+        "tenure_days",
+        "book_launch_step",
+        "book_max_cohorts",
+        "begin_cash",
+        "early_entry_bar",
+        "opt_otm",
+        "roll_early_days",
+    ):
+        if k in body and body[k] is not None and k not in params:
+            params[k] = body[k]
+    return _ensure_tengbo_huiying(src=src, refresh=refresh, params=params)
 
 
 @router.post("/autocall-snowball/run")
