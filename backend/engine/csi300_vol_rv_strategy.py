@@ -23,7 +23,7 @@ from typing import Any, Dict, List, Optional, Sequence, Tuple
 import numpy as np
 import pandas as pd
 
-from engine.black76 import black76_greeks
+from engine.black76 import black76_greeks, report_greeks
 from engine.hedgers import (
     HedgeContext,
     OptionLot,
@@ -453,9 +453,10 @@ def vol_rv_cache_sig(
     # fr1: dated futures leave the hedge the session before expiry, same n_roll as options.
     # bm: both | short_only | long_only book composition.
     # ss: short_only ATM shape strangle|call|put.
+    # rg1: report greeks = 1% underlier Δ/Γ, 1 vol-pt ν, 1D Θ (cash PV).
     return (
         f"u{u}|tilt_{t}|bm_{bm}|ss_{ss}|d{d}|th{th}|{hm}|"
-        f"L{lam:.2f}_{lo:.2f}_{hi:.2f}|led1|fr1"
+        f"L{lam:.2f}_{lo:.2f}_{hi:.2f}|led1|fr1|rg1"
     )
 
 
@@ -2036,10 +2037,56 @@ class Csi300VolRvEngine:
             # So nav is consistent. Store attribution with identity.
             net_pnl = short_opt + long_opt + fut_pnl - cost
 
-            net_delta = sum(p.n * p.delta for v in book.vintages for p in v.legs)
-            net_gamma = sum(p.n * p.gamma for v in book.vintages for p in v.legs)
-            net_vega = sum(p.n * p.vega for v in book.vintages for p in v.legs)
-            net_theta = sum(p.n * p.theta for v in book.vintages for p in v.legs)
+            # Report greeks (cash PV): 1% underlier / 1 vol-pt / 1D — same as ledger.
+            net_delta = 0.0
+            net_gamma = 0.0
+            net_vega = 0.0
+            net_theta = 0.0
+            for v in book.vintages:
+                for p in v.legs:
+                    F_leg = float(p.forward) if math.isfinite(float(p.forward)) and float(p.forward) > 0 else (
+                        float(S) if math.isfinite(S) and S > 0 else float("nan")
+                    )
+                    rg = report_greeks(
+                        delta=float(p.delta),
+                        gamma=float(p.gamma),
+                        vega=float(p.vega),
+                        theta=float(p.theta),
+                        underlier=F_leg,
+                        multiplier=self.m_opt,
+                    )
+                    net_delta += float(p.n) * rg["delta"]
+                    net_gamma += float(p.n) * rg["gamma"]
+                    net_vega += float(p.n) * rg["vega"]
+                    net_theta += float(p.n) * rg["theta"]
+            # Futures hedge: raw Δ=1, Γ/ν/Θ=0 → report-Δ/Γ from a 1% futures bump.
+            def _fut_px(code: str) -> float:
+                if not code or day_fut.empty:
+                    return float(S) if math.isfinite(S) and S > 0 else float("nan")
+                hit = day_fut[day_fut["wind_code"] == code]
+                if not hit.empty and math.isfinite(float(hit.iloc[0]["close"])):
+                    return float(hit.iloc[0]["close"])
+                return float(S) if math.isfinite(S) and S > 0 else float("nan")
+
+            for fut_n, fut_code in (
+                (book.fut_short, book.fut_short_code),
+                (book.fut_long, book.fut_long_code),
+            ):
+                if abs(float(fut_n)) <= 1e-12:
+                    continue
+                F_h = _fut_px(str(fut_code or ""))
+                if not (math.isfinite(F_h) and F_h > 0):
+                    continue
+                rg_f = report_greeks(
+                    delta=1.0,
+                    gamma=0.0,
+                    vega=0.0,
+                    theta=0.0,
+                    underlier=F_h,
+                    multiplier=self.m_fut,
+                )
+                net_delta += float(fut_n) * rg_f["delta"]
+                net_gamma += float(fut_n) * rg_f["gamma"]
             avg_L = float(np.mean([v.leverage for v in book.vintages])) if book.vintages else float("nan")
 
             rows.append(

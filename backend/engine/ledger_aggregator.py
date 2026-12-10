@@ -9,6 +9,8 @@ from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
 
 import pandas as pd
 
+from engine.black76 import report_greeks
+
 LEDGER_COLUMNS = [
     "trade_date",
     "ticker",
@@ -236,6 +238,18 @@ def build_position_ledger(
             if abs(curr_pos) <= _EPS:
                 unit_delta = unit_gamma = unit_vega = unit_theta = 0.0
 
+            # Report greeks: 1% underlier / 1 vol-pt / 1D PV sensitivities (cash).
+            # Options bump spot when available; futures bump their own mark.
+            underlier = spot if asset != "FUTURE" and spot is not None and spot > 0 else float(close)
+            rg = report_greeks(
+                delta=unit_delta,
+                gamma=unit_gamma,
+                vega=unit_vega,
+                theta=unit_theta,
+                underlier=underlier,
+                multiplier=float(mult),
+            )
+
             role = _dominant_role((prev or {}).get("roles") or {}, trades)
             ledger_rows.append(
                 {
@@ -254,10 +268,10 @@ def build_position_ledger(
                     "trading_pnl": trading,
                     "total_pnl": holding + trading,
                     "eod_notional": curr_pos * float(close) * float(mult),
-                    "eod_delta": curr_pos * unit_delta * float(mult),
-                    "eod_gamma": curr_pos * unit_gamma * float(mult),
-                    "eod_vega": curr_pos * unit_vega * float(mult),
-                    "eod_theta": curr_pos * unit_theta * float(mult),
+                    "eod_delta": curr_pos * rg["delta"],
+                    "eod_gamma": curr_pos * rg["gamma"],
+                    "eod_vega": curr_pos * rg["vega"],
+                    "eod_theta": curr_pos * rg["theta"],
                     "strike": strike,
                     "cp": None if cp is None else str(cp).upper()[:1],
                     "expiry": None if expiry is None else str(expiry)[:10],

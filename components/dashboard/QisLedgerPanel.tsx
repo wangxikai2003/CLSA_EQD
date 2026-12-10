@@ -111,7 +111,14 @@ function LedgerTable({
           <th className="py-1.5 pr-2 font-bold text-right">持有盈亏</th>
           <th className="py-1.5 pr-2 font-bold text-right">交易盈亏</th>
           <th className="py-1.5 pr-2 font-bold text-right">总盈亏</th>
-          {!aggregate && <th className="py-1.5 font-bold text-right">Δ / Γ / ν / Θ</th>}
+          {!aggregate && (
+            <th
+              className="py-1.5 font-bold text-right"
+              title="报告希腊（人民币）：Δ=标的+1%的PV；Γ=标的+1%时Δ的变化；ν=IV+1vol pt的PV；Θ=过1日的PV"
+            >
+              Δ₁% / Γ₁% / ν₁pt / Θ₁d
+            </th>
+          )}
         </tr>
       </thead>
       <tbody>
@@ -395,10 +402,18 @@ const QisLedgerPanel: React.FC<{
         <div className="text-slate-400 font-bold">收盘净 Greeks</div>
         {view === 'day' ? (
           <>
-            <div className="tabular-nums text-[#000066]">
-              Δ {num(summary.eod_delta, 1)} · Γ {num(summary.eod_gamma, 4)}
+            <div
+              className="tabular-nums text-[#000066]"
+              title="Δ：标的+1%的PV变化；Γ：标的再+1%时该Δ的变化（均为人民币）"
+            >
+              Δ₁% {num(summary.eod_delta, 1)} · Γ₁% {num(summary.eod_gamma, 2)}
             </div>
-            <div className="tabular-nums text-slate-500">ν {num(summary.eod_vega, 1)} · Θ {num(summary.eod_theta, 1)}</div>
+            <div
+              className="tabular-nums text-slate-500"
+              title="ν：IV+1个vol点的PV；Θ：过1个日历日的PV（均为人民币）"
+            >
+              ν₁pt {num(summary.eod_vega, 1)} · Θ₁d {num(summary.eod_theta, 1)}
+            </div>
           </>
         ) : (
           <div className="text-slate-500">全周期只加总盈亏，希腊值看单日。</div>

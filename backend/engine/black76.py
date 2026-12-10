@@ -21,12 +21,14 @@ def black76_greeks(
     r: float,
     cp: str,
 ) -> Dict[str, float]:
-    """Return price (pts) and Greeks.
+    """Return price (pts) and raw Black-76 Greeks.
 
     Delta / gamma are *undiscounted* forward greeks (for IF hedging).
     Vega is ∂V/∂σ in option points per 1.0 absolute vol (decimal).
     Vega_point is per 1 vol-point (1%).
     Theta is calendar-year ∂V/∂t in option points (use × Δt/365 in PnL).
+
+    For UI / ledger *report* convention (1% bump / 1D), use ``report_greeks``.
     """
     t = max(float(t), 1e-8)
     sigma = max(float(sigma), 1e-8)
@@ -73,4 +75,57 @@ def black76_greeks(
         "theta": float(theta),
         "d1": float(d1),
         "d2": float(d2),
+    }
+
+
+def report_greeks(
+    *,
+    delta: float,
+    gamma: float,
+    vega: float,
+    theta: float,
+    underlier: float,
+    multiplier: float = 1.0,
+) -> Dict[str, float]:
+    """Convert raw Black-76 (or futures) greeks into report convention.
+
+    All outputs are in **PV currency** for one contract (points × multiplier):
+
+    - ``delta``: PV change when the underlier moves **+1%**
+      (= ∂PV/∂F × 0.01 × F)
+    - ``gamma``: change in that report-delta when the underlier moves **+1%**
+      (= ∂(delta_1%)/∂F × 0.01 × F)
+    - ``vega``: PV change when IV moves **+1 vol point** (absolute +0.01)
+    - ``theta``: PV change over **one calendar day** (year theta / 365)
+
+    Raw inputs are per-contract point greeks: delta=∂V/∂F, gamma=∂²V/∂F²,
+    vega=∂V/∂σ per 1.0 vol, theta=∂V/∂t per year. Futures use delta=1, gamma=0.
+    """
+    F = float(underlier)
+    m = float(multiplier)
+    d = float(delta)
+    g = float(gamma)
+    v = float(vega)
+    th = float(theta)
+    if not (math.isfinite(F) and F > 0 and math.isfinite(m)):
+        return {"delta": 0.0, "gamma": 0.0, "vega": 0.0, "theta": 0.0}
+    d = d if math.isfinite(d) else 0.0
+    g = g if math.isfinite(g) else 0.0
+    v = v if math.isfinite(v) else 0.0
+    th = th if math.isfinite(th) else 0.0
+
+    # Cash / PV sensitivities to F.
+    pv_f = d * m
+    pv_ff = g * m
+    bump = 0.01 * F
+    delta_1pct = pv_f * bump
+    # d(delta_1pct)/dF = 0.01 * (pv_f + F * pv_ff); times another 1% bump.
+    gamma_1pct = bump * 0.01 * (pv_f + F * pv_ff)
+    vega_1pt = (v / 100.0) * m
+    theta_1d = (th / 365.0) * m
+    return {
+        "delta": float(delta_1pct),
+        "gamma": float(gamma_1pct),
+        "vega": float(vega_1pt),
+        "theta": float(theta_1d),
     }

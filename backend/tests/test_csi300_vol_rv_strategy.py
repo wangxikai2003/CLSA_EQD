@@ -112,7 +112,7 @@ def test_cache_sig_stable():
         and "bm_both|" in a
         and "ss_strangle|" in a
         and a.startswith("u300|")
-        and a.endswith("|fr1")
+        and a.endswith("|fr1|rg1")
     )
     assert vol_rv_cache_sig("balanced", 0.15, 0.05, "eod_close", universe="AU").startswith("uAU|")
     carry = vol_rv_cache_sig("carry", 0.15, 0.05, "eod_close", universe="300")
