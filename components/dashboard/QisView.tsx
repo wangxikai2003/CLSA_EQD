@@ -266,6 +266,81 @@ const VOL_RV_CHART = {
   net: '#000066',
 };
 
+/** Overlay presets for multi-strategy NAV compare (same universe / fees as primary). */
+type VolRvCompareId =
+  | 'balanced_both'
+  | 'carry_short_strangle'
+  | 'carry_short_call'
+  | 'carry_short_put'
+  | 'defensive_long';
+
+const VOL_RV_COMPARE_PRESETS: {
+  id: VolRvCompareId;
+  label: string;
+  hint: string;
+  tilt: QisVolRvTilt;
+  book_mode: QisVolRvBookMode;
+  short_structure: QisVolRvShortStructure;
+  color: string;
+}[] = [
+  {
+    id: 'balanced_both',
+    label: 'Balanced',
+    hint: 'Balanced · both · strangle',
+    tilt: 'balanced',
+    book_mode: 'both',
+    short_structure: 'strangle',
+    color: '#7C3AED',
+  },
+  {
+    id: 'carry_short_strangle',
+    label: 'Carry strangle',
+    hint: 'Carry · near short · ATM strangle',
+    tilt: 'carry',
+    book_mode: 'short_only',
+    short_structure: 'strangle',
+    color: '#0F766E',
+  },
+  {
+    id: 'carry_short_call',
+    label: 'Carry call',
+    hint: 'Carry · near short · call only',
+    tilt: 'carry',
+    book_mode: 'short_only',
+    short_structure: 'call',
+    color: '#C2410C',
+  },
+  {
+    id: 'carry_short_put',
+    label: 'Carry put',
+    hint: 'Carry · near short · put only',
+    tilt: 'carry',
+    book_mode: 'short_only',
+    short_structure: 'put',
+    color: '#2563EB',
+  },
+  {
+    id: 'defensive_long',
+    label: 'Defensive',
+    hint: 'Defensive · far long · OTM strangle',
+    tilt: 'defensive',
+    book_mode: 'long_only',
+    short_structure: 'strangle',
+    color: '#A16207',
+  },
+];
+
+function volRvPrimaryMatchesCompare(
+  preset: (typeof VOL_RV_COMPARE_PRESETS)[number],
+  tilt: QisVolRvTilt,
+  book: QisVolRvBookMode,
+  short: QisVolRvShortStructure,
+): boolean {
+  if (preset.tilt !== tilt || preset.book_mode !== book) return false;
+  if (book === 'short_only') return preset.short_structure === short;
+  return true;
+}
+
 type MarkerKind = 'long' | 'short' | 'close';
 
 function fmtPct(x: number | null | undefined, digits = 2) {
@@ -364,6 +439,11 @@ const QisView: React.FC = () => {
   const [targetOtmDelta, setTargetOtmDelta] = useState(0.15);
   const [longDeltaThr, setLongDeltaThr] = useState(0.05);
   const [hedgerMode, setHedgerMode] = useState<QisHedgerMode>('eod_close');
+  /** Multi-select overlay NAV series for Vol RV compare chart. */
+  const [volRvCompareIds, setVolRvCompareIds] = useState<VolRvCompareId[]>([]);
+  const [volRvOverlayNav, setVolRvOverlayNav] = useState<
+    Partial<Record<VolRvCompareId, { d: string; nav: number }[]>>
+  >({});
 
   const applyVolTiltPreset = (tilt: QisVolRvTilt) => {
     const preset = VOL_RV_STYLE_PRESETS[tilt];
@@ -500,6 +580,7 @@ const QisView: React.FC = () => {
         bookMode,
         shortStructure,
         hedgerMode,
+        volRvCompareIds: [...volRvCompareIds].sort(),
         basketMethod,
         basketTargetVol,
         basketCvarAlpha,
@@ -532,6 +613,7 @@ const QisView: React.FC = () => {
       bookMode,
       shortStructure,
       hedgerMode,
+      volRvCompareIds,
       basketMethod,
       basketTargetVol,
       basketCvarAlpha,
@@ -632,6 +714,25 @@ const QisView: React.FC = () => {
         setLoadStatus('回测完成');
       }
     };
+    const retryOpts = {
+      signal,
+      onRetry: ({ attempt, maxAttempts, delayMs }: { attempt: number; maxAttempts: number; delayMs: number }) => {
+        setLoadStatus(
+          `服务冷启动/繁忙，继续等待（${attempt}/${maxAttempts}），约 ${Math.ceil(delayMs / 1000)}s 后重试…`,
+        );
+      },
+    };
+    const volRvBaseParams = {
+      universe: volUniverse,
+      target_otm_delta: targetOtmDelta,
+      long_delta_threshold: longDeltaThr,
+      lambda_tilt: lambdaTilt,
+      l_min: lMin,
+      l_max: lMax,
+      hedger_mode: hedgerMode,
+      option_fee_pct: optFeePct,
+      option_slippage_pct: optSlipPct,
+    };
     const req =
       family === 'autocallable_snowball'
         ? fetchAutocallSnowballRun(
@@ -652,14 +753,7 @@ const QisView: React.FC = () => {
         : fetchQisBacktest(
             strategyId,
             refresh,
-            {
-              signal,
-              onRetry: ({ attempt, maxAttempts, delayMs }) => {
-                setLoadStatus(
-                  `服务冷启动/繁忙，继续等待（${attempt}/${maxAttempts}），约 ${Math.ceil(delayMs / 1000)}s 后重试…`
-                );
-              },
-            },
+            retryOpts,
             252,
             family === 'calendar_vol' ? tenorPair : '3M-6M',
             family === 'calendar_vol' ? sideMode : 'both',
@@ -670,18 +764,10 @@ const QisView: React.FC = () => {
             reboundRatio,
             family === 'csi300_vol_rv'
               ? {
-                  universe: volUniverse,
+                  ...volRvBaseParams,
                   tilt: volTilt,
                   book_mode: bookMode,
                   short_structure: shortStructure,
-                  target_otm_delta: targetOtmDelta,
-                  long_delta_threshold: longDeltaThr,
-                  lambda_tilt: lambdaTilt,
-                  l_min: lMin,
-                  l_max: lMax,
-                  hedger_mode: hedgerMode,
-                  option_fee_pct: optFeePct,
-                  option_slippage_pct: optSlipPct,
                   ablation: true,
                 }
               : undefined,
@@ -725,8 +811,77 @@ const QisView: React.FC = () => {
                 }
               : undefined,
           );
-    req
-      .then((d) => onLoaded(d))
+
+    const overlayPresets =
+      family === 'csi300_vol_rv'
+        ? VOL_RV_COMPARE_PRESETS.filter(
+            (p) =>
+              volRvCompareIds.includes(p.id) &&
+              !volRvPrimaryMatchesCompare(p, volTilt, bookMode, shortStructure),
+          )
+        : [];
+
+    const overlaysReq =
+      overlayPresets.length > 0
+        ? Promise.all(
+            overlayPresets.map(async (p) => {
+              try {
+                const d = await fetchQisBacktest(
+                  strategyId,
+                  refresh,
+                  retryOpts,
+                  252,
+                  '3M-6M',
+                  'both',
+                  'iv',
+                  'quantile',
+                  false,
+                  0.1,
+                  0.9,
+                  {
+                    ...volRvBaseParams,
+                    tilt: p.tilt,
+                    book_mode: p.book_mode,
+                    short_structure: p.short_structure,
+                    ablation: false,
+                  },
+                );
+                return [p.id, (d.nav ?? []).map((r) => ({ d: r.d, nav: r.nav }))] as const;
+              } catch (e) {
+                if ((e as Error)?.name === 'AbortError' || signal?.aborted) throw e;
+                return [p.id, null] as const;
+              }
+            }),
+          )
+        : Promise.resolve([] as const);
+
+    // Drop stale overlay series immediately so compare toggles don't flash old NAV.
+    setVolRvOverlayNav({});
+
+    Promise.all([req, overlaysReq])
+      .then(([d, overlays]) => {
+        onLoaded(d);
+        if (signal?.aborted) return;
+        if (family === 'csi300_vol_rv') {
+          const next: Partial<Record<VolRvCompareId, { d: string; nav: number }[]>> = {};
+          for (const row of overlays) {
+            const [id, nav] = row;
+            if (nav) next[id] = nav;
+          }
+          setVolRvOverlayNav(next);
+          if (overlayPresets.length > 0) {
+            const ok = overlays.filter(([, nav]) => nav != null).length;
+            const fail = overlayPresets.length - ok;
+            if (fail > 0) {
+              setLoadStatus((s) => `${s} · Compare ${ok}/${overlayPresets.length}（${fail} 条叠加失败）`);
+            } else if (ok > 0) {
+              setLoadStatus((s) => `${s} · Compare ${ok} 条叠加`);
+            }
+          }
+        } else {
+          setVolRvOverlayNav({});
+        }
+      })
       .catch((e) => {
         if ((e as Error)?.name === 'AbortError' || signal?.aborted) return;
         const raw = (e as Error)?.message || String(e);
@@ -1064,15 +1219,35 @@ const QisView: React.FC = () => {
     });
   }, [data, byKindIv, levelScale]);
 
+  const volRvActiveCompare = useMemo(
+    () => VOL_RV_COMPARE_PRESETS.filter((p) => volRvCompareIds.includes(p.id)),
+    [volRvCompareIds],
+  );
+
+  const volRvCompareKeys = useMemo(
+    () =>
+      volRvActiveCompare
+        .filter((p) => !volRvPrimaryMatchesCompare(p, volTilt, bookMode, shortStructure))
+        .map((p) => `cmp_${p.id}`),
+    [volRvActiveCompare, volTilt, bookMode, shortStructure],
+  );
+
   const navChart = useMemo(() => {
     if (!data?.nav?.length) return [];
     const kindByD = byKind;
     const step1ByD = new Map((data.ablation?.step1_eod_vanilla ?? []).map((p) => [p.d, p.nav]));
     const step2ByD = new Map((data.ablation?.step2_long_threshold ?? []).map((p) => [p.d, p.nav]));
+    const overlayMaps = new Map<VolRvCompareId, Map<string, number>>();
+    for (const p of volRvActiveCompare) {
+      if (volRvPrimaryMatchesCompare(p, volTilt, bookMode, shortStructure)) continue;
+      const series = volRvOverlayNav[p.id];
+      if (!series?.length) continue;
+      overlayMaps.set(p.id, new Map(series.map((x) => [x.d, x.nav])));
+    }
     return data.nav.map((r) => {
       const kind = kindByD.get(r.d);
       const sos = r.sos;
-      return {
+      const row: Record<string, string | number | null> = {
         ...r,
         nav_step1: step1ByD.get(r.d) ?? null,
         nav_step2: step2ByD.get(r.d) ?? null,
@@ -1080,8 +1255,12 @@ const QisView: React.FC = () => {
         short_pt: kind === 'short' && sos != null ? sos : null,
         close_pt: kind === 'close' && sos != null ? sos : null,
       };
+      for (const [id, byD] of overlayMaps) {
+        row[`cmp_${id}`] = byD.get(r.d) ?? null;
+      }
+      return row;
     });
-  }, [data, byKind]);
+  }, [data, byKind, volRvActiveCompare, volRvOverlayNav, volTilt, bookMode, shortStructure]);
 
   const volRvDailyAttrChart = useMemo(() => {
     const a = data?.pnl_attribution;
@@ -1949,6 +2128,53 @@ const QisView: React.FC = () => {
                     </div>
                   </div>
                 )}
+                <div className="flex items-center gap-1.5 flex-wrap">
+                  <span className="text-[9px] font-bold uppercase tracking-wide text-slate-400">
+                    Compare
+                  </span>
+                  <div className="flex flex-wrap rounded-md border border-slate-200 overflow-hidden">
+                    {VOL_RV_COMPARE_PRESETS.map((p) => {
+                      const selected = volRvCompareIds.includes(p.id);
+                      const isPrimary = volRvPrimaryMatchesCompare(
+                        p,
+                        volTilt,
+                        bookMode,
+                        shortStructure,
+                      );
+                      return (
+                        <button
+                          key={p.id}
+                          type="button"
+                          disabled={loading}
+                          title={
+                            isPrimary
+                              ? `${p.hint}（当前主曲线，无需叠加）`
+                              : `叠加净值：${p.hint}`
+                          }
+                          onClick={() => {
+                            if (isPrimary) return;
+                            setVolRvCompareIds((prev) =>
+                              prev.includes(p.id)
+                                ? prev.filter((x) => x !== p.id)
+                                : [...prev, p.id],
+                            );
+                          }}
+                          className={`${segBtnClass(selected || isPrimary, loading)} ${
+                            isPrimary ? 'opacity-70 cursor-default' : ''
+                          }`}
+                          style={
+                            selected || isPrimary
+                              ? { boxShadow: `inset 0 -2px 0 ${p.color}` }
+                              : undefined
+                          }
+                        >
+                          {p.label}
+                          {isPrimary ? ' · 主' : ''}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
                 <div className="flex items-center gap-1.5">
                   <span className="text-[9px] font-bold uppercase tracking-wide text-slate-400">Hedger</span>
                   <div className="flex rounded-md border border-slate-200 overflow-hidden">
@@ -2686,13 +2912,21 @@ const QisView: React.FC = () => {
               data={navChart}
               yKeys={
                 isVolRv
-                  ? ['nav', 'nav_step2', 'nav_step1']
+                  ? volRvCompareKeys.length
+                    ? ['nav', ...volRvCompareKeys]
+                    : ['nav', 'nav_step2', 'nav_step1']
                   : isBasket
                     ? ['nav', 'sos']
                     : ['nav', 'sos']
               }
               recalcMode="rebase"
-              recalcKeys={isVolRv ? ['nav', 'nav_step2', 'nav_step1'] : ['nav', 'sos']}
+              recalcKeys={
+                isVolRv
+                  ? volRvCompareKeys.length
+                    ? ['nav', ...volRvCompareKeys]
+                    : ['nav', 'nav_step2', 'nav_step1']
+                  : ['nav', 'sos']
+              }
               height={340}
             >
               {(win) => (
@@ -2724,7 +2958,11 @@ const QisView: React.FC = () => {
                       dataKey="nav"
                       name={
                         isVolRv
-                          ? 'Step3 dynamic L'
+                          ? volRvCompareKeys.length
+                            ? `主 · ${volTilt}/${bookMode}${
+                                bookMode === 'short_only' ? `/${shortStructure}` : ''
+                              }`
+                            : 'Step3 dynamic L'
                           : isBasket
                             ? 'Basket NAV'
                             : isAutocall
@@ -2735,7 +2973,27 @@ const QisView: React.FC = () => {
                       dot={false}
                       strokeWidth={2}
                     />
-                    {isVolRv && (
+                    {isVolRv &&
+                      volRvActiveCompare.map((p) => {
+                        if (volRvPrimaryMatchesCompare(p, volTilt, bookMode, shortStructure)) {
+                          return null;
+                        }
+                        return (
+                          <Line
+                            key={p.id}
+                            yAxisId="nav"
+                            type="monotone"
+                            dataKey={`cmp_${p.id}`}
+                            name={p.label}
+                            stroke={p.color}
+                            dot={false}
+                            strokeWidth={1.75}
+                            strokeDasharray="4 2"
+                            connectNulls={false}
+                          />
+                        );
+                      })}
+                    {isVolRv && !volRvCompareKeys.length && (
                       <>
                         <Line
                           yAxisId="nav"
@@ -2787,7 +3045,9 @@ const QisView: React.FC = () => {
             </ChartZoomFrame>
             <p className="text-[9px] text-slate-400 mt-1">
               {isVolRv
-                ? '主曲线 Step3（动态杠杆，实线）；Step2 长端阈值虚线；Step1 全量 EOD 对冲虚线。点击曲线上的日期打开当日持仓台账。贴边滑条可缩放/平移。'
+                ? volRvCompareKeys.length
+                  ? '实线为主策略净值；彩色虚线为 Compare 叠加（同 universe / 费率 / hedger，不同 tilt·book·short）。与主曲线相同的预设显示为「· 主」且不再重复拉取。点击日期打开台账。'
+                  : '主曲线 Step3（动态杠杆，实线）；Step2 长端阈值虚线；Step1 全量 EOD 对冲虚线。可用上方 Compare 叠加 Balanced / Carry call·put 等子策略净值。点击曲线上的日期打开当日持仓台账。贴边滑条可缩放/平移。'
                 : isHomFamily
                   ? 'HOM 净值曲线（降频再平衡，无 δ-hedge）。点击日期打开持仓台账；下方为矩诊断图。'
                 : isBasket
