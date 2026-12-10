@@ -170,19 +170,22 @@ gcloud run deploy "$SERVICE" \
   --no-traffic \
   --quiet
 
+# Pin the source-built revision BEFORE clear-volume-mounts. `services update`
+# cannot take --no-traffic and may mint a new revision from the still-serving
+# (old) tip; latestCreated after that would smoke/cutover the wrong image.
+REV="$(gcloud run services describe "$SERVICE" --region "$REGION" --project "$PROJECT" --format='value(status.latestCreatedRevisionName)')"
+echo "==> Source revision $REV (previous ready: ${PREV:-none})"
+
 # AI Studio mounts GCS over /app/dist — strip so Vite build from image is served.
-# --no-traffic keeps the previous ready revision at 100% until smoke passes.
-echo "==> Removing AI Studio /app/dist volume mount (no traffic shift)"
+echo "==> Removing AI Studio /app/dist volume mount (traffic stays on previous ready until cutover)"
 gcloud run services update "$SERVICE" \
   --region "$REGION" \
   --project "$PROJECT" \
   --clear-volume-mounts \
   --clear-volumes \
-  --no-traffic \
   --quiet
 
-REV="$(gcloud run services describe "$SERVICE" --region "$REGION" --project "$PROJECT" --format='value(status.latestCreatedRevisionName)')"
-echo "==> Candidate revision $REV (previous ready: ${PREV:-none})"
+echo "==> Candidate revision $REV (smoke/cutover target; ignore any mount-clear side revision)"
 gcloud run services update-traffic "$SERVICE" \
   --region "$REGION" \
   --project "$PROJECT" \
