@@ -114,9 +114,9 @@ function LedgerTable({
           {!aggregate && (
             <th
               className="py-1.5 font-bold text-right"
-              title="报告希腊（人民币）：Δ=标的+1%的PV；Γ=标的±1%时的现金gamma盈亏(½Γ(ΔS)²)；ν=IV+1vol pt的PV；Θ=过1日的PV"
+              title="报告希腊（人民币）：Δ=标的+1%的PV；Γ=标的再+1%时该Δ₁%的变化；ν=IV+1vol pt的PV；Θ=过1日的PV"
             >
-              Δ₁% / Γ±1% / ν₁pt / Θ₁d
+              Δ₁% / Γ₁% / ν₁pt / Θ₁d
             </th>
           )}
         </tr>
@@ -404,9 +404,9 @@ const QisLedgerPanel: React.FC<{
           <>
             <div
               className="tabular-nums text-[#000066]"
-              title="Δ：标的+1%的PV变化；Γ：标的涨或跌1%时的净现金gamma盈亏 ≈ ½·Γ·(0.01S)²（人民币）"
+              title="Δ：标的+1%的PV变化；Γ：标的再+1%时该cash delta（Δ₁%）的变化（人民币）"
             >
-              Δ₁% {num(summary.eod_delta, 1)} · Γ±1% {num(summary.eod_gamma, 2)}
+              Δ₁% {num(summary.eod_delta, 1)} · Γ₁% {num(summary.eod_gamma, 2)}
             </div>
             <div
               className="tabular-nums text-slate-500"
