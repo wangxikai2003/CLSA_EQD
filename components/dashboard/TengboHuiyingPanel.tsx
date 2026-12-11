@@ -21,6 +21,8 @@ const GOLD = '#CA8A04';
 const ROSE = '#BE123C';
 const SLATE = '#64748B';
 
+const ATTR_KEYS = ['fut', 'opt', 'mmf', 'fee', 'index'] as const;
+
 function pct(v: number | null | undefined, digits = 2) {
   if (v == null || !Number.isFinite(v)) return '—';
   return `${(v * 100).toFixed(digits)}%`;
@@ -33,8 +35,10 @@ const TengboHuiyingPanel: React.FC<{ data: QisBacktestResponse }> = ({ data }) =
     const byDate: Record<string, Record<string, number | string>> = {};
     for (const [key, series] of Object.entries(attr)) {
       for (const pt of series || []) {
+        if (!pt?.d) continue;
         if (!byDate[pt.d]) byDate[pt.d] = { d: pt.d };
-        byDate[pt.d][key] = pt.nav;
+        const nav = Number(pt.nav);
+        if (Number.isFinite(nav)) byDate[pt.d][key] = nav;
       }
     }
     return Object.values(byDate).sort((a, b) => String(a.d).localeCompare(String(b.d)));
@@ -51,22 +55,28 @@ const TengboHuiyingPanel: React.FC<{ data: QisBacktestResponse }> = ({ data }) =
             模式 {tb.mode || '—'} · 止盈占比 {pct(tb.take_profit_rate)} · 批次 {cohorts.length}
           </div>
         </div>
-        <ChartZoomFrame>
-          <ResponsiveContainer width="100%" height={260}>
-            <LineChart data={chart}>
-              <CartesianGrid strokeDasharray="3 3" stroke="#E2E8F0" />
-              <XAxis dataKey="d" tick={{ fontSize: 10 }} minTickGap={40} />
-              <YAxis tick={{ fontSize: 10 }} domain={['auto', 'auto']} />
-              <Tooltip />
-              <Legend />
-              <Line type="monotone" dataKey="fut" name="期货" stroke={NAVY} dot={false} strokeWidth={1.5} />
-              <Line type="monotone" dataKey="opt" name="期权" stroke={TEAL} dot={false} strokeWidth={1.5} />
-              <Line type="monotone" dataKey="mmf" name="货基" stroke={GOLD} dot={false} strokeWidth={1.2} />
-              <Line type="monotone" dataKey="fee" name="费用" stroke={ROSE} dot={false} strokeWidth={1.2} />
-              <Line type="monotone" dataKey="index" name="指数腿" stroke={SLATE} dot={false} strokeWidth={1.2} />
-            </LineChart>
-          </ResponsiveContainer>
-        </ChartZoomFrame>
+        {chart.length > 0 ? (
+          <ChartZoomFrame data={chart} yKeys={[...ATTR_KEYS]} height={260} recalcMode="none">
+            {(win) => (
+              <ResponsiveContainer width="100%" height={260}>
+                <LineChart data={win.data}>
+                  <CartesianGrid strokeDasharray="3 3" stroke="#E2E8F0" />
+                  <XAxis dataKey="d" tick={{ fontSize: 10 }} minTickGap={40} />
+                  <YAxis tick={{ fontSize: 10 }} domain={win.yDomain ?? ['auto', 'auto']} />
+                  <Tooltip />
+                  <Legend />
+                  <Line type="monotone" dataKey="fut" name="期货" stroke={NAVY} dot={false} strokeWidth={1.5} />
+                  <Line type="monotone" dataKey="opt" name="期权" stroke={TEAL} dot={false} strokeWidth={1.5} />
+                  <Line type="monotone" dataKey="mmf" name="货基" stroke={GOLD} dot={false} strokeWidth={1.2} />
+                  <Line type="monotone" dataKey="fee" name="费用" stroke={ROSE} dot={false} strokeWidth={1.2} />
+                  <Line type="monotone" dataKey="index" name="指数腿" stroke={SLATE} dot={false} strokeWidth={1.2} />
+                </LineChart>
+              </ResponsiveContainer>
+            )}
+          </ChartZoomFrame>
+        ) : (
+          <div className="text-[11px] text-slate-400 py-6 text-center">暂无归因曲线</div>
+        )}
         {(tb.data_notes || []).length > 0 && (
           <ul className="mt-2 text-[11px] text-slate-500 list-disc pl-4 space-y-0.5">
             {(tb.data_notes || []).map((n) => (

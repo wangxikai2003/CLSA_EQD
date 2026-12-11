@@ -1,4 +1,11 @@
-import { FetchRetryOpts, _asRetryOpts, getJson, getJsonWithRetry, postJson } from './http';
+import {
+  FetchRetryOpts,
+  _asRetryOpts,
+  getJson,
+  getJsonWithRetry,
+  postJson,
+  postJsonWithRetry,
+} from './http';
 
 export interface QisStrategyInfo {
   id: string;
@@ -839,8 +846,9 @@ export function qisHoldingsExcelUrl(
 
 export async function fetchTengboHuiyingRun(
   body: QisTengboParams,
-  signal?: AbortSignal,
+  opts?: AbortSignal | FetchRetryOpts,
 ): Promise<QisBacktestResponse> {
+  const retry = _asRetryOpts(opts);
   const { params: nested, ...rest } = body;
   const payload = {
     ...rest,
@@ -861,7 +869,12 @@ export async function fetchTengboHuiyingRun(
       book_max_cohorts: rest.book_max_cohorts,
     },
   };
-  return postJson<QisBacktestResponse>('/api/v1/qis/tengbo-huiying/run', payload, signal);
+  return postJsonWithRetry<QisBacktestResponse>('/api/v1/qis/tengbo-huiying/run', payload, {
+    ...retry,
+    maxAttempts: retry.maxAttempts ?? 6,
+    baseDelayMs: retry.baseDelayMs ?? 2000,
+    maxDelayMs: retry.maxDelayMs ?? 20000,
+  });
 }
 
 export async function fetchAutocallSnowballRun(

@@ -106,6 +106,65 @@ export async function getJson<T>(path: string, signal?: AbortSignal): Promise<T>
   return res.json() as Promise<T>;
 }
 
+/** POST with patience for cold starts / gateway 503s / long QIS engines. */
+export async function postJsonWithRetry<T>(
+  path: string,
+  body: unknown,
+  opts?: FetchRetryOpts,
+): Promise<T> {
+  const maxAttempts = opts?.maxAttempts ?? 8;
+  const baseDelayMs = opts?.baseDelayMs ?? 2000;
+  const maxDelayMs = opts?.maxDelayMs ?? 20000;
+  const signal = opts?.signal;
+  let lastErr: Error | null = null;
+
+  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+    if (signal?.aborted) {
+      const err = new Error('Aborted');
+      err.name = 'AbortError';
+      throw err;
+    }
+    try {
+      const res = await fetch(`${API_BASE}${path}`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(body),
+        signal,
+      });
+      if (res.ok) {
+        const data = (await res.json()) as T;
+        cache.set(hashKey({ path, body }), { t: Date.now(), data });
+        return data;
+      }
+      const text = (await res.text()).trim();
+      const msg = `${res.status} ${path}: ${text || res.statusText || 'Service Unavailable'}`;
+      lastErr = new Error(msg);
+      if (!_isTransientStatus(res.status) || attempt >= maxAttempts) throw lastErr;
+      const delayMs = Math.min(maxDelayMs, Math.round(baseDelayMs * Math.pow(1.7, attempt - 1)));
+      opts?.onRetry?.({ attempt, maxAttempts, delayMs, reason: msg });
+      await _sleep(delayMs, signal);
+    } catch (e) {
+      if (_isAbort(e, signal)) {
+        const err = new Error('Aborted');
+        err.name = 'AbortError';
+        throw err;
+      }
+      if (e instanceof Error && e === lastErr && attempt >= maxAttempts) throw e;
+      if (e instanceof Error && /^\d{3}\s/.test(e.message) && !_isTransientStatus(parseInt(e.message, 10))) {
+        throw e;
+      }
+      lastErr = e instanceof Error ? e : new Error(String(e));
+      const code = parseInt(lastErr.message, 10);
+      const transient = _isNetworkError(e) || (Number.isFinite(code) && _isTransientStatus(code));
+      if (!transient || attempt >= maxAttempts) throw lastErr;
+      const delayMs = Math.min(maxDelayMs, Math.round(baseDelayMs * Math.pow(1.7, attempt - 1)));
+      opts?.onRetry?.({ attempt, maxAttempts, delayMs, reason: lastErr.message });
+      await _sleep(delayMs, signal);
+    }
+  }
+  throw lastErr ?? new Error(`${path}: exhausted retries`);
+}
+
 /** GET with patience for cold starts / gateway 503s — keeps retrying instead of failing once. */
 export async function getJsonWithRetry<T>(path: string, opts?: FetchRetryOpts): Promise<T> {
   const maxAttempts = opts?.maxAttempts ?? 10;

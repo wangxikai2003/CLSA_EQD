@@ -844,13 +844,15 @@ def list_strategies():
                 "family": "tengbo_huiying",
                 "variants": ["300_1000"],
                 "defaults": {
-                    "mode": "book",
+                    "mode": "cohort",
                     "variant": "300_1000",
                     "enable_option": True,
                     "enable_take_profit": True,
                     "take_profit_pa": 0.06,
                     "fee_pa": 0.01,
                     "mmf_rate": 0.02,
+                    "book_max_cohorts": 8,
+                    "book_launch_step": 63,
                 },
             },
         ],
@@ -1470,10 +1472,12 @@ def backtest(
             src=src,
             refresh=bool(refresh),
             params={
-                "mode": "book",
+                "mode": "cohort",
                 "variant": "300_1000",
                 "enable_option": True,
                 "enable_take_profit": True,
+                "book_max_cohorts": 8,
+                "book_launch_step": 63,
             },
         )
 

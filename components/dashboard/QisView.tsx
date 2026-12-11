@@ -495,7 +495,7 @@ const QisView: React.FC = () => {
   const [acStrategyType, setAcStrategyType] = useState<QisAutocallStrategyType>('citic');
   const [acMarket, setAcMarket] = useState<QisAutocallMarket>('CN');
   const [acUniverse, setAcUniverse] = useState<QisAutocallUniverse>('CN-300');
-  const [tbMode, setTbMode] = useState<QisTengboMode>('book');
+  const [tbMode, setTbMode] = useState<QisTengboMode>('cohort');
   const [tbEnableOption, setTbEnableOption] = useState(true);
   const [tbEnableTp, setTbEnableTp] = useState(true);
   const [tbTakeProfitPa, setTbTakeProfitPa] = useState(0.06);
@@ -772,10 +772,10 @@ const QisView: React.FC = () => {
               fee_pa: tbFeePa,
               mmf_rate: tbMmfRate,
               refresh,
-              book_max_cohorts: 12,
-              book_launch_step: 42,
+              book_max_cohorts: 8,
+              book_launch_step: 63,
             },
-            signal,
+            retryOpts,
           )
         : fetchQisBacktest(
             strategyId,
@@ -1697,7 +1697,11 @@ const QisView: React.FC = () => {
               className="px-3 py-1.5 text-xs font-bold border border-slate-200 rounded-md bg-slate-50 text-[#000066] disabled:opacity-60"
               value={family}
               disabled={loading}
-              onChange={(e) => setFamily(e.target.value as FamilyKey)}
+              onChange={(e) => {
+                setFamily(e.target.value as FamilyKey);
+                setData(null);
+                setErr(null);
+              }}
             >
               <option value="cross_calendar_carry">Cross Calendar Carry</option>
               <option value="calendar_vol">Equity Calendar Vol</option>
@@ -2958,16 +2962,17 @@ const QisView: React.FC = () => {
         <div className="text-xs text-amber-800 bg-amber-50 border border-amber-100 rounded p-2">{err}</div>
       )}
 
-      {data && (
+      {data && data.strategy_id === strategyId && (
         <>
           <div className="bg-white rounded-lg border border-slate-200 p-4 space-y-3">
             <div className="flex flex-wrap items-baseline justify-between gap-2">
               <h3 className="font-bold text-[#000066] text-sm">{data.strategy_name}</h3>
               <div className="text-[10px] font-mono text-slate-500">
-                {data.summary.start} → {data.summary.end} · final ×{data.summary.final_nav_multiple.toFixed(3)} ·
-                NAV {data.summary.final_nav.toLocaleString('en-CN', { maximumFractionDigits: 0 })}
-                {data.summary.first_open ? ` · first open ${data.summary.first_open}` : ''}
-                {typeof data.params.z_window === 'number' ? ` · window=${data.params.z_window}d` : ''}
+                {data.summary?.start ?? '—'} → {data.summary?.end ?? '—'} · final ×
+                {Number(data.summary?.final_nav_multiple ?? 0).toFixed(3)} · NAV{' '}
+                {Number(data.summary?.final_nav ?? 0).toLocaleString('en-CN', { maximumFractionDigits: 0 })}
+                {data.summary?.first_open ? ` · first open ${data.summary.first_open}` : ''}
+                {typeof data.params?.z_window === 'number' ? ` · window=${data.params.z_window}d` : ''}
                 {isCalVol
                   ? ` · tenor=${tenorLabel} · side=${sideLabel} · spread=${spreadLabel} · signal=${signalLabel}`
                   : ''}
@@ -2978,6 +2983,9 @@ const QisView: React.FC = () => {
                   ? ` · ${String(data.params.method ?? basketMethod)} · tv=${(
                       Number(data.params.target_vol ?? basketTargetVol) * 100
                     ).toFixed(0)}% · members=${Array.isArray(data.params.members) ? (data.params.members as string[]).length : basketSignals.length}`
+                  : ''}
+                {isTengbo
+                  ? ` · mode=${String(data.params?.mode ?? tbMode)} · opt=${data.params?.enable_option ? 'on' : 'off'} · tp=${data.params?.enable_take_profit ? 'on' : 'off'}`
                   : ''}
                 {data._cache
                   ? ` · cache ${data._cache.hit ? 'HIT' : 'MISS'}/${data._cache.source ?? '?'}`
@@ -3121,12 +3129,28 @@ const QisView: React.FC = () => {
               ))}
             </div>
             <div className="grid grid-cols-2 md:grid-cols-4 gap-2 text-[10px] text-slate-500">
-              <div>Initial capital: ¥{(data.params.initial_nav / 1e8).toFixed(0)}亿</div>
-              <div>Slippage: {data.params.slippage_bp} bp</div>
-              <div>Fee (L/S): {data.params.fee_pct}%</div>
               <div>
-                Rebalance: {data.params.rebalance} · {data.params.signal_lag}
+                Initial capital: ¥
+                {(
+                  Number(data.params?.initial_nav ?? data.params?.begin_cash ?? 1e8) / 1e8
+                ).toFixed(0)}
+                亿
               </div>
+              {isTengbo ? (
+                <>
+                  <div>Mgmt fee: {Number(data.params?.fee_pa ?? 0.01) * 100}% p.a.</div>
+                  <div>MMF: {Number(data.params?.mmf_rate ?? 0.02) * 100}% p.a.</div>
+                  <div>Take-profit: {Number(data.params?.take_profit_pa ?? 0.06) * 100}% p.a.</div>
+                </>
+              ) : (
+                <>
+                  <div>Slippage: {data.params?.slippage_bp ?? '—'} bp</div>
+                  <div>Fee (L/S): {data.params?.fee_pct ?? '—'}%</div>
+                  <div>
+                    Rebalance: {data.params?.rebalance ?? '—'} · {data.params?.signal_lag ?? '—'}
+                  </div>
+                </>
+              )}
             </div>
           </div>
 
@@ -3141,7 +3165,9 @@ const QisView: React.FC = () => {
                     : ['nav', 'nav_step2', 'nav_step1']
                   : isBasket
                     ? ['nav', 'sos']
-                    : ['nav', 'sos']
+                    : isAutocall || isTengbo
+                      ? ['nav']
+                      : ['nav', 'sos']
               }
               recalcMode="rebase"
               recalcKeys={
@@ -3149,7 +3175,9 @@ const QisView: React.FC = () => {
                   ? volRvCompareKeys.length
                     ? ['nav', ...volRvCompareKeys]
                     : ['nav', 'nav_step2', 'nav_step1']
-                  : ['nav', 'sos']
+                  : isAutocall || isTengbo
+                    ? ['nav']
+                    : ['nav', 'sos']
               }
               height={340}
             >
@@ -3171,7 +3199,7 @@ const QisView: React.FC = () => {
                       domain={win.yDomain ?? ['auto', 'auto']}
                       allowDataOverflow={!!win.yDomain}
                     />
-                    {!isVolRv && !isBasket && !isAutocall && (
+                    {!isVolRv && !isBasket && !isAutocall && !isTengbo && (
                       <YAxis yAxisId="sos" orientation="right" tick={{ fontSize: 9 }} domain={['auto', 'auto']} />
                     )}
                     <Tooltip contentStyle={{ fontSize: 11 }} />
@@ -3191,6 +3219,8 @@ const QisView: React.FC = () => {
                             ? 'Basket NAV'
                             : isAutocall
                               ? 'Autocall NAV'
+                              : isTengbo
+                                ? '腾波慧盈 NAV'
                               : 'NAV multiple'
                       }
                       stroke={isVolRv ? VOL_RV_CHART.step3 : CHART.nav}
@@ -3257,7 +3287,7 @@ const QisView: React.FC = () => {
                         strokeDasharray="4 3"
                       />
                     )}
-                    {!isVolRv && !isBasket && !isAutocall && (
+                    {!isVolRv && !isBasket && !isAutocall && !isTengbo && (
                       <>
                         <Line yAxisId="sos" type="monotone" dataKey="sos" name={sosLabel} stroke={CHART.spread} dot={false} strokeWidth={1} strokeOpacity={0.55} />
                         <Line yAxisId="sos" type="monotone" dataKey="long_pt" name="Long" stroke={CHART.long} strokeWidth={0} dot={markerDot(CHART.long)} activeDot={false} legendType="circle" connectNulls={false} isAnimationActive={false} />

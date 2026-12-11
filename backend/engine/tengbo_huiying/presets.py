@@ -46,7 +46,7 @@ VARIANTS = {
 
 DEFAULTS: Dict[str, Any] = {
     "variant": "300_1000",
-    "mode": "book",  # cohort | book
+    "mode": "cohort",  # cohort | book — cohort is default for fast first paint
     "begin_cash": 50_000_000.0,
     "mmf_rate": 0.02,
     "fee_pa": 0.01,
@@ -64,8 +64,8 @@ DEFAULTS: Dict[str, Any] = {
     "opt_exit_dte": 5,
     "opt_min_dte": 15,
     "opt_time_rank": 1,
-    "book_launch_step": 42,  # trading days between cohort launches
-    "book_max_cohorts": 24,
+    "book_launch_step": 63,  # ~quarterly launches keep book mode under gateway budget
+    "book_max_cohorts": 8,
     "start": None,
     "end": None,
 }
