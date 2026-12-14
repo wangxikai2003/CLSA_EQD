@@ -57,7 +57,7 @@ function downloadCsv(name: string, rows: QisLedgerRow[]) {
   const cols = [
     'ticker', 'leg_role', 'prev_pos', 'prev_close', 'trade_qty', 'avg_trade_price',
     'curr_pos', 'close_price', 'holding_pnl', 'trading_pnl', 'total_pnl',
-    'eod_delta', 'eod_gamma', 'eod_vega', 'eod_theta',
+    'eod_hedge_pt_delta', 'eod_delta', 'eod_gamma', 'eod_vega', 'eod_theta',
   ];
   const lines = [cols.join(',')].concat(
     rows.map((r) => cols.map((c) => csvEscape((r as unknown as Record<string, unknown>)[c])).join(',')),
@@ -114,9 +114,9 @@ function LedgerTable({
           {!aggregate && (
             <th
               className="py-1.5 font-bold text-right"
-              title="报告希腊（人民币）：Δ=标的+1%的PV；Γ=标的再+1%时该Δ₁%的变化；ν=IV+1vol pt的PV；Θ=过1日的PV"
+              title="Δ_pt=对冲点数敞口(δ·m)；Δ₁%=基差现金敞口(期权用S、期货用F的+1%)；Γ_cash=纯二阶γ·F²·0.01；ν=IV+1vol；Θ=1日"
             >
-              Δ₁% / Γ₁% / ν₁pt / Θ₁d
+              Δ_pt / Δ₁% / Γ_c / ν / Θ
             </th>
           )}
         </tr>
@@ -163,7 +163,8 @@ function LedgerTable({
                 <td className={`py-1.5 pr-2 text-right tabular-nums font-bold ${pnlClass(r.total_pnl)}`}>{money(r.total_pnl)}</td>
                 {!aggregate && (
                   <td className="py-1.5 text-right tabular-nums text-slate-600">
-                    {num(r.eod_delta, 1)} / {num(r.eod_gamma, 2)} / {num(r.eod_vega, 1)} / {num(r.eod_theta, 1)}
+                    {num(r.eod_hedge_pt_delta, 1)} / {num(r.eod_delta, 1)} / {num(r.eod_gamma, 2)} /{' '}
+                    {num(r.eod_vega, 1)} / {num(r.eod_theta, 1)}
                   </td>
                 )}
               </tr>
@@ -404,15 +405,15 @@ const QisLedgerPanel: React.FC<{
           <>
             <div
               className="tabular-nums text-[#000066]"
-              title="Δ：标的+1%的PV变化；Γ：标的再+1%时该cash delta（Δ₁%）的变化（人民币）"
+              title="Δ_pt：对冲执行点数净敞口（对冲后应≈0）；Δ₁%：期权用S、期货用F的+1%现金基差敞口"
             >
-              Δ₁% {num(summary.eod_delta, 1)} · Γ₁% {num(summary.eod_gamma, 2)}
+              Δ_pt {num(summary.eod_hedge_pt_delta, 1)} · Δ₁% {num(summary.eod_delta, 1)}
             </div>
             <div
               className="tabular-nums text-slate-500"
-              title="ν：IV+1个vol点的PV；Θ：过1个日历日的PV（均为人民币）"
+              title="Γ_c：纯二阶 cash gamma = Σ n·γ·m·F²·0.01；ν：IV+1vol；Θ：1日"
             >
-              ν₁pt {num(summary.eod_vega, 1)} · Θ₁d {num(summary.eod_theta, 1)}
+              Γ_c {num(summary.eod_gamma, 2)} · ν {num(summary.eod_vega, 1)} · Θ {num(summary.eod_theta, 1)}
             </div>
           </>
         ) : (

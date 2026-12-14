@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 import math
-from typing import Dict
+from typing import Any, Dict, Mapping, Optional, Sequence
 
 
 def _norm_cdf(x: float) -> float:
@@ -23,12 +23,12 @@ def black76_greeks(
 ) -> Dict[str, float]:
     """Return price (pts) and raw Black-76 Greeks.
 
-    Delta / gamma are *undiscounted* forward greeks (for IF hedging).
+    Delta / gamma are *undiscounted* forward greeks (∂/∂F, ∂²/∂F²) for IF hedging.
     Vega is ∂V/∂σ in option points per 1.0 absolute vol (decimal).
     Vega_point is per 1 vol-point (1%).
     Theta is calendar-year ∂V/∂t in option points (use × Δt/365 in PnL).
 
-    For UI / ledger *report* convention (1% bump / 1D), use ``report_greeks``.
+    For UI / ledger *report* convention, use ``report_greeks``.
     """
     t = max(float(t), 1e-8)
     sigma = max(float(sigma), 1e-8)
@@ -86,20 +86,25 @@ def report_greeks(
     theta: float,
     underlier: float,
     multiplier: float = 1.0,
+    spot: Optional[float] = None,
+    is_future: bool = False,
 ) -> Dict[str, float]:
-    """Convert raw Black-76 (or futures) greeks into report convention.
+    """Per-contract report / risk Greeks (caller multiplies by position ``n``).
 
-    All outputs are in **PV currency** for one contract (points × multiplier):
+    Dual-track delta (do not mix):
 
-    - ``delta``: PV change when the underlier moves **+1%**
-      (= ∂PV/∂F × 0.01 × F)
-    - ``gamma``: change in that report-delta when the underlier moves **+1%**
-      (= ∂(delta_1%)/∂F × 0.01 × F)
-    - ``vega``: PV change when IV moves **+1 vol point** (absolute +0.01)
-    - ``theta``: PV change over **one calendar day** (year theta / 365)
+    - ``hedge_pt_delta``: ``δ_F · m`` — auto-hedge execution basis
+      (portfolio: ``Σ n·δ·m_opt + N_fut·m_fut``).
+    - ``cash_delta_1pct`` / ``delta``: ``δ_F · m · S_map · 0.01`` where
+      ``S_map = spot`` for options (basis stress) and ``S_map = F`` for futures.
 
-    Raw inputs are per-contract point greeks: delta=∂V/∂F, gamma=∂²V/∂F²,
-    vega=∂V/∂σ per 1.0 vol, theta=∂V/∂t per year. Futures use delta=1, gamma=0.
+    Cash gamma (pure second-order; no linear Δ₁% expansion):
+
+    - ``cash_gamma_1pct_delta`` / ``gamma``: ``γ_F · m · F² · 0.01``
+      (0 for futures). Optional PnL helper:
+      ``0.5 * cash_gamma_1pct_delta * 0.01``.
+
+    Also returns ``vega`` (+1 vol-pt PV) and ``theta`` (1 calendar day PV).
     """
     F = float(underlier)
     m = float(multiplier)
@@ -108,24 +113,88 @@ def report_greeks(
     v = float(vega)
     th = float(theta)
     if not (math.isfinite(F) and F > 0 and math.isfinite(m)):
-        return {"delta": 0.0, "gamma": 0.0, "vega": 0.0, "theta": 0.0}
+        return {
+            "hedge_pt_delta": 0.0,
+            "cash_delta_1pct": 0.0,
+            "cash_gamma_1pct_delta": 0.0,
+            "delta": 0.0,
+            "gamma": 0.0,
+            "vega": 0.0,
+            "theta": 0.0,
+        }
     d = d if math.isfinite(d) else 0.0
     g = g if math.isfinite(g) else 0.0
     v = v if math.isfinite(v) else 0.0
     th = th if math.isfinite(th) else 0.0
 
-    # Cash / PV sensitivities to F.
-    pv_f = d * m
-    pv_ff = g * m
-    bump = 0.01 * F
-    delta_1pct = pv_f * bump
-    # d(delta_1pct)/dF = 0.01 * (pv_f + F * pv_ff); times another 1% bump.
-    gamma_1pct = bump * 0.01 * (pv_f + F * pv_ff)
+    if is_future:
+        d, g = 1.0, 0.0
+
+    s_map = F
+    if not is_future and spot is not None:
+        s_try = float(spot)
+        if math.isfinite(s_try) and s_try > 0:
+            s_map = s_try
+
+    hedge_pt = d * m
+    cash_delta_1pct = hedge_pt * s_map * 0.01
+    # Pure convexity cash gamma: γ_F · m · F² · 0.01 (no ½, no second 0.01).
+    cash_gamma_1pct = (0.0 if is_future else g * m * (F ** 2) * 0.01)
     vega_1pt = (v / 100.0) * m
     theta_1d = (th / 365.0) * m
     return {
-        "delta": float(delta_1pct),
-        "gamma": float(gamma_1pct),
+        "hedge_pt_delta": float(hedge_pt),
+        "cash_delta_1pct": float(cash_delta_1pct),
+        "cash_gamma_1pct_delta": float(cash_gamma_1pct),
+        # Compat aliases used by ledger eod_delta / eod_gamma columns.
+        "delta": float(cash_delta_1pct),
+        "gamma": float(cash_gamma_1pct),
         "vega": float(vega_1pt),
         "theta": float(theta_1d),
+    }
+
+
+def aggregate_book_risk_greeks(
+    legs: Sequence[Mapping[str, Any]],
+) -> Dict[str, float]:
+    """Sum dual-track Greeks over option + futures legs.
+
+    Each leg mapping keys:
+      n, delta, gamma, multiplier, forward (F), spot (optional), is_future (bool)
+    """
+    net_hedge = 0.0
+    net_cash = 0.0
+    net_gamma = 0.0
+    net_vega = 0.0
+    net_theta = 0.0
+    for leg in legs:
+        n = float(leg.get("n") or 0.0)
+        if abs(n) <= 1e-15:
+            continue
+        is_fut = bool(leg.get("is_future"))
+        F = float(leg.get("forward") or leg.get("underlier") or 0.0)
+        spot = leg.get("spot")
+        rg = report_greeks(
+            delta=float(leg.get("delta") or 0.0),
+            gamma=float(leg.get("gamma") or 0.0),
+            vega=float(leg.get("vega") or 0.0),
+            theta=float(leg.get("theta") or 0.0),
+            underlier=F,
+            multiplier=float(leg.get("multiplier") or 1.0),
+            spot=None if spot is None else float(spot),
+            is_future=is_fut,
+        )
+        net_hedge += n * rg["hedge_pt_delta"]
+        net_cash += n * rg["cash_delta_1pct"]
+        net_gamma += n * rg["cash_gamma_1pct_delta"]
+        net_vega += n * rg["vega"]
+        net_theta += n * rg["theta"]
+    return {
+        "net_hedge_pt_delta": float(net_hedge),
+        "net_cash_delta_1pct": float(net_cash),
+        "cash_gamma_1pct_delta": float(net_gamma),
+        "net_vega": float(net_vega),
+        "net_theta": float(net_theta),
+        # Optional attribution helper (not the risk/rebalance column).
+        "cash_gamma_1pct_pnl": float(0.5 * net_gamma * 0.01),
     }

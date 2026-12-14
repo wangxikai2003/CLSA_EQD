@@ -146,6 +146,7 @@ CREATE TABLE IF NOT EXISTS qis_position_ledger (
   trading_pnl REAL,
   total_pnl REAL,
   eod_notional REAL,
+  eod_hedge_pt_delta REAL,
   eod_delta REAL,
   eod_gamma REAL,
   eod_vega REAL,
@@ -154,6 +155,7 @@ CREATE TABLE IF NOT EXISTS qis_position_ledger (
   cp TEXT,
   expiry TEXT,
   spot REAL,
+  forward REAL,
   PRIMARY KEY (
     strategy_id, z_window, initial_nav, tenor_pair, side_mode, spread_mode, signal_mode,
     trade_date, ticker
@@ -333,6 +335,20 @@ def _migrate(conn: sqlite3.Connection) -> None:
     conn.commit()
 
 
+def _migrate_ledger_cols(conn: sqlite3.Connection) -> None:
+    """Add dual-track greek columns on existing qis_position_ledger tables."""
+    try:
+        cols = {r[1] for r in conn.execute("PRAGMA table_info(qis_position_ledger)").fetchall()}
+    except sqlite3.Error:
+        return
+    if not cols:
+        return
+    for name in ("eod_hedge_pt_delta", "forward"):
+        if name not in cols:
+            conn.execute(f"ALTER TABLE qis_position_ledger ADD COLUMN {name} REAL")
+    conn.commit()
+
+
 def connect(create: bool = True) -> sqlite3.Connection:
     path = results_db_path(create_parent=create)
     conn = sqlite3.connect(str(path))
@@ -340,6 +356,7 @@ def connect(create: bool = True) -> sqlite3.Connection:
         conn.executescript(_SCHEMA)
         conn.commit()
         _migrate(conn)
+        _migrate_ledger_cols(conn)
     return conn
 
 
@@ -593,6 +610,7 @@ _LEDGER_VALUE_COLS = (
     "trading_pnl",
     "total_pnl",
     "eod_notional",
+    "eod_hedge_pt_delta",
     "eod_delta",
     "eod_gamma",
     "eod_vega",
@@ -601,6 +619,7 @@ _LEDGER_VALUE_COLS = (
     "cp",
     "expiry",
     "spot",
+    "forward",
 )
 
 

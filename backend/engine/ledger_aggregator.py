@@ -27,6 +27,8 @@ LEDGER_COLUMNS = [
     "trading_pnl",
     "total_pnl",
     "eod_notional",
+    # Dual-track: hedge-pt (execution) vs cash-1% (basis stress). eod_delta aliases cash.
+    "eod_hedge_pt_delta",
     "eod_delta",
     "eod_gamma",
     "eod_vega",
@@ -35,6 +37,7 @@ LEDGER_COLUMNS = [
     "cp",
     "expiry",
     "spot",
+    "forward",
 ]
 
 BLOTTER_COLUMNS = [
@@ -232,22 +235,27 @@ def build_position_ledger(
             unit_gamma = _finite(mark.get("gamma")) or 0.0
             unit_vega = _finite(mark.get("vega")) or 0.0
             unit_theta = _finite(mark.get("theta")) or 0.0
-            if asset == "FUTURE":
+            is_fut = asset == "FUTURE"
+            if is_fut:
                 unit_delta = 1.0
                 unit_gamma = unit_vega = unit_theta = 0.0
             if abs(curr_pos) <= _EPS:
                 unit_delta = unit_gamma = unit_vega = unit_theta = 0.0
 
-            # Report greeks: 1% underlier / 1 vol-pt / 1D PV sensitivities (cash).
-            # Options bump spot when available; futures bump their own mark.
-            underlier = spot if asset != "FUTURE" and spot is not None and spot > 0 else float(close)
+            # Black-76 F for γ_F·F²; cash Δ₁% maps options with spot, futures with F.
+            F_mark = _finite(mark.get("forward"))
+            if F_mark is None or F_mark <= 0:
+                F_mark = float(close)
+            spot_map = spot if (not is_fut and spot is not None and spot > 0) else None
             rg = report_greeks(
                 delta=unit_delta,
                 gamma=unit_gamma,
                 vega=unit_vega,
                 theta=unit_theta,
-                underlier=underlier,
+                underlier=float(F_mark),
                 multiplier=float(mult),
+                spot=spot_map,
+                is_future=is_fut,
             )
 
             role = _dominant_role((prev or {}).get("roles") or {}, trades)
@@ -268,14 +276,16 @@ def build_position_ledger(
                     "trading_pnl": trading,
                     "total_pnl": holding + trading,
                     "eod_notional": curr_pos * float(close) * float(mult),
-                    "eod_delta": curr_pos * rg["delta"],
-                    "eod_gamma": curr_pos * rg["gamma"],
+                    "eod_hedge_pt_delta": curr_pos * rg["hedge_pt_delta"],
+                    "eod_delta": curr_pos * rg["cash_delta_1pct"],
+                    "eod_gamma": curr_pos * rg["cash_gamma_1pct_delta"],
                     "eod_vega": curr_pos * rg["vega"],
                     "eod_theta": curr_pos * rg["theta"],
                     "strike": strike,
                     "cp": None if cp is None else str(cp).upper()[:1],
                     "expiry": None if expiry is None else str(expiry)[:10],
                     "spot": spot,
+                    "forward": float(F_mark) if math.isfinite(float(F_mark)) else None,
                 }
             )
             for t in trades:

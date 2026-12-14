@@ -23,7 +23,7 @@ from typing import Any, Dict, List, Optional, Sequence, Tuple
 import numpy as np
 import pandas as pd
 
-from engine.black76 import black76_greeks, report_greeks
+from engine.black76 import aggregate_book_risk_greeks, black76_greeks
 from engine.hedgers import (
     HedgeContext,
     OptionLot,
@@ -453,10 +453,10 @@ def vol_rv_cache_sig(
     # fr1: dated futures leave the hedge the session before expiry, same n_roll as options.
     # bm: both | short_only | long_only book composition.
     # ss: short_only ATM shape strangle|call|put.
-    # rg3: report Δ=1% PV; Γ=change in Δ₁% for +1% underlier; ν=1vol; Θ=1D.
+    # rg4: dual-track Δ (hedge-pt + cash-1% basis); pure cash Γ=γ·F²·0.01; ν=1vol; Θ=1D.
     return (
         f"u{u}|tilt_{t}|bm_{bm}|ss_{ss}|d{d}|th{th}|{hm}|"
-        f"L{lam:.2f}_{lo:.2f}_{hi:.2f}|led1|fr1|rg3"
+        f"L{lam:.2f}_{lo:.2f}_{hi:.2f}|led1|fr1|rg4"
     )
 
 
@@ -1333,30 +1333,46 @@ class Csi300VolRvEngine:
             for p in v.legs:
                 slot = acc.setdefault(
                     p.wind_code,
-                    {"qty": 0.0, "delta": 0.0, "gamma": 0.0, "vega": 0.0, "theta": 0.0, "close": float(p.mid)},
+                    {
+                        "qty": 0.0,
+                        "delta": 0.0,
+                        "gamma": 0.0,
+                        "vega": 0.0,
+                        "theta": 0.0,
+                        "fwd_w": 0.0,
+                        "close": float(p.mid),
+                    },
                 )
-                slot["qty"] += float(p.n)
-                slot["delta"] += float(p.n) * float(p.delta)
-                slot["gamma"] += float(p.n) * float(p.gamma)
-                slot["vega"] += float(p.n) * float(p.vega)
-                slot["theta"] += float(p.n) * float(p.theta)
+                n = float(p.n)
+                slot["qty"] += n
+                slot["delta"] += n * float(p.delta)
+                slot["gamma"] += n * float(p.gamma)
+                slot["vega"] += n * float(p.vega)
+                slot["theta"] += n * float(p.theta)
+                F = float(p.forward) if math.isfinite(float(p.forward)) and float(p.forward) > 0 else float("nan")
+                if math.isfinite(F):
+                    slot["fwd_w"] += abs(n) * F
                 slot["close"] = float(p.mid)
         marks: Dict[str, Dict[str, Any]] = {}
         for ticker, slot in acc.items():
             q = slot["qty"]
             scale = (1.0 / q) if abs(q) > 1e-12 else 0.0
+            abs_q = abs(q)
+            fwd = (slot["fwd_w"] / abs_q) if abs_q > 1e-12 else float("nan")
             marks[ticker] = {
                 "close": slot["close"],
                 "delta": slot["delta"] * scale,
                 "gamma": slot["gamma"] * scale,
                 "vega": slot["vega"] * scale,
                 "theta": slot["theta"] * scale,
+                "forward": float(fwd) if math.isfinite(fwd) and fwd > 0 else None,
                 "asset_type": "OPTION",
                 "multiplier": self.m_opt,
             }
         if book.fut_short_code and abs(book.fut_short) > 1e-12 and math.isfinite(px_s):
             marks[book.fut_short_code] = {
                 "close": float(px_s),
+                "forward": float(px_s),
                 "delta": 1.0,
                 "gamma": 0.0,
                 "vega": 0.0,
@@ -1369,6 +1385,7 @@ class Csi300VolRvEngine:
             if prev is None or prev.get("asset_type") == "FUTURE":
                 marks[book.fut_long_code] = {
                     "close": float(px_l),
+                    "forward": float(px_l),
                     "delta": 1.0,
                     "gamma": 0.0,
                     "vega": 0.0,
@@ -2037,29 +2054,7 @@ class Csi300VolRvEngine:
             # So nav is consistent. Store attribution with identity.
             net_pnl = short_opt + long_opt + fut_pnl - cost
 
-            # Report greeks (cash PV): 1% underlier / 1 vol-pt / 1D — same as ledger.
-            net_delta = 0.0
-            net_gamma = 0.0
-            net_vega = 0.0
-            net_theta = 0.0
-            for v in book.vintages:
-                for p in v.legs:
-                    F_leg = float(p.forward) if math.isfinite(float(p.forward)) and float(p.forward) > 0 else (
-                        float(S) if math.isfinite(S) and S > 0 else float("nan")
-                    )
-                    rg = report_greeks(
-                        delta=float(p.delta),
-                        gamma=float(p.gamma),
-                        vega=float(p.vega),
-                        theta=float(p.theta),
-                        underlier=F_leg,
-                        multiplier=self.m_opt,
-                    )
-                    net_delta += float(p.n) * rg["delta"]
-                    net_gamma += float(p.n) * rg["gamma"]
-                    net_vega += float(p.n) * rg["vega"]
-                    net_theta += float(p.n) * rg["theta"]
-            # Futures hedge: raw Δ=1, Γ/ν/Θ=0 → report-Δ/Γ from a 1% futures bump.
+            # Dual-track risk Greeks (same convention as ledger / report_greeks).
             def _fut_px(code: str) -> float:
                 if not code or day_fut.empty:
                     return float(S) if math.isfinite(S) and S > 0 else float("nan")
@@ -2068,6 +2063,25 @@ class Csi300VolRvEngine:
                     return float(hit.iloc[0]["close"])
                 return float(S) if math.isfinite(S) and S > 0 else float("nan")
 
+            risk_legs: List[Dict[str, Any]] = []
+            for v in book.vintages:
+                for p in v.legs:
+                    F_leg = float(p.forward) if math.isfinite(float(p.forward)) and float(p.forward) > 0 else (
+                        float(S) if math.isfinite(S) and S > 0 else float("nan")
+                    )
+                    risk_legs.append(
+                        {
+                            "n": float(p.n),
+                            "delta": float(p.delta),
+                            "gamma": float(p.gamma),
+                            "vega": float(p.vega),
+                            "theta": float(p.theta),
+                            "multiplier": self.m_opt,
+                            "forward": F_leg,
+                            "spot": float(S) if math.isfinite(S) else None,
+                            "is_future": False,
+                        }
+                    )
             for fut_n, fut_code in (
                 (book.fut_short, book.fut_short_code),
                 (book.fut_long, book.fut_long_code),
@@ -2077,16 +2091,26 @@ class Csi300VolRvEngine:
                 F_h = _fut_px(str(fut_code or ""))
                 if not (math.isfinite(F_h) and F_h > 0):
                     continue
-                rg_f = report_greeks(
-                    delta=1.0,
-                    gamma=0.0,
-                    vega=0.0,
-                    theta=0.0,
-                    underlier=F_h,
-                    multiplier=self.m_fut,
+                risk_legs.append(
+                    {
+                        "n": float(fut_n),
+                        "delta": 1.0,
+                        "gamma": 0.0,
+                        "vega": 0.0,
+                        "theta": 0.0,
+                        "multiplier": self.m_fut,
+                        "forward": F_h,
+                        "spot": None,
+                        "is_future": True,
+                    }
                 )
-                net_delta += float(fut_n) * rg_f["delta"]
-                net_gamma += float(fut_n) * rg_f["gamma"]
+            book_g = aggregate_book_risk_greeks(risk_legs)
+            net_hedge_pt = float(book_g["net_hedge_pt_delta"])
+            net_delta = float(book_g["net_cash_delta_1pct"])  # cash Δ₁% (basis-aware)
+            net_gamma = float(book_g["cash_gamma_1pct_delta"])
+            net_vega = float(book_g["net_vega"])
+            net_theta = float(book_g["net_theta"])
+            unhedged_band = float(getattr(dec, "unhedged_band_pt_delta", 0.0) or 0.0)
             avg_L = float(np.mean([v.leverage for v in book.vintages])) if book.vintages else float("nan")
 
             rows.append(
@@ -2101,6 +2125,8 @@ class Csi300VolRvEngine:
                     "net_pnl": net_pnl,
                     "position": 1 if book.vintages else 0,
                     "n_vintages": len(book.vintages),
+                    "net_hedge_pt_delta": net_hedge_pt,
+                    "unhedged_band_pt_delta": unhedged_band,
                     "net_delta": net_delta,
                     "net_gamma": net_gamma,
                     "net_vega": net_vega,
@@ -2255,7 +2281,7 @@ class Csi300VolRvEngine:
             idx.append(len(perf) - 1)
 
         def _series(key: str) -> List[float]:
-            return [round(float(perf[i][key]), 4) for i in idx]
+            return [round(float(perf[i].get(key) or 0.0), 4) for i in idx]
 
         # Attribution identity check on full path (tolerance).
         for r in perf:
@@ -2428,8 +2454,10 @@ class Csi300VolRvEngine:
             },
             "greeks_summary": {
                 "dates": [perf[i]["d"] for i in idx],
-                "net_delta": _series("net_delta"),
-                "net_gamma": _series("net_gamma"),
+                "net_hedge_pt_delta": _series("net_hedge_pt_delta"),
+                "unhedged_band_pt_delta": _series("unhedged_band_pt_delta"),
+                "net_delta": _series("net_delta"),  # net_cash_delta_1pct
+                "net_gamma": _series("net_gamma"),  # cash_gamma_1pct_delta
                 "net_vega": _series("net_vega"),
                 "net_theta": _series("net_theta"),
                 "long_dynamic_leverage": [

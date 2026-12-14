@@ -47,6 +47,10 @@ class HedgeDecision:
     hedge_reason: str = ""
     short_delta: float = 0.0
     long_delta: float = 0.0
+    # Cash-point residual after targets: Σ n·δ·m_opt + N_fut·m_fut.
+    net_hedge_pt_delta: float = 0.0
+    # Band-retained residual (same units); 0 when long is flattened / no band.
+    unhedged_band_pt_delta: float = 0.0
 
 
 class BaseDeltaHedger(ABC):

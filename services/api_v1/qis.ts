@@ -158,7 +158,13 @@ export interface QisVolRvAttribution {
 
 export interface QisVolRvGreeksSummary {
   dates: string[];
+  /** Cash-point hedge residual Σ n·δ·m_opt + N_fut·m_fut (≈0 after flat hedge). */
+  net_hedge_pt_delta?: number[];
+  /** Band-retained residual in the same units (long threshold). */
+  unhedged_band_pt_delta?: number[];
+  /** net_cash_delta_1pct — options use S, futures use F. */
   net_delta: number[];
+  /** cash_gamma_1pct_delta = Σ n·γ·m·F²·0.01 */
   net_gamma: number[];
   net_vega: number[];
   net_theta: number[];
@@ -689,10 +695,12 @@ export interface QisLedgerRow {
   holding_pnl?: number | null;
   trading_pnl?: number | null;
   total_pnl?: number | null;
+  eod_hedge_pt_delta?: number | null;
   eod_delta?: number | null;
   eod_gamma?: number | null;
   eod_vega?: number | null;
   eod_theta?: number | null;
+  forward?: number | null;
   strike?: number | null;
   cp?: string | null;
   expiry?: string | null;
@@ -716,6 +724,7 @@ export interface QisLedgerSummary {
   trading_pnl: number;
   total_pnl: number;
   n_trades: number;
+  eod_hedge_pt_delta: number | null;
   eod_delta: number | null;
   eod_gamma: number | null;
   eod_vega: number | null;
