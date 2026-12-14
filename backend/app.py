@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import json
 import math
+import os
 import sqlite3
 import sys
 from pathlib import Path
@@ -23,12 +24,25 @@ BACKEND_DIR = Path(__file__).resolve().parent
 if str(BACKEND_DIR) not in sys.path:
     sys.path.insert(0, str(BACKEND_DIR))
 
-_DB_CANDIDATES = [
-    ROOT / "data" / "cffex_vol.sqlite",
-    Path("/app/data/cffex_vol.sqlite"),
-    Path("/tmp/cffex_vol.sqlite"),
-]
-DB_PATH = next((p for p in _DB_CANDIDATES if p.exists()), _DB_CANDIDATES[0])
+def _resolve_cffex_db() -> Path:
+    try:
+        from data_paths import cffex_vol
+
+        return cffex_vol()
+    except Exception:
+        for p in (
+            Path(os.environ.get("LIVE_DATA_DIR", "/tmp/clsa_live_data")) / "cffex_vol.sqlite",
+            ROOT / "data" / "cffex_vol.sqlite",
+            Path("/app/data/cffex_vol.sqlite"),
+            Path("/tmp/cffex_vol.sqlite"),
+        ):
+            if p.exists():
+                return p
+        return ROOT / "data" / "cffex_vol.sqlite"
+
+
+# Resolved per-request via get_db(); import-time path is a best-effort hint only.
+DB_PATH = _resolve_cffex_db()
 DIST = ROOT / "dist"
 
 
@@ -68,6 +82,14 @@ def _warmup_synth_tenors_cache() -> None:
 
 @asynccontextmanager
 async def _lifespan(_app: FastAPI):
+    try:
+        from storage.live_sync import maybe_sync_on_start
+
+        maybe_sync_on_start()
+    except Exception:
+        pass
+    global DB_PATH
+    DB_PATH = _resolve_cffex_db()
     _warmup_vectorized_engine()
     _warmup_synth_tenors_cache()
     yield
@@ -100,6 +122,7 @@ try:
     from api.v1 import vol_spreads as vol_spread_routes
     from api.v1 import correlation as corr_routes
     from api.v1 import agent as agent_routes
+    from api.v1 import ops as ops_routes
 
     app.add_middleware(TimingMiddleware)
     app.include_router(pricing_routes.router)
@@ -112,6 +135,7 @@ try:
     app.include_router(exotic_routes.router)
     app.include_router(corr_routes.router, prefix="/api/v1/correlation")
     app.include_router(agent_routes.router, prefix="/api/v1/agent")
+    app.include_router(ops_routes.router)
 except Exception as _v1_err:  # pragma: no cover
     import logging
 
@@ -119,6 +143,8 @@ except Exception as _v1_err:  # pragma: no cover
 
 
 def connect() -> sqlite3.Connection:
+    global DB_PATH
+    DB_PATH = _resolve_cffex_db()
     if not DB_PATH.exists():
         raise HTTPException(503, f"Database not found: {DB_PATH}")
     conn = sqlite3.connect(DB_PATH, check_same_thread=False)

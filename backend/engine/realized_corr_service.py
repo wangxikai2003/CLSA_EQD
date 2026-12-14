@@ -18,17 +18,50 @@ CORR_DIR = ROOT / "research" / "correlation"
 if str(CORR_DIR) not in sys.path:
     sys.path.insert(0, str(CORR_DIR))
 
-PANEL_CANDIDATES = [
-    ROOT / "data" / "corr_mark_cmds_panel.parquet",
-    CORR_DIR / "data" / "corr_mark_cmds_panel.parquet",
-]
-TS_CANDIDATES = [
-    ROOT / "data" / "corr_realized_timeseries.parquet",
-    ROOT / "data" / "us_realized_corr_timeseries.parquet",
-]
-MAT_CANDIDATES = [
-    ROOT / "data" / "corr_web_matrices.json",
-]
+def _dp(name: str) -> Path | None:
+    try:
+        from data_paths import resolve
+
+        return resolve(name)
+    except Exception:
+        return None
+
+
+def _panel_candidates() -> list[Path]:
+    out: list[Path] = []
+    p = _dp("corr_mark_cmds_panel.parquet")
+    if p is not None:
+        out.append(p)
+    out.extend(
+        [
+            ROOT / "data" / "corr_mark_cmds_panel.parquet",
+            CORR_DIR / "data" / "corr_mark_cmds_panel.parquet",
+        ]
+    )
+    return out
+
+
+def _ts_candidates() -> list[Path]:
+    out: list[Path] = []
+    for name in (
+        "corr_realized_timeseries.parquet",
+        "us_realized_corr_timeseries.parquet",
+    ):
+        p = _dp(name)
+        if p is not None:
+            out.append(p)
+        out.append(ROOT / "data" / name)
+    return out
+
+
+def _mat_candidates() -> list[Path]:
+    out: list[Path] = []
+    p = _dp("corr_web_matrices.json")
+    if p is not None:
+        out.append(p)
+    out.append(ROOT / "data" / "corr_web_matrices.json")
+    return out
+
 
 _lock = threading.Lock()
 _panel: pd.DataFrame | None = None
@@ -37,18 +70,22 @@ _matrices: dict | None = None
 
 
 def _first_existing(paths: list[Path]) -> Path | None:
+    seen: set[str] = set()
     for p in paths:
+        key = str(p)
+        if key in seen:
+            continue
+        seen.add(key)
         if p.exists():
             return p
     return None
-
 
 def load_panel(force: bool = False) -> pd.DataFrame:
     global _panel
     with _lock:
         if _panel is not None and not force:
             return _panel
-        path = _first_existing(PANEL_CANDIDATES)
+        path = _first_existing(_panel_candidates())
         if path is None:
             raise FileNotFoundError("corr_mark_cmds_panel.parquet missing — run build_web_realized_data.py")
         df = pd.read_parquet(path)
@@ -65,7 +102,7 @@ def load_timeseries(force: bool = False) -> pd.DataFrame | None:
     with _lock:
         if _ts is not None and not force:
             return _ts
-        path = _first_existing(TS_CANDIDATES)
+        path = _first_existing(_ts_candidates())
         if path is None:
             return None
         df = pd.read_parquet(path)
@@ -79,7 +116,7 @@ def load_matrices(force: bool = False) -> dict | None:
     with _lock:
         if _matrices is not None and not force:
             return _matrices
-        path = _first_existing(MAT_CANDIDATES)
+        path = _first_existing(_mat_candidates())
         if path is None:
             return None
         _matrices = json.loads(path.read_text(encoding="utf-8"))

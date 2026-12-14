@@ -213,6 +213,12 @@ _cache: Dict[str, Any] = {"key": None, "payload": None}
 
 
 def _equity_db() -> Path:
+    try:
+        from data_paths import cffex_vol
+
+        return cffex_vol()
+    except FileNotFoundError:
+        pass
     for p in _DB_CANDIDATES:
         if p.exists():
             return p
@@ -220,6 +226,14 @@ def _equity_db() -> Path:
 
 
 def _commodity_db() -> Optional[Path]:
+    try:
+        from data_paths import commodity_db
+
+        p = commodity_db()
+        if p is not None and p.exists() and p.stat().st_size > 0:
+            return p
+    except Exception:
+        pass
     for p in _COMMODITY_DB_CANDIDATES:
         if not p.exists() or p.stat().st_size <= 0:
             continue

@@ -95,13 +95,19 @@ PY
   fi
 fi
 
-if [[ ! -f data/cffex_vol.sqlite ]]; then
+# Thin / GCS deploy (default): market sqlite lives on GCS, not in the build context.
+USE_GCS_DATA="${USE_GCS_DATA:-1}"
+if [[ "$USE_GCS_DATA" != "1" && ! -f data/cffex_vol.sqlite ]]; then
   echo "Missing data/cffex_vol.sqlite (not in git; ~150MB local copy)."
   echo "From the parent vol_trading repo (one level up, not this git root):"
   echo "  cd .. && bash scripts/sync_db_to_app.sh"
   echo "Or rebuild then sync:"
   echo "  cd .. && python pipeline/build_vol_db.py && python pipeline/materialize_svi_matrices.py && bash scripts/sync_db_to_app.sh"
+  echo "Or deploy thin against GCS: USE_GCS_DATA=1 ./deploy.sh"
   exit 1
+fi
+if [[ "$USE_GCS_DATA" == "1" ]]; then
+  echo "==> USE_GCS_DATA=1 thin deploy (market data from GCS at runtime)"
 fi
 
 if ! command -v gcloud >/dev/null 2>&1; then
@@ -122,38 +128,35 @@ fi
 
 PREV="$(gcloud run services describe "$SERVICE" --region "$REGION" --project "$PROJECT" --format='value(status.latestReadyRevisionName)' 2>/dev/null || true)"
 
-# --- Optional Cloud SQL + GCS (3-tier QIS hot cache) ---
-# Set these before deploy when Postgres / GCS are provisioned:
-#   CLOUDSQL_INSTANCE=PROJECT:REGION:INSTANCE
-#   DATABASE_URL='postgresql+asyncpg://USER:PASS@/DBNAME?host=/cloudsql/PROJECT:REGION:INSTANCE'
-#   GCS_BUCKET_NAME=clsa-eqd-data
-#   GCS_MARKET_PREFIX=market/
-#   GCS_CACHE_PREFIX=qis_cache/
-#   ENGINE_VERSION=v1.0.0
-#   ENABLE_LOCAL_FALLBACK=true
+# --- Cloud SQL + GCS (3-tier QIS hot cache) + thin market overlay ---
+# Defaults match production desk wiring; override via env before calling deploy.sh.
+CLOUDSQL_INSTANCE="${CLOUDSQL_INSTANCE:-${PROJECT}:us-west1:clsa-eqd-pg}"
+GCS_BUCKET_NAME="${GCS_BUCKET_NAME:-ai-studio-bucket-1028820556246-us-west1}"
+GCS_MARKET_PREFIX="${GCS_MARKET_PREFIX:-clsa-eqd-data/}"
+GCS_CACHE_PREFIX="${GCS_CACHE_PREFIX:-clsa-eqd-data/qis_cache/}"
+ENABLE_LOCAL_FALLBACK="${ENABLE_LOCAL_FALLBACK:-false}"
+SYNC_LIVE_ON_START="${SYNC_LIVE_ON_START:-1}"
+LIVE_DATA_DIR="${LIVE_DATA_DIR:-/tmp/clsa_live_data}"
 # Init schema once:  DATABASE_URL=... PYTHONPATH=backend python scripts/init_db.py
 # Migrate local:     PYTHONPATH=backend python scripts/migrate_local_to_gcp.py
 _DEPLOY_EXTRA=()
 if [[ -n "${CLOUDSQL_INSTANCE:-}" ]]; then
   _DEPLOY_EXTRA+=(--add-cloudsql-instances "${CLOUDSQL_INSTANCE}")
 fi
-# Only touch env when cloud storage is configured (avoid wiping unrelated service env).
-if [[ -n "${DATABASE_URL:-}" || -n "${GCS_BUCKET_NAME:-}" ]]; then
-  _ENV_PAIRS=()
-  [[ -n "${DATABASE_URL:-}" ]] && _ENV_PAIRS+=("DATABASE_URL=${DATABASE_URL}")
-  if [[ -n "${GCS_BUCKET_NAME:-}" ]]; then
-    _ENV_PAIRS+=("GCS_BUCKET_NAME=${GCS_BUCKET_NAME}")
-    _ENV_PAIRS+=("GCS_MARKET_PREFIX=${GCS_MARKET_PREFIX:-market/}")
-    _ENV_PAIRS+=("GCS_CACHE_PREFIX=${GCS_CACHE_PREFIX:-qis_cache/}")
-  fi
-  _ENV_PAIRS+=("ENGINE_VERSION=${ENGINE_VERSION:-v1.0.0}")
-  _ENV_PAIRS+=("LOCAL_CACHE_DIR=${LOCAL_CACHE_DIR:-/tmp/clsa_eqd_cache}")
-  _ENV_PAIRS+=("ENABLE_LOCAL_FALLBACK=${ENABLE_LOCAL_FALLBACK:-true}")
-  _IFS_SAVE=$IFS
-  IFS=,
-  _DEPLOY_EXTRA+=(--update-env-vars "${_ENV_PAIRS[*]}")
-  IFS=$_IFS_SAVE
-fi
+_ENV_PAIRS=()
+[[ -n "${DATABASE_URL:-}" ]] && _ENV_PAIRS+=("DATABASE_URL=${DATABASE_URL}")
+_ENV_PAIRS+=("GCS_BUCKET_NAME=${GCS_BUCKET_NAME}")
+_ENV_PAIRS+=("GCS_MARKET_PREFIX=${GCS_MARKET_PREFIX}")
+_ENV_PAIRS+=("GCS_CACHE_PREFIX=${GCS_CACHE_PREFIX}")
+_ENV_PAIRS+=("ENGINE_VERSION=${ENGINE_VERSION:-v1.0.0}")
+_ENV_PAIRS+=("LOCAL_CACHE_DIR=${LOCAL_CACHE_DIR:-/tmp/clsa_eqd_cache}")
+_ENV_PAIRS+=("ENABLE_LOCAL_FALLBACK=${ENABLE_LOCAL_FALLBACK}")
+_ENV_PAIRS+=("SYNC_LIVE_ON_START=${SYNC_LIVE_ON_START}")
+_ENV_PAIRS+=("LIVE_DATA_DIR=${LIVE_DATA_DIR}")
+_IFS_SAVE=$IFS
+IFS=,
+_DEPLOY_EXTRA+=(--update-env-vars "${_ENV_PAIRS[*]}")
+IFS=$_IFS_SAVE
 
 echo "==> Deploying $SERVICE to $REGION (project=$PROJECT) with no traffic shift"
 # Bash 3.2 + set -u: empty "${arr[@]}" is unbound; use ${arr[@]+...} guard.

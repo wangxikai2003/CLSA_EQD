@@ -34,7 +34,15 @@ def _panel_candidates(basket: str) -> list[Path]:
     if key == "ndx":
         names.append("corr_ndx_implied_crp.parquet")
     out: list[Path] = []
+    try:
+        from data_paths import resolve as _dp_resolve
+    except Exception:
+        _dp_resolve = None  # type: ignore
     for name in names:
+        if _dp_resolve is not None:
+            p = _dp_resolve(name)
+            if p is not None:
+                out.append(p)
         out.extend(
             [
                 ROOT / "data" / name,
@@ -45,11 +53,15 @@ def _panel_candidates(basket: str) -> list[Path]:
 
 
 def _first_existing(paths: list[Path]) -> Path | None:
+    seen: set[str] = set()
     for p in paths:
+        key = str(p)
+        if key in seen:
+            continue
+        seen.add(key)
         if p.exists():
             return p
     return None
-
 
 def _norm_basket(basket: str | None) -> str:
     b = (basket or DEFAULT_BASKET).strip().upper()
@@ -100,8 +112,23 @@ def load_panel(basket: str | None = None, force: bool = False) -> pd.DataFrame:
 
 def _manifest_note(basket: str) -> str | None:
     key = basket.lower()
-    for base in (ROOT / "data", ROOT / "research" / "correlation" / "data"):
-        p = base / f"corr_{key}_implied_crp_manifest.json"
+    name = f"corr_{key}_implied_crp_manifest.json"
+    cands: list[Path] = []
+    try:
+        from data_paths import resolve as _dp_resolve
+
+        p = _dp_resolve(name)
+        if p is not None:
+            cands.append(p)
+    except Exception:
+        pass
+    cands.extend(
+        [
+            ROOT / "data" / name,
+            ROOT / "research" / "correlation" / "data" / name,
+        ]
+    )
+    for p in cands:
         if p.exists():
             try:
                 import json
@@ -110,7 +137,6 @@ def _manifest_note(basket: str) -> str | None:
             except Exception:
                 return None
     return None
-
 
 def meta(basket: str | None = None) -> dict[str, Any]:
     b = _norm_basket(basket)

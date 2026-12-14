@@ -47,6 +47,12 @@ _DB_CANDIDATES = [
 
 
 def _equity_db() -> Path:
+    try:
+        from data_paths import cffex_vol
+
+        return cffex_vol()
+    except FileNotFoundError:
+        pass
     for p in _DB_CANDIDATES:
         if p.exists() and p.stat().st_size > 0:
             return p

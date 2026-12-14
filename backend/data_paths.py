@@ -36,6 +36,7 @@ HOT_FILES = (
     "commodity_vol_es.sqlite",
     "commodity_vol.sqlite",
     "overseas_vol.sqlite",
+    # qis_results.sqlite: optional local fallback only; production uses Cloud SQL + GCS ledgers
     "qis_results.sqlite",
     "rates_eod.parquet",
     "index_spot.parquet",

@@ -279,27 +279,33 @@ API 入口见根 `README.md`（`/api/products`, `/api/dates`, surface, qis, exot
 
 ---
 
-## 10. Cloud SQL + GCS（三层 QIS 热缓存）
+## 10. Cloud SQL + GCS（三层 QIS 热缓存）+ 瘦构建
 
-应用层仍可读本地 `data/*.sqlite` / `*.parquet`。当配置了云后端后：
+生产默认：**行情走 GCS**，**QIS 热结果走 Cloud SQL + GCS ledger**；Cloud Run 镜像**不再 bake** 大 `data/*.sqlite|*.parquet`（`USE_GCS_DATA=1`）。
 
 ```
 L1 TTLCache (process) → L2 Cloud SQL qis_backtest_runs / qis_daily_nav
                       → L3 GCS qis_cache/{run_id}/ledger.json.gz
-Market files          → GCS market/{filename} → LOCAL_CACHE_DIR
+Market files          → LIVE_DATA_DIR（SYNC_LIVE_ON_START）或 GCS → LOCAL_CACHE_DIR
+路径优先级            → LIVE → bundled /app/data → GCS
 ```
+
+本地开发仍可读 `CLSA_EQD/data/*.sqlite`。`qis_results.sqlite` 仅本地可选；生产以 Postgres 为准（GCS 市场前缀下已移出该文件）。
 
 ### 环境变量
 
 | Var | 说明 |
 |-----|------|
 | `DATABASE_URL` | `postgresql+asyncpg://user:pass@/db?host=/cloudsql/PROJECT:REGION:INSTANCE`（或 TCP） |
-| `GCS_BUCKET_NAME` | 如 `clsa-eqd-data` |
-| `GCS_MARKET_PREFIX` | 默认 `market/` |
-| `GCS_CACHE_PREFIX` | 默认 `qis_cache/` |
+| `GCS_BUCKET_NAME` | 如 `ai-studio-bucket-1028820556246-us-west1` |
+| `GCS_MARKET_PREFIX` | 生产 `clsa-eqd-data/`（非默认 `market/`） |
+| `GCS_CACHE_PREFIX` | 生产 `clsa-eqd-data/qis_cache/` |
 | `ENGINE_VERSION` | 默认 `v1.0.0`； bump 使热缓存全部失效 |
 | `LOCAL_CACHE_DIR` | 默认 `/tmp/clsa_eqd_cache` |
-| `ENABLE_LOCAL_FALLBACK` | 默认 `true`；未配 DB/GCS 时回退本地 `data/` |
+| `LIVE_DATA_DIR` | 默认 `/tmp/clsa_live_data` |
+| `SYNC_LIVE_ON_START` | 生产建议 `1`：启动时从 GCS 拉白名单到 LIVE |
+| `ENABLE_LOCAL_FALLBACK` | 生产建议 `false`；本地未配云时可为 `true` |
+| `USE_GCS_DATA` | Dockerfile ARG / `deploy.sh` 默认 `1`（瘦构建） |
 | `XAI_API_KEY` | Quant Copilot（xAI Grok）；Cursor 聊天密钥**不可用** |
 | `AGENT_MODEL_NAME` | 默认 `grok-4.7` |
 | `INDEXER_MODEL_NAME` | 默认 `grok-4.3` |
@@ -315,21 +321,26 @@ Grok：`scripts/set_xai_secret.sh`（先本地 `export XAI_API_KEY=…`，勿贴
 # 1) Schema（需 Cloud SQL Auth Proxy 或 Unix socket）
 DATABASE_URL='postgresql+psycopg://…' PYTHONPATH=backend python scripts/init_db.py
 
-# 2) 本地文件 → GCS + qis_results.sqlite → Postgres
-GCS_BUCKET_NAME=clsa-eqd-data DATABASE_URL='…' \
+# 2) 本地市场白名单 → GCS（QIS 结果写 Postgres，勿再依赖 qis_results bake）
+GCS_BUCKET_NAME=ai-studio-bucket-1028820556246-us-west1 \
+GCS_MARKET_PREFIX=clsa-eqd-data/ \
   PYTHONPATH=backend python scripts/migrate_local_to_gcp.py
 ```
 
-### Cloud Run
+### Cloud Run（瘦构建）
 
-`deploy.sh` 在设置了 `CLOUDSQL_INSTANCE` / `DATABASE_URL` / `GCS_BUCKET_NAME` 时会附加：
+`deploy.sh` 默认：
 
+- `USE_GCS_DATA=1`（`.gcloudignore` / `.dockerignore` 排除 `data/*.sqlite|*.parquet`）
 - `--add-cloudsql-instances $CLOUDSQL_INSTANCE`
-- `--update-env-vars` / `--update-secrets`（`DATABASE_URL` 建议挂 Secret Manager）
+- env：`GCS_*`、`SYNC_LIVE_ON_START=1`、`ENABLE_LOCAL_FALLBACK=false`、`LIVE_DATA_DIR`
+- `DATABASE_URL` 建议继续挂 Secret Manager（勿在 argv 明文覆盖）
 
-未配置时行为与升级前一致（镜像内 bake sqlite/parquet + `qis_results.sqlite`）。
+离线 bake：`USE_GCS_DATA=0` 且暂时去掉 ignore 中的 sqlite 排除后再构建。
 
-### 已上线实例（2026-12-08）
+Ops：`POST /api/v1/ops/sync-live`、`GET /api/v1/ops/data-status`（`X-Ops-Token` = `OPS_SYNC_TOKEN` 或 `DATA_RELOAD_TOKEN`）。
+
+### 已上线实例
 
 | 项 | 值 |
 |----|-----|
@@ -339,6 +350,6 @@ GCS_BUCKET_NAME=clsa-eqd-data DATABASE_URL='…' \
 | GCS bucket | `ai-studio-bucket-1028820556246-us-west1` |
 | Market prefix | `clsa-eqd-data/` |
 | Cache prefix | `clsa-eqd-data/qis_cache/` |
-| Cloud Run | revision 带 `--add-cloudsql-instances` + 上述 env/secret |
+| Cloud Run | 瘦镜像 + Cloud SQL connector + 上述 env/secret |
 
-相关代码：`backend/config/storage_config.py`、`backend/db/schema.sql`、`backend/storage/gcs_client.py`、`backend/storage/qis_hot_cache.py`、`backend/data_paths.py`。
+相关代码：`backend/config/storage_config.py`、`backend/db/schema.sql`、`backend/storage/gcs_client.py`、`backend/storage/live_sync.py`、`backend/storage/qis_hot_cache.py`、`backend/data_paths.py`、`backend/api/v1/ops.py`。
