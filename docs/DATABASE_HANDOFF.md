@@ -353,3 +353,11 @@ Ops：`POST /api/v1/ops/sync-live`、`GET /api/v1/ops/data-status`（`X-Ops-Toke
 | Cloud Run | 瘦镜像 + Cloud SQL connector + 上述 env/secret |
 
 相关代码：`backend/config/storage_config.py`、`backend/db/schema.sql`、`backend/storage/gcs_client.py`、`backend/storage/live_sync.py`、`backend/storage/qis_hot_cache.py`、`backend/data_paths.py`、`backend/api/v1/ops.py`。
+
+### 美股期权（VST-159，首刀）
+
+- 源：GCS `clsa-eqd-data/research/opra/`（CMDS OPRA；本地 `data/us_equity_option_*` 或 `US_OPRA_DATA_DIR` 亦可）
+- 宇宙默认：`ndx30` + `us_index`（`.SPX` / `.NDX`）；**禁止 bake** 进镜像
+- API：`/api/v1/us-options/universes|underlyings|dates|chain`
+- 代码：`backend/storage/us_equity_options_paths.py`、`backend/engine/us_equity_option_service.py`、`backend/api/v1/us_equity_options.py`
+- 尚无 IV/Greeks（WRDS 叠加与 Surface UI 后续）
