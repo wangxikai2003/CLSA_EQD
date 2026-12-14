@@ -109,4 +109,17 @@ if "qis_basket" not in ids:
     sys.exit(f"qis_basket missing from strategies: {sorted(ids)}")
 print("OK  qis_basket catalog")
 PY
+# US equity options (GCS research OPRA; presence check only — no EOD download).
+curl_ok "/api/v1/us-options/universes"
+python3 - <<'PY'
+import json, sys
+data = json.loads(open("/tmp/clsa_smoke_body").read())
+rows = data.get("universes") or []
+ids = {u.get("id") for u in rows}
+if "ndx30" not in ids or "us_index" not in ids:
+    sys.exit(f"us-options universes missing ndx30/us_index: {sorted(ids)}")
+if not all(u.get("available") for u in rows if u.get("id") in ("ndx30", "us_index")):
+    sys.exit(f"us-options universes not available: {rows}")
+print("OK  us-options universes ndx30+us_index")
+PY
 echo "==> smoke passed"

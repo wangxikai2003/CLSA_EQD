@@ -57,7 +57,7 @@ def chain(
     underlying: str = Query(...),
     date: str = Query(..., description="YYYYMMDD or YYYY-MM-DD"),
     universe: Optional[str] = Query(None),
-    limit: int = Query(5000, ge=100, le=20000),
+    limit: int = Query(5000, ge=1, le=20000),
 ):
     from engine.us_equity_option_service import load_chain
 

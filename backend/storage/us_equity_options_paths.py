@@ -6,7 +6,7 @@ from __future__ import annotations
 
 import os
 from pathlib import Path
-from typing import Optional
+from typing import Any, Optional
 
 ROOT = Path(__file__).resolve().parents[2]  # CLSA_EQD
 REPO = ROOT.parent
@@ -65,6 +65,43 @@ def _local_candidates(filename: str) -> list[Path]:
     return cands
 
 
+def _gcs_object_name(filename: str) -> Optional[str]:
+    try:
+        from config.storage_config import get_storage_settings
+
+        settings = get_storage_settings()
+        if not settings.use_gcs:
+            return None
+        prefix = settings.GCS_MARKET_PREFIX.rstrip("/") + "/"
+        return f"{prefix}{RESEARCH_OPRA_PREFIX}{filename}"
+    except Exception:
+        return None
+
+
+def opra_file_available(filename: str) -> bool:
+    """True if OPRA parquet exists locally or as a GCS object (no download)."""
+    for p in _local_candidates(filename):
+        if p.exists() and p.stat().st_size > 0:
+            return True
+    try:
+        from config.storage_config import get_storage_settings
+        from storage.gcs_client import get_gcs_manager
+
+        settings = get_storage_settings()
+        if not settings.use_gcs:
+            return False
+        rel = f"{RESEARCH_OPRA_PREFIX}{filename}"
+        cache = Path(settings.LOCAL_CACHE_DIR) / rel
+        if cache.exists() and cache.stat().st_size > 0:
+            return True
+        object_name = _gcs_object_name(filename)
+        if not object_name:
+            return False
+        return bool(get_gcs_manager(settings)._blob(object_name).exists())  # noqa: SLF001
+    except Exception:
+        return False
+
+
 def resolve_opra_file(filename: str, *, required: bool = False) -> Optional[Path]:
     """Find OPRA parquet locally, else pull from GCS research/opra/."""
     for p in _local_candidates(filename):
@@ -87,8 +124,11 @@ def resolve_opra_file(filename: str, *, required: bool = False) -> Optional[Path
         if cache.exists() and cache.stat().st_size > 0:
             return cache
         # Download using market-prefix + research relative key
-        prefix = settings.GCS_MARKET_PREFIX.rstrip("/") + "/"
-        object_name = f"{prefix}{rel}"
+        object_name = _gcs_object_name(filename)
+        if not object_name:
+            if required:
+                raise FileNotFoundError(filename)
+            return None
         cache.parent.mkdir(parents=True, exist_ok=True)
         import tempfile
 
@@ -133,4 +173,26 @@ def resolve_universe_files(universe: str) -> dict[str, Path]:
         "meta": meta,
         "eod_name": spec["eod"],
         "meta_name": spec["meta"],
+    }
+
+
+def universe_availability(universe: str) -> dict[str, Any]:
+    """Presence probe for API listing — does not download multi-hundred-MB EOD."""
+    key = (universe or "").strip().lower()
+    if key not in UNIVERSES:
+        raise KeyError(f"unknown universe={universe}; expected {list(UNIVERSES)}")
+    spec = UNIVERSES[key]
+    eod_ok = opra_file_available(spec["eod"])
+    meta_ok = opra_file_available(spec["meta"])
+    return {
+        "id": spec["id"],
+        "label": spec["label"],
+        "available": bool(eod_ok and meta_ok),
+        "paths": {
+            "eod": spec["eod"],
+            "meta": spec["meta"],
+            "eod_present": eod_ok,
+            "meta_present": meta_ok,
+            "gcs_prefix": f"clsa-eqd-data/{RESEARCH_OPRA_PREFIX}",
+        },
     }

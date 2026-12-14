@@ -11,6 +11,7 @@ from storage.us_equity_options_paths import (
     DEFAULT_UNIVERSES,
     UNIVERSES,
     resolve_universe_files,
+    universe_availability,
 )
 
 _lock = threading.Lock()
@@ -38,25 +39,8 @@ def _norm_underlying(u: str) -> str:
 
 
 def list_universes() -> list[dict[str, Any]]:
-    out = []
-    for uid in DEFAULT_UNIVERSES:
-        spec = UNIVERSES[uid]
-        try:
-            files = resolve_universe_files(uid)
-            available = True
-            paths = {"eod": str(files["eod"]), "meta": str(files["meta"])}
-        except Exception as e:
-            available = False
-            paths = {"error": str(e)}
-        out.append(
-            {
-                "id": spec["id"],
-                "label": spec["label"],
-                "available": available,
-                "paths": paths,
-            }
-        )
-    return out
+    # Presence only — do not download ~300MB+ EOD just to list universes.
+    return [universe_availability(uid) for uid in DEFAULT_UNIVERSES]
 
 
 def _load_meta(universe: str) -> pd.DataFrame:
