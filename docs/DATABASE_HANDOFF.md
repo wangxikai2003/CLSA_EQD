@@ -362,5 +362,5 @@ Ops：`POST /api/v1/ops/sync-live`、`GET /api/v1/ops/data-status`（`X-Ops-Toke
 - 代码：`backend/storage/us_equity_options_paths.py`、`backend/engine/us_equity_option_service.py`、`backend/api/v1/us_equity_options.py`
 - 运行时：按需下载到 `LOCAL_CACHE_DIR/research/opra/`；`/universes` 仅做 GCS/本地存在性探测（不拉 EOD）
 - 依赖：`pyarrow>=14,<17`（与镜像 NumPy 1.26 兼容）；读盘走 `pandas.read_parquet`
-- 生产（2026-12-14）：修订 `00302-v7s` @100% 已冒烟 `ndx30` + `.SPX`/`.NDX` chain
+- 生产（2026-12-14）：修订 `00304-sdz` @100%（SHA `0aaa8cc`）；已冒烟 `ndx30` + `.SPX`/`.NDX` chain
 - 尚无 IV/Greeks（WRDS 叠加与 Surface UI 后续）；MDS OP 另队列
