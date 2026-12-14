@@ -11,7 +11,8 @@ oracledb>=2.0.0
 fastparquet>=2024.2.0
 tqdm>=4.66.0
 openpyxl>=3.1.0
-pyarrow>=15.0.0
+# Keep <17: Cloud Run image pins numpy 1.26; pyarrow 17+ requires NumPy 2.x
+pyarrow>=14.0.0,<17
 # Pin: arch>=7 + pandas>=3 breaks deprecate_kwarg import in Cloud Build.
 arch==6.2.0
 sqlalchemy[asyncio]>=2.0.30

@@ -5,7 +5,7 @@ import threading
 from functools import lru_cache
 from typing import Any, Optional
 
-import pyarrow.parquet as pq
+import pandas as pd
 
 from storage.us_equity_options_paths import (
     DEFAULT_UNIVERSES,
@@ -14,7 +14,7 @@ from storage.us_equity_options_paths import (
 )
 
 _lock = threading.Lock()
-_meta_cache: dict[str, Any] = {}
+_meta_cache: dict[str, pd.DataFrame] = {}
 
 
 def _norm_date(d: str) -> str:
@@ -59,17 +59,17 @@ def list_universes() -> list[dict[str, Any]]:
     return out
 
 
-def _load_meta(universe: str):
+def _load_meta(universe: str) -> pd.DataFrame:
     with _lock:
         if universe in _meta_cache:
             return _meta_cache[universe]
         files = resolve_universe_files(universe)
-        table = pq.read_table(
+        df = pd.read_parquet(
             files["meta"],
             columns=["UNDERLYING", "RIC", "STRIKE_PRICE", "PUT_CALL_FLAG", "EXPIRATION_DATE"],
         )
-        _meta_cache[universe] = table
-        return table
+        _meta_cache[universe] = df
+        return df
 
 
 def universe_for_underlying(underlying: str) -> str:
@@ -83,8 +83,8 @@ def list_underlyings(universe: str = "ndx30") -> list[dict[str, Any]]:
     key = (universe or "ndx30").strip().lower()
     if key not in UNIVERSES:
         raise KeyError(key)
-    table = _load_meta(key)
-    values = sorted({str(x) for x in table.column("UNDERLYING").to_pylist() if x})
+    df = _load_meta(key)
+    values = sorted({str(x) for x in df["UNDERLYING"].dropna().unique().tolist()})
     return [{"underlying": v, "product": _product_id(v), "universe": key} for v in values]
 
 
@@ -100,20 +100,14 @@ def _product_id(underlying: str) -> str:
 @lru_cache(maxsize=64)
 def _dates_for_underlying_cached(universe: str, underlying: str) -> tuple[str, ...]:
     files = resolve_universe_files(universe)
-    table = pq.read_table(
+    df = pd.read_parquet(
         files["eod"],
         columns=["TRADE_DATE"],
         filters=[("UNDERLYING", "=", underlying)],
     )
-    if table.num_rows == 0:
+    if df.empty:
         return tuple()
-    dates = sorted(
-        {
-            _norm_date(str(x))
-            for x in table.column("TRADE_DATE").to_pylist()
-            if x is not None
-        }
-    )
+    dates = sorted({_norm_date(str(x)) for x in df["TRADE_DATE"].dropna().tolist()})
     return tuple(dates)
 
 
@@ -149,7 +143,7 @@ def load_chain(
         "VOLUME",
         "OPEN_INTEREST",
     ]
-    table = pq.read_table(
+    df = pd.read_parquet(
         files["eod"],
         columns=cols,
         filters=[
@@ -157,14 +151,14 @@ def load_chain(
             ("TRADE_DATE", "=", d),
         ],
     )
-    n = table.num_rows
+    n = int(len(df))
     if n == 0:
         raise FileNotFoundError(f"no chain for {u} on {d}")
-    if n > limit:
-        table = table.slice(0, limit)
-    rows = table.to_pylist()
+    truncated = n > limit
+    if truncated:
+        df = df.iloc[:limit]
     quotes = []
-    for r in rows:
+    for r in df.to_dict(orient="records"):
         cp = str(r.get("PUT_CALL_FLAG") or "").upper()
         if cp.startswith("C"):
             cp = "C"
@@ -186,13 +180,13 @@ def load_chain(
                 "sec_id": r.get("SEC_ID"),
                 "strike": r.get("STRIKE_PRICE"),
                 "cp": cp,
-                "expiry": _norm_date(str(exp)) if exp is not None else None,
-                "bid": bid,
-                "ask": ask,
-                "mid": mid,
-                "close": close,
-                "volume": r.get("VOLUME"),
-                "oi": r.get("OPEN_INTEREST"),
+                "expiry": _norm_date(str(exp)) if exp is not None and str(exp) not in ("", "nan", "None") else None,
+                "bid": None if pd.isna(bid) else bid,
+                "ask": None if pd.isna(ask) else ask,
+                "mid": None if mid is None or (isinstance(mid, float) and pd.isna(mid)) else mid,
+                "close": None if pd.isna(close) else close,
+                "volume": None if pd.isna(r.get("VOLUME")) else r.get("VOLUME"),
+                "oi": None if pd.isna(r.get("OPEN_INTEREST")) else r.get("OPEN_INTEREST"),
             }
         )
     expiries = sorted({q["expiry"] for q in quotes if q.get("expiry")})
@@ -202,7 +196,7 @@ def load_chain(
         "product": _product_id(u),
         "trade_date": d,
         "n_quotes": len(quotes),
-        "truncated": n > limit,
+        "truncated": truncated,
         "expiries": expiries,
         "quotes": quotes,
         "source": "cmds_opra",
