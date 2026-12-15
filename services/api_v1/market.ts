@@ -88,6 +88,40 @@ export function fetchTQuote(product: string, date?: string, expiry?: string, sig
   return getJson<any>(`/api/v1/market/tquote?${q}`, signal);
 }
 
+export interface DollarGammaCell {
+  expiry: string;
+  strike: number;
+  call: number;
+  put: number;
+  net: number;
+  call_oi: number;
+  put_oi: number;
+}
+
+export interface DollarGammaResponse {
+  product: string;
+  trade_date: string;
+  multiplier: number;
+  convention: string;
+  formula: string;
+  note: string;
+  spot: number | null;
+  n_quotes: number;
+  n_used: number;
+  n_skipped_no_iv: number;
+  n_skipped_no_oi: number;
+  expiries: string[];
+  strikes: number[];
+  cells: DollarGammaCell[];
+  by_strike: Array<{ strike: number; call: number; put: number; net: number }>;
+}
+
+export function fetchDollarGamma(product: string, date?: string, signal?: AbortSignal) {
+  const q = new URLSearchParams({ product });
+  if (date) q.set('date', date);
+  return getJson<DollarGammaResponse>(`/api/v1/market/dollar-gamma?${q}`, signal);
+}
+
 export type SynthTenorKey = '3M' | '6M' | '9M' | '18M';
 export type SynthLegKind = SynthTenorKey | 'SPOT';
 export type SynthAssetClass = 'all' | 'equity' | 'commodity';

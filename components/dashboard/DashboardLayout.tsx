@@ -3,6 +3,7 @@ import YieldCurveView from './YieldCurveView';
 import VolAnalyticsView from './VolAnalyticsView';
 import OptionTQuoteBoard, { StrikePickPayload } from './OptionTQuoteBoard';
 import MarketDataCorrPanel from './MarketDataCorrPanel';
+import DollarGammaView from './DollarGammaView';
 import RvIvPredictView from './RvIvPredictView';
 import { ProductCode } from '../../services/api';
 
@@ -14,18 +15,18 @@ interface Props {
 }
 
 const DashboardLayout: React.FC<Props> = ({ product, tradeDate, onProductChange, onStrikePick }) => {
-  const [sub, setSub] = useState<'yield' | 'vol' | 'tquote' | 'corr' | 'rviv'>('vol');
+  const [sub, setSub] = useState<'yield' | 'vol' | 'tquote' | 'corr' | 'rviv' | 'dgamma'>('vol');
 
   return (
     <div className="space-y-4">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h2 className="text-lg font-bold text-[#000066]">Market Data</h2>
-          <p className="text-[11px] text-slate-500">Yield · JW-SVI Skew/Surface · Vol Cone · T-Quote · RV/IV · Corr</p>
+          <p className="text-[11px] text-slate-500">Yield · JW-SVI Skew/Surface · Vol Cone · T-Quote · RV/IV · Corr · Dollar Γ</p>
         </div>
         <div className="flex items-center gap-2">
           {/* HO/IO/MO for CFFEX product tabs */}
-          {(sub === 'vol' || sub === 'tquote' || sub === 'rviv') && (
+          {(sub === 'vol' || sub === 'tquote' || sub === 'rviv' || sub === 'dgamma') && (
             <div className="flex gap-1">
               {(['HO', 'IO', 'MO'] as ProductCode[]).map((p) => (
                 <button
@@ -51,6 +52,7 @@ const DashboardLayout: React.FC<Props> = ({ product, tradeDate, onProductChange,
           ['tquote', 'T-Quote'],
           ['rviv', 'RV/IV Predict'],
           ['corr', 'Corr'],
+          ['dgamma', 'Dollar Γ'],
         ] as const).map(([id, label]) => (
           <button
             key={id}
@@ -76,6 +78,7 @@ const DashboardLayout: React.FC<Props> = ({ product, tradeDate, onProductChange,
         )}
         {sub === 'rviv' && <RvIvPredictView product={product} />}
         {sub === 'corr' && <MarketDataCorrPanel />}
+        {sub === 'dgamma' && <DollarGammaView product={product} tradeDate={tradeDate || undefined} />}
       </div>
     </div>
   );

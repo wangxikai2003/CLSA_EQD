@@ -28,6 +28,7 @@ _BUNDLED_DIRS = [
 # Core artifacts that can be hot-swapped
 HOT_FILES = (
     "cffex_vol.sqlite",
+    "cffex_option_oi.parquet",
     "commodity_fut.sqlite",
     "commodity_vol_au.sqlite",
     "commodity_vol_sc.sqlite",

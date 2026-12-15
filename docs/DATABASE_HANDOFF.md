@@ -364,3 +364,11 @@ Ops：`POST /api/v1/ops/sync-live`、`GET /api/v1/ops/data-status`（`X-Ops-Toke
 - 依赖：`pyarrow>=14,<17`（与镜像 NumPy 1.26 兼容）；读盘走 `pandas.read_parquet`
 - 生产（2026-12-14）：修订 `00304-sdz` @100%（SHA `0aaa8cc`）；已冒烟 `ndx30` + `.SPX`/`.NDX` chain
 - 尚无 IV/Greeks（WRDS 叠加与 Surface UI 后续）；MDS OP 另队列
+
+### Dollar Gamma（HO/IO/MO）
+
+- 持仓：`clsa-eqd-data/cffex_option_oi.parquet`（Wind `S_DQ_OI` / `S_DQ_VOLUME`；不进镜像，走 LIVE 白名单）
+- IV / 行权价 / 期限：仍用 `cffex_vol.sqlite` 的 `option_iv`
+- API：`GET /api/v1/market/dollar-gamma?product=IO&date=`
+- 口径：`sign * γ * 100 * F² * 0.01 * OI`，认购为正、认沽为负
+- 生产（2026-12-15）：修订 `00308-nlg` @100%；IO/HO 冒烟 `n_skipped_no_oi=0`，IV 库最新日 2026-10-23

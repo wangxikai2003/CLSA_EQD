@@ -447,3 +447,21 @@ def tquote(
         "board": board,
         "source": "close",
     }
+
+
+@router.get("/dollar-gamma")
+def dollar_gamma(
+    product: str = Query("IO", description="HO|IO|MO"),
+    date: Optional[str] = Query(None, description="YYYY-MM-DD; default latest option_iv date"),
+):
+    """Strike × expiry dollar gamma. Calls positive, puts negative (GEX)."""
+    try:
+        from engine.dollar_gamma import build_dollar_gamma
+    except Exception as ex:  # pragma: no cover
+        raise HTTPException(500, f"dollar gamma engine unavailable: {ex}") from ex
+    try:
+        return build_dollar_gamma(product, date)
+    except KeyError as ex:
+        raise HTTPException(400, str(ex)) from ex
+    except FileNotFoundError as ex:
+        raise HTTPException(503, str(ex)) from ex

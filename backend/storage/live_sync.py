@@ -11,6 +11,7 @@ log = logging.getLogger("clsa.live_sync")
 # Keep in sync with data_paths.HOT_FILES (minus qis_results — PG+ledger owns QIS).
 LIVE_SYNC_FILES: Sequence[str] = (
     "cffex_vol.sqlite",
+    "cffex_option_oi.parquet",
     "commodity_fut.sqlite",
     "commodity_vol_au.sqlite",
     "commodity_vol_sc.sqlite",
