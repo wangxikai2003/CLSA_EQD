@@ -36,6 +36,17 @@ const formatYAxis = (val: number) => {
   return val.toFixed(2);
 };
 
+/** Horizontal-axis variable label for Vanilla / Booster desk charts. */
+const xAxisVariableLabel = (mode: StrikeAxisMode) =>
+  mode === 'strike' ? 'Spot S' : 'Moneyness K% (S / ATM × 100)';
+
+const xAxisLabelProps = (mode: StrikeAxisMode) => ({
+  value: xAxisVariableLabel(mode),
+  position: 'insideBottom' as const,
+  offset: -2,
+  style: { fill: '#64748b', fontSize: 11, fontWeight: 600 },
+});
+
 const getDomain = (data: any[], key: string, scale: number = 1.1) => {
     if (!data.length) return ['auto', 'auto'];
     const values = data.map(d => d[key]);
@@ -64,7 +75,7 @@ export const PayoffChart: React.FC<PayoffChartProps> = ({
   return (
     <div className="w-full" style={{ height: height }}>
       <ResponsiveContainer width="100%" height="100%">
-        <ComposedChart data={data} margin={{ top: 10, right: 30, left: 10, bottom: 0 }}>
+        <ComposedChart data={data} margin={{ top: 10, right: 30, left: 10, bottom: 22 }}>
           <defs>
             <linearGradient id="colorPnL" x1="0" y1="0" x2="0" y2="1">
               <stop offset="5%" stopColor="#10b981" stopOpacity={0.3} />
@@ -83,6 +94,7 @@ export const PayoffChart: React.FC<PayoffChartProps> = ({
             domain={['dataMin', 'dataMax']}
             allowDataOverflow
             tick={{ fill: '#64748b', fontSize: 12 }}
+            label={xAxisLabelProps(xAxisMode)}
           />
           <YAxis 
             stroke="#64748b"
@@ -169,7 +181,7 @@ export const GreeksChart: React.FC<GreeksChartProps> = ({
   return (
     <div className="h-[200px] w-full">
       <ResponsiveContainer width="100%" height="100%">
-        <LineChart data={data} margin={{ top: 5, right: 20, left: 10, bottom: 5 }}>
+        <LineChart data={data} margin={{ top: 5, right: 20, left: 10, bottom: 22 }}>
           <CartesianGrid strokeDasharray="3 3" stroke="#e2e8f0" strokeOpacity={1} />
           <XAxis 
             dataKey={xKey}
@@ -182,6 +194,7 @@ export const GreeksChart: React.FC<GreeksChartProps> = ({
             allowDataOverflow
             tick={{ fill: '#64748b', fontSize: 10 }}
             interval="preserveStartEnd"
+            label={xAxisLabelProps(xAxisMode)}
           />
           <YAxis 
             stroke="#64748b" 
