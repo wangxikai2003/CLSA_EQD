@@ -12,6 +12,8 @@ log = logging.getLogger("clsa.live_sync")
 LIVE_SYNC_FILES: Sequence[str] = (
     "cffex_vol.sqlite",
     "cffex_option_oi.parquet",
+    "option_oi.parquet",
+    "commodity_vol_cu.sqlite",
     "commodity_fut.sqlite",
     "commodity_vol_au.sqlite",
     "commodity_vol_sc.sqlite",

@@ -3,10 +3,10 @@ from engine.dollar_gamma import aggregate_rows, cash_gamma_1pct, signed_dollar_g
 
 
 def test_call_positive_put_negative_same_magnitude():
-    kw = dict(F=4000.0, K=4000.0, t=30 / 365, sigma=0.2, oi=10.0, r=0.02)
+    kw = dict(F=4000.0, K=4000.0, t=30 / 365, sigma=0.2, oi=10.0, r=0.02, multiplier=100.0)
     call = signed_dollar_gamma(cp="C", **kw)
     put = signed_dollar_gamma(cp="P", **kw)
-    unit = cash_gamma_1pct(4000.0, 4000.0, 30 / 365, 0.2, 0.02)
+    unit = cash_gamma_1pct(4000.0, 4000.0, 30 / 365, 0.2, 0.02, multiplier=100.0)
     assert call == unit * 10
     assert put == -unit * 10
     assert call > 0
@@ -20,7 +20,8 @@ def test_aggregate_net_by_strike():
             {**base, "expiry": "2026-11-20", "strike": 4000.0, "cp": "P"},
             {**base, "expiry": "2026-12-18", "strike": 4000.0, "cp": "C", "iv": None, "oi": None},
             {**base, "expiry": "2026-12-18", "strike": 4100.0, "cp": "C", "oi": None},
-        ]
+        ],
+        multiplier=100.0,
     )
     assert out["n_used"] == 2
     assert out["n_skipped_no_iv"] == 1

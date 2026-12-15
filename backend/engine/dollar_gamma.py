@@ -1,18 +1,33 @@
-"""CFFEX index-option dollar gamma (GEX sign) from option_iv + OI sidecar."""
+"""Dollar gamma (GEX sign) for CFFEX index + SHFE AU/CU options."""
 from __future__ import annotations
 
 import math
 from collections import defaultdict
+from pathlib import Path
 from typing import Any, Optional
 
 import pandas as pd
 
-# CFFEX equity-index options (HO / IO / MO) are 100 CNY per index point.
-INDEX_MULTIPLIER = 100.0
-PRODUCTS = ("HO", "IO", "MO")
+# Multipliers: CFFEX index pts → CNY; AU = 1000 g; CU = 5 t.
+PRODUCT_META: dict[str, dict[str, Any]] = {
+    "HO": {"multiplier": 100.0, "family": "cffex", "label": "上证50"},
+    "IO": {"multiplier": 100.0, "family": "cffex", "label": "沪深300"},
+    "MO": {"multiplier": 100.0, "family": "cffex", "label": "中证1000"},
+    "AU": {"multiplier": 1000.0, "family": "commodity", "label": "沪金"},
+    "CU": {"multiplier": 5.0, "family": "commodity", "label": "沪铜"},
+}
+PRODUCTS = tuple(PRODUCT_META.keys())
 
 
-def cash_gamma_1pct(F: float, K: float, t: float, sigma: float, r: float = 0.0) -> float:
+def cash_gamma_1pct(
+    F: float,
+    K: float,
+    t: float,
+    sigma: float,
+    r: float = 0.0,
+    *,
+    multiplier: float = 100.0,
+) -> float:
     """One contract, 1% move: γ_F · m · F² · 0.01. Call and put share |γ|."""
     from engine.black76 import black76_greeks, report_greeks
 
@@ -24,7 +39,7 @@ def cash_gamma_1pct(F: float, K: float, t: float, sigma: float, r: float = 0.0) 
             vega=0.0,
             theta=0.0,
             underlier=F,
-            multiplier=INDEX_MULTIPLIER,
+            multiplier=multiplier,
         )["cash_gamma_1pct_delta"]
     )
 
@@ -38,25 +53,33 @@ def signed_dollar_gamma(
     cp: str,
     oi: float,
     r: float = 0.0,
+    multiplier: float = 100.0,
 ) -> Optional[float]:
     """GEX sign: calls positive, puts negative. None when inputs are unusable."""
     side = (cp or "").upper()[:1]
     if side not in ("C", "P"):
         return None
     try:
-        F, K, t, sigma, oi = float(F), float(K), float(t), float(sigma), float(oi)
+        F, K, t, sigma, oi, multiplier = (
+            float(F),
+            float(K),
+            float(t),
+            float(sigma),
+            float(oi),
+            float(multiplier),
+        )
     except (TypeError, ValueError):
         return None
-    if not all(math.isfinite(x) for x in (F, K, t, sigma, oi)):
+    if not all(math.isfinite(x) for x in (F, K, t, sigma, oi, multiplier)):
         return None
-    if F <= 0 or K <= 0 or t <= 0 or sigma <= 0 or oi < 0:
+    if F <= 0 or K <= 0 or t <= 0 or sigma <= 0 or oi < 0 or multiplier <= 0:
         return None
-    unit = cash_gamma_1pct(F, K, t, sigma, r)
+    unit = cash_gamma_1pct(F, K, t, sigma, r, multiplier=multiplier)
     sign = 1.0 if side == "C" else -1.0
     return sign * unit * oi
 
 
-def aggregate_rows(rows: list[dict[str, Any]]) -> dict[str, Any]:
+def aggregate_rows(rows: list[dict[str, Any]], *, multiplier: float) -> dict[str, Any]:
     """Sum signed dollar gamma by expiry × strike and by strike."""
     cells: dict[tuple[str, float], dict[str, float]] = {}
     skipped_iv = 0
@@ -77,6 +100,7 @@ def aggregate_rows(rows: list[dict[str, Any]]) -> dict[str, Any]:
             cp=row["cp"],
             oi=row["oi"],
             r=float(row.get("r") or 0.0),
+            multiplier=multiplier,
         )
         if val is None:
             skipped_iv += 1
@@ -132,24 +156,43 @@ def aggregate_rows(rows: list[dict[str, Any]]) -> dict[str, Any]:
     }
 
 
-def _oi_path():
-    from data_paths import resolve
+def _resolve_vol_db(product: str) -> Path:
+    from data_paths import cffex_vol, commodity_vol_for, resolve
 
-    path = resolve("cffex_option_oi.parquet")
-    if path is None:
-        raise FileNotFoundError("cffex_option_oi.parquet")
-    return path
+    meta = PRODUCT_META[product]
+    if meta["family"] == "cffex":
+        return cffex_vol()
+    name = f"commodity_vol_{product.lower()}.sqlite"
+    path = resolve(name)
+    if path is not None:
+        return path
+    fallback = commodity_vol_for(product)
+    if fallback is not None:
+        return fallback
+    raise FileNotFoundError(name)
 
 
 def _oi_map(product: str, trade_date: str) -> dict[str, float]:
-    path = _oi_path()
+    from data_paths import resolve
+
+    # Prefer unified sidecar; fall back to CFFEX-only file for index products.
+    candidates = ["option_oi.parquet", "cffex_option_oi.parquet"]
+    path = None
+    for name in candidates:
+        path = resolve(name)
+        if path is not None:
+            break
+    if path is None:
+        raise FileNotFoundError("option_oi.parquet / cffex_option_oi.parquet")
     df = pd.read_parquet(
         path,
         columns=["product", "trade_date", "wind_code", "oi"],
-        filters=[("product", "=", product), ("trade_date", "=", trade_date)],
     )
-    if df.empty:
-        return {}
+    # filters= may fail on older engines / mixed schemas — filter in pandas
+    mask = (df["product"].astype(str).str.upper() == product) & (
+        df["trade_date"].astype(str).str[:10] == trade_date
+    )
+    df = df.loc[mask]
     out: dict[str, float] = {}
     for code, oi in zip(df["wind_code"].astype(str), df["oi"]):
         if oi is None or (isinstance(oi, float) and math.isnan(oi)):
@@ -158,15 +201,35 @@ def _oi_map(product: str, trade_date: str) -> dict[str, float]:
     return out
 
 
+def list_products() -> list[dict[str, Any]]:
+    out = []
+    for pid, meta in PRODUCT_META.items():
+        available = True
+        try:
+            _resolve_vol_db(pid)
+        except Exception:
+            available = False
+        out.append(
+            {
+                "id": pid,
+                "label": meta["label"],
+                "family": meta["family"],
+                "multiplier": meta["multiplier"],
+                "available": available,
+            }
+        )
+    return out
+
+
 def build_dollar_gamma(product: str, trade_date: Optional[str] = None) -> dict[str, Any]:
     import sqlite3
 
-    from data_paths import cffex_vol
-
     prod = (product or "IO").upper()
-    if prod not in PRODUCTS:
+    if prod not in PRODUCT_META:
         raise KeyError(f"product must be one of {PRODUCTS}")
-    db = cffex_vol()
+    meta = PRODUCT_META[prod]
+    multiplier = float(meta["multiplier"])
+    db = _resolve_vol_db(prod)
     conn = sqlite3.connect(f"file:{db}?mode=ro", uri=True)
     conn.row_factory = sqlite3.Row
     try:
@@ -219,16 +282,18 @@ def build_dollar_gamma(product: str, trade_date: Optional[str] = None) -> dict[s
                 "oi": oi,
             }
         )
-    agg = aggregate_rows(payload_rows)
+    agg = aggregate_rows(payload_rows, multiplier=multiplier)
     spot = float(pd.Series(forwards).median()) if forwards else None
     return {
         "product": prod,
+        "label": meta["label"],
         "trade_date": trade_date,
-        "multiplier": INDEX_MULTIPLIER,
+        "multiplier": multiplier,
         "convention": "gex_call_plus_put_minus",
-        "formula": "sign * γ * 100 * F^2 * 0.01 * OI",
+        "formula": f"sign * γ * {multiplier:g} * F^2 * 0.01 * OI",
         "note": "Calls positive, puts negative (dealer-style GEX). Unit is cash gamma for a 1% move.",
         "spot": spot,
         "n_quotes": len(payload_rows),
+        "products": list_products(),
         **agg,
     }

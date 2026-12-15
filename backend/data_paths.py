@@ -29,8 +29,10 @@ _BUNDLED_DIRS = [
 HOT_FILES = (
     "cffex_vol.sqlite",
     "cffex_option_oi.parquet",
+    "option_oi.parquet",
     "commodity_fut.sqlite",
     "commodity_vol_au.sqlite",
+    "commodity_vol_cu.sqlite",
     "commodity_vol_sc.sqlite",
     "commodity_vol_gc.sqlite",
     "commodity_vol_cl.sqlite",

@@ -1,8 +1,26 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { Bar, BarChart, CartesianGrid, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts';
+import {
+  Bar,
+  BarChart,
+  CartesianGrid,
+  Legend,
+  ResponsiveContainer,
+  Tooltip,
+  XAxis,
+  YAxis,
+} from 'recharts';
 import { DollarGammaResponse, fetchDollarGamma } from '../../services/api_v1';
 
 type Side = 'net' | 'call' | 'put';
+type DgProduct = 'HO' | 'IO' | 'MO' | 'AU' | 'CU';
+
+const PRODUCT_TABS: { id: DgProduct; label: string }[] = [
+  { id: 'HO', label: 'HO' },
+  { id: 'IO', label: 'IO' },
+  { id: 'MO', label: 'MO' },
+  { id: 'AU', label: 'AU 金' },
+  { id: 'CU', label: 'CU 铜' },
+];
 
 const fmt = (v: number) => {
   const a = Math.abs(v);
@@ -29,15 +47,21 @@ interface Props {
 }
 
 const DollarGammaView: React.FC<Props> = ({ product = 'IO', tradeDate }) => {
+  const initial = (['HO', 'IO', 'MO', 'AU', 'CU'].includes(product) ? product : 'IO') as DgProduct;
+  const [prod, setProd] = useState<DgProduct>(initial);
   const [data, setData] = useState<DollarGammaResponse | null>(null);
   const [err, setErr] = useState<string | null>(null);
   const [side, setSide] = useState<Side>('net');
   const [expiry, setExpiry] = useState<string>('all');
 
   useEffect(() => {
+    if (['HO', 'IO', 'MO', 'AU', 'CU'].includes(product)) setProd(product as DgProduct);
+  }, [product]);
+
+  useEffect(() => {
     const ac = new AbortController();
     setErr(null);
-    fetchDollarGamma(product, tradeDate || undefined, ac.signal)
+    fetchDollarGamma(prod, tradeDate || undefined, ac.signal)
       .then((d) => {
         setData(d);
         setExpiry('all');
@@ -48,7 +72,7 @@ const DollarGammaView: React.FC<Props> = ({ product = 'IO', tradeDate }) => {
         setErr(String(e));
       });
     return () => ac.abort();
-  }, [product, tradeDate]);
+  }, [prod, tradeDate]);
 
   const cellMap = useMemo(() => {
     const m = new Map<string, DollarGammaResponse['cells'][number]>();
@@ -58,21 +82,38 @@ const DollarGammaView: React.FC<Props> = ({ product = 'IO', tradeDate }) => {
 
   const maxAbs = useMemo(() => {
     let m = 0;
-    for (const c of data?.cells || []) m = Math.max(m, Math.abs(c[side]));
+    for (const c of data?.cells || []) {
+      if (side === 'net') {
+        m = Math.max(m, Math.abs(c.net), Math.abs(c.call), Math.abs(c.put));
+      } else {
+        m = Math.max(m, Math.abs(c[side]));
+      }
+    }
     return m || 1;
   }, [data, side]);
 
   const bars = useMemo(() => {
     if (!data) return [];
-    if (expiry === 'all') {
-      return data.by_strike.map((r) => ({ strike: r.strike, value: r[side] }));
-    }
-    return data.strikes
-      .map((k) => {
-        const c = cellMap.get(`${expiry}|${k}`);
-        return { strike: k, value: c ? c[side] : 0 };
-      })
-      .filter((r) => r.value !== 0);
+    const rows =
+      expiry === 'all'
+        ? data.by_strike.map((r) => ({
+            strike: r.strike,
+            value: r[side],
+            call: r.call,
+            put: r.put,
+            net: r.net,
+          }))
+        : data.strikes.map((k) => {
+            const c = cellMap.get(`${expiry}|${k}`);
+            return {
+              strike: k,
+              value: c ? c[side] : 0,
+              call: c?.call ?? 0,
+              put: c?.put ?? 0,
+              net: c?.net ?? 0,
+            };
+          });
+    return rows.filter((r) => r.value !== 0 || r.call !== 0 || r.put !== 0);
   }, [data, expiry, side, cellMap]);
 
   return (
@@ -80,13 +121,29 @@ const DollarGammaView: React.FC<Props> = ({ product = 'IO', tradeDate }) => {
       <div className="flex flex-wrap items-center justify-between gap-2">
         <h3 className="font-bold text-[#000066] text-sm">Dollar Gamma</h3>
         <div className="flex items-center gap-2 text-[10px]">
+          <div className="flex gap-1">
+            {PRODUCT_TABS.map((p) => (
+              <button
+                key={p.id}
+                type="button"
+                onClick={() => setProd(p.id)}
+                className={`px-2 py-1 font-bold rounded border ${
+                  prod === p.id
+                    ? 'bg-[#000066] text-white border-[#000066]'
+                    : 'bg-white text-slate-500 border-slate-200'
+                }`}
+              >
+                {p.label}
+              </button>
+            ))}
+          </div>
           {(['net', 'call', 'put'] as Side[]).map((s) => (
             <button
               key={s}
               type="button"
               onClick={() => setSide(s)}
               className={`px-2 py-1 font-bold rounded border ${
-                side === s ? 'bg-[#000066] text-white border-[#000066]' : 'bg-white text-slate-500 border-slate-200'
+                side === s ? 'bg-[#EAB308] text-[#000066] border-[#EAB308]' : 'bg-white text-slate-500 border-slate-200'
               }`}
             >
               {s === 'net' ? 'Net' : s === 'call' ? 'Call' : 'Put'}
@@ -105,12 +162,12 @@ const DollarGammaView: React.FC<Props> = ({ product = 'IO', tradeDate }) => {
             ))}
           </select>
           <span className="text-slate-400 font-mono">
-            {data?.trade_date || '—'} · F {data?.spot?.toFixed?.(0) ?? '—'}
+            {data?.trade_date || '—'} · F {data?.spot?.toFixed?.(prod === 'AU' ? 2 : 0) ?? '—'}
           </span>
         </div>
       </div>
       <p className="text-[9px] text-slate-400">
-        {data?.formula || 'sign * γ * 100 * F² * 0.01 * OI'} · 认购为正、认沽为负（GEX）。单位是 1% 波动的 cash gamma。
+        {data?.formula || 'sign * γ * m * F² * 0.01 * OI'} · Net 时半透明叠 Call（蓝）/ Put（红）。认购为正、认沽为负。
         {data ? ` 用了 ${data.n_used} 张，缺 IV ${data.n_skipped_no_iv}，缺 OI ${data.n_skipped_no_oi}。` : ''}
       </p>
       {err && <div className="text-xs text-red-600">{err}</div>}
@@ -120,8 +177,20 @@ const DollarGammaView: React.FC<Props> = ({ product = 'IO', tradeDate }) => {
             <CartesianGrid strokeDasharray="3 3" stroke="#e2e8f0" />
             <XAxis dataKey="strike" tick={{ fontSize: 9 }} interval="preserveStartEnd" />
             <YAxis tick={{ fontSize: 9 }} tickFormatter={fmt} width={56} />
-            <Tooltip formatter={(v: number) => fmt(Number(v))} labelFormatter={(l) => `K ${l}`} />
-            <Bar dataKey="value" fill="#000066" />
+            <Tooltip
+              formatter={(v: number, name: string) => [fmt(Number(v)), name]}
+              labelFormatter={(l) => `K ${l}`}
+            />
+            {side === 'net' ? (
+              <>
+                <Legend wrapperStyle={{ fontSize: 10 }} />
+                <Bar dataKey="call" name="Call" fill="#3b82f6" fillOpacity={0.35} />
+                <Bar dataKey="put" name="Put" fill="#ef4444" fillOpacity={0.35} />
+                <Bar dataKey="net" name="Net" fill="#000066" fillOpacity={0.92} />
+              </>
+            ) : (
+              <Bar dataKey="value" fill={side === 'call' ? '#3b82f6' : '#ef4444'} />
+            )}
           </BarChart>
         </ResponsiveContainer>
       </div>

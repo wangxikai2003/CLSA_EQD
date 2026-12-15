@@ -449,9 +449,16 @@ def tquote(
     }
 
 
+@router.get("/dollar-gamma/products")
+def dollar_gamma_products():
+    from engine.dollar_gamma import list_products
+
+    return {"products": list_products()}
+
+
 @router.get("/dollar-gamma")
 def dollar_gamma(
-    product: str = Query("IO", description="HO|IO|MO"),
+    product: str = Query("IO", description="HO|IO|MO|AU|CU"),
     date: Optional[str] = Query(None, description="YYYY-MM-DD; default latest option_iv date"),
 ):
     """Strike × expiry dollar gamma. Calls positive, puts negative (GEX)."""
