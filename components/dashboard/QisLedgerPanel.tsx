@@ -9,6 +9,7 @@ import {
   QisLedgerRow,
   QisVolRvParams,
 } from '../../services/api_v1';
+import { LedgerFormulaPanel, LedgerGreeksCharts } from './QisLedgerGreeksViz';
 
 const ROLES = [
   { id: 'all', label: '全部' },
@@ -425,6 +426,9 @@ const QisLedgerPanel: React.FC<{
         <div className="font-bold tabular-nums text-[#000066]">
           {ratio == null || !Number.isFinite(ratio) ? '—' : `${(ratio * 100).toFixed(2)}%`}
         </div>
+        <div className="text-slate-400 tabular-nums">
+          期权空 {money(summary.option_short_margin)} · 期货 {money(summary.futures_margin)}
+        </div>
         <div className="text-slate-400">
           {summary.margin_note || (view === 'aggregate' ? '比例是期末日，不是全周期累计' : '费用未计入台账')}
         </div>
@@ -448,6 +452,12 @@ const QisLedgerPanel: React.FC<{
       {err && <div className="text-[11px] text-rose-700 mb-2">{err}</div>}
       {toolbar}
       {strip}
+      {view === 'day' && !loading && (
+        <>
+          <LedgerFormulaPanel rows={filtered} summary={summary} params={params} />
+          <LedgerGreeksCharts rows={filtered} />
+        </>
+      )}
       <div className="overflow-x-auto">
         <LedgerTable
           rows={filtered}
@@ -462,7 +472,7 @@ const QisLedgerPanel: React.FC<{
         )}
       </div>
       <p className="text-[9px] text-slate-400 mt-2">
-        按 (日期, 合约) 记账。持有盈亏是昨仓盯市，交易盈亏是当日成交相对收盘。费用和滑点不在这张表里。股指期权保证金按中金所卖方公式估算，商品期权不套用。
+        按 (日期, 合约) 记账。持有盈亏是昨仓盯市，交易盈亏是当日成交相对收盘。费用和滑点不在这张表里。股指期权保证金按中金所卖方公式估算，商品期权不套用。单日视图可筛近/远月与 Call/Put 看 Greeks 分布；公式面板展开可见算法与当日参数。
       </p>
 
       {drawer && createPortal(
@@ -489,6 +499,16 @@ const QisLedgerPanel: React.FC<{
               {strip}
             </div>
             <div className="min-h-0 flex-1 overflow-auto px-4 pb-4">
+              {view === 'day' && (
+                <>
+                  <LedgerFormulaPanel
+                    rows={focus ? filtered.filter((r) => r.ticker === focus) : filtered}
+                    summary={summary}
+                    params={params}
+                  />
+                  {!focus && <LedgerGreeksCharts rows={filtered} />}
+                </>
+              )}
               <LedgerTable
                 rows={focus ? filtered.filter((r) => r.ticker === focus) : filtered}
                 blotter={data?.blotter || []}

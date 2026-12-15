@@ -704,6 +704,7 @@ export interface QisLedgerRow {
   strike?: number | null;
   cp?: string | null;
   expiry?: string | null;
+  spot?: number | null;
   trade_days?: number | null;
 }
 
