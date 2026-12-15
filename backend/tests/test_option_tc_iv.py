@@ -7,13 +7,14 @@ import pandas as pd
 import pytest
 
 from engine.option_tc_iv import (
-    DEFAULT_FIX_TC,
+    SPEC_FIX_TC,
     black76_price_dual,
     black76_vega_dual,
     discounted_intrinsic,
     implied_forward_pcp,
     invert_iv_newton,
     option_level,
+    option_tc_breakdown,
     option_tc_cny,
     option_tc_points,
     resolve_forward,
@@ -65,19 +66,35 @@ def test_buy_sell_tc_symmetric_signs():
     iv = 0.20
     level = black76_price_dual(F, K, days, iv, r, cp)
     buy = option_tc_points(
-        side="buy", level=level, iv=iv, F=F, K=K, days=days, r=r, cp=cp, fix_tc=DEFAULT_FIX_TC
+        side="buy", level=level, iv=iv, F=F, K=K, days=days, r=r, cp=cp, fix_tc=SPEC_FIX_TC
     )
     sell = option_tc_points(
-        side="sell", level=level, iv=iv, F=F, K=K, days=days, r=r, cp=cp, fix_tc=DEFAULT_FIX_TC
+        side="sell", level=level, iv=iv, F=F, K=K, days=days, r=r, cp=cp, fix_tc=SPEC_FIX_TC
     )
-    assert buy >= DEFAULT_FIX_TC - 1e-9
-    assert sell >= DEFAULT_FIX_TC - 1e-9
+    assert buy >= SPEC_FIX_TC - 1e-9
+    assert sell >= SPEC_FIX_TC - 1e-9
     # bumped model should sit above/below mid → TC at least fix_tc
     bump = vol_bump(iv)
     ask = black76_price_dual(F, K, days, iv + bump, r, cp)
     bid = black76_price_dual(F, K, days, max(iv - bump, 1e-8), r, cp)
-    assert buy == pytest.approx(ask - level + DEFAULT_FIX_TC, rel=1e-9)
-    assert sell == pytest.approx(level - bid + DEFAULT_FIX_TC, rel=1e-9)
+    assert buy == pytest.approx(ask - level + SPEC_FIX_TC, rel=1e-9)
+    assert sell == pytest.approx(level - bid + SPEC_FIX_TC, rel=1e-9)
+    br = option_tc_breakdown(
+        n_contracts=1,
+        side="buy",
+        level=level,
+        iv=iv,
+        F=F,
+        K=K,
+        days=days,
+        r=r,
+        cp=cp,
+        multiplier=100.0,
+        fix_tc=SPEC_FIX_TC,
+    )
+    assert br["total_cny"] == pytest.approx(buy * 100.0)
+    assert br["fix_tc_cny"] == pytest.approx(SPEC_FIX_TC * 100.0)
+    assert br["vol_bump_cny"] + br["fix_tc_cny"] == pytest.approx(br["total_cny"])
 
 
 def test_tc_cny_scales_with_multiplier():

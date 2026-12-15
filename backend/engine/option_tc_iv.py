@@ -29,13 +29,15 @@ from __future__ import annotations
 import math
 from dataclasses import dataclass
 from datetime import date, datetime
-from typing import Any, Mapping, Optional, Sequence, Tuple, Union
+from typing import Any, Dict, Mapping, Optional, Sequence, Tuple, Union
 
 import pandas as pd
 
 DateLike = Union[str, date, datetime, pd.Timestamp]
 
-DEFAULT_FIX_TC = 0.15
+# Spec example uses 0.15 pts; engine / API default is 0 (VST-167) until desk re-enables TC.
+SPEC_FIX_TC = 0.15
+DEFAULT_FIX_TC = 0.0
 DEFAULT_IV0 = 0.3
 DEFAULT_VEGA_FLOOR = 0.2
 DEFAULT_STEP_CAP = 0.2
@@ -259,6 +261,60 @@ def option_tc_points(
     return max(raw, 0.0)
 
 
+def option_tc_breakdown(
+    *,
+    n_contracts: float,
+    side: str,
+    level: float,
+    iv: float,
+    F: float,
+    K: float,
+    days: int,
+    r: float,
+    cp: str,
+    multiplier: float,
+    fix_tc: float = DEFAULT_FIX_TC,
+) -> Dict[str, float]:
+    """Split option TC into vol-bump spread vs fix_tc (CNY, always ≥ 0).
+
+    Buy:  spread = B76(IV+bump) − level
+    Sell: spread = level − B76(IV−bump)
+    ``vol_bump = max(0.5%, IV×3%)``.
+    Total points = max(spread + fix_tc, 0); CNY = points × |n| × multiplier.
+    """
+    side_u = (side or "buy").strip().lower()
+    bump = vol_bump(iv)
+    n_abs = abs(float(n_contracts))
+    m = float(multiplier)
+    fix_pts = max(float(fix_tc), 0.0)
+    if side_u in ("sell", "s", "short", "ask_hit", "close_long"):
+        model = black76_price_dual(F, K, days, max(float(iv) - bump, 1e-8), r, cp)
+        spread_pts = float(level) - model
+    else:
+        model = black76_price_dual(F, K, days, float(iv) + bump, r, cp)
+        spread_pts = model - float(level)
+    if not math.isfinite(spread_pts):
+        spread_pts = 0.0
+    total_pts = max(spread_pts + fix_pts, 0.0)
+    # Allocate: fix charged in full when total>0; residual to vol-bump (may be 0).
+    fix_cny = n_abs * fix_pts * m
+    total_cny = n_abs * total_pts * m
+    vol_cny = max(total_cny - fix_cny, 0.0)
+    if total_cny + 1e-12 < fix_cny:
+        # Floor wiped part of fix (pathological negative mid vs model).
+        fix_cny = total_cny
+        vol_cny = 0.0
+    return {
+        "vol_bump": float(bump),
+        "spread_pts": float(spread_pts),
+        "fix_pts": float(fix_pts),
+        "total_pts": float(total_pts),
+        "vol_bump_cny": float(vol_cny),
+        "fix_tc_cny": float(fix_cny),
+        "total_cny": float(total_cny),
+    }
+
+
 def option_tc_cny(
     *,
     n_contracts: float,
@@ -274,18 +330,21 @@ def option_tc_cny(
     fix_tc: float = DEFAULT_FIX_TC,
 ) -> float:
     """Absolute CNY cost for ``|n|`` contracts."""
-    pts = option_tc_points(
-        side=side,
-        level=level,
-        iv=iv,
-        F=F,
-        K=K,
-        days=days,
-        r=r,
-        cp=cp,
-        fix_tc=fix_tc,
+    return float(
+        option_tc_breakdown(
+            n_contracts=n_contracts,
+            side=side,
+            level=level,
+            iv=iv,
+            F=F,
+            K=K,
+            days=days,
+            r=r,
+            cp=cp,
+            multiplier=multiplier,
+            fix_tc=fix_tc,
+        )["total_cny"]
     )
-    return abs(float(n_contracts)) * pts * float(multiplier)
 
 
 def ym_from_expiry(expiry: DateLike) -> str:

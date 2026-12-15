@@ -216,8 +216,8 @@ def _ensure_vol_rv(
     futures_fee_pct: float,
     futures_slippage_pct: float,
     ablation: bool,
-    fix_tc: float = 0.15,
-    use_vol_bump_tc: bool = True,
+    fix_tc: float = 0.0,
+    use_vol_bump_tc: bool = False,
 ) -> Dict[str, Any]:
     from api.v1 import qis_results_store as qrs
     from engine.csi300_vol_rv_strategy import (
@@ -959,14 +959,14 @@ def backtest(
     futures_fee_pct: float = Query(0.0, ge=0.0, le=0.05),
     futures_slippage_pct: float = Query(0.0, ge=0.0, le=0.05),
     fix_tc: float = Query(
-        0.15,
+        0.0,
         ge=0.0,
         le=50.0,
-        description="Vol RV option fixed TC in quote points (× multiplier → CNY)",
+        description="Vol RV option fixed TC in quote points (× multiplier → CNY); default 0",
     ),
     use_vol_bump_tc: bool = Query(
-        True,
-        description="Vol RV: B76(IV±vol_bump) vs level + fix_tc (VST-165)",
+        False,
+        description="Vol RV: B76(IV±vol_bump) vs level + fix_tc (default off, VST-167)",
     ),
     ablation: bool = Query(True, description="Return step1/2/3 ablation NAV paths"),
     # QIS Basket
@@ -1686,8 +1686,8 @@ def download_ledger(
     option_slippage_pct: float = Query(0.0, ge=0.0, le=0.05),
     futures_fee_pct: float = Query(0.0, ge=0.0, le=0.05),
     futures_slippage_pct: float = Query(0.0, ge=0.0, le=0.05),
-    fix_tc: float = Query(0.15, ge=0.0, le=50.0),
-    use_vol_bump_tc: bool = Query(True),
+    fix_tc: float = Query(0.0, ge=0.0, le=50.0),
+    use_vol_bump_tc: bool = Query(False),
     hom_rebalance: str = Query("daily"),
     hom_preset: str = Query("S1"),
     hom_inventory_mode: str = Query("overlapping"),
@@ -1917,8 +1917,8 @@ def download_holdings(
     option_slippage_pct: float = Query(0.0, ge=0.0, le=0.05),
     futures_fee_pct: float = Query(0.0, ge=0.0, le=0.05),
     futures_slippage_pct: float = Query(0.0, ge=0.0, le=0.05),
-    fix_tc: float = Query(0.15, ge=0.0, le=50.0),
-    use_vol_bump_tc: bool = Query(True),
+    fix_tc: float = Query(0.0, ge=0.0, le=50.0),
+    use_vol_bump_tc: bool = Query(False),
 ):
     """Concrete holdings ledger (date/contract/dir/qty/price) for calendar-vol or Vol RV."""
     if strategy_id == "csi300_vol_rv":

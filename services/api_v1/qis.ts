@@ -153,6 +153,14 @@ export interface QisVolRvAttribution {
   long_option_pnl: number[];
   futures_hedge_pnl: number[];
   transaction_cost: number[];
+  /** Option vol-bump half-spread TC (CNY ≥ 0). */
+  cost_option_vol_bump?: number[];
+  /** Option fixed TC points × multiplier (CNY ≥ 0). */
+  cost_option_fix_tc?: number[];
+  /** Option fee+slippage % of notional (CNY ≥ 0). */
+  cost_option_pct?: number[];
+  /** Futures hedge fee+slippage (CNY ≥ 0). */
+  cost_futures?: number[];
   net_pnl: number[];
 }
 
@@ -186,6 +194,10 @@ export interface QisVolRvParams {
   option_slippage_pct?: number;
   futures_fee_pct?: number;
   futures_slippage_pct?: number;
+  /** Quote points; default 0 (VST-167). */
+  fix_tc?: number;
+  /** B76(IV±bump) TC; default false (VST-167). */
+  use_vol_bump_tc?: boolean;
   ablation?: boolean;
 }
 
@@ -515,6 +527,10 @@ export interface QisBacktestResponse {
     final_nav: number;
     final_nav_multiple: number;
     total_cost: number;
+    total_cost_option_vol_bump?: number;
+    total_cost_option_fix_tc?: number;
+    total_cost_option_pct?: number;
+    total_cost_futures?: number;
     total_pnl?: number;
     first_open?: string;
   };
@@ -643,6 +659,10 @@ export function fetchQisBacktest(
     if (volRv.futures_fee_pct != null) q.set('futures_fee_pct', String(volRv.futures_fee_pct));
     if (volRv.futures_slippage_pct != null) {
       q.set('futures_slippage_pct', String(volRv.futures_slippage_pct));
+    }
+    if (volRv.fix_tc != null) q.set('fix_tc', String(volRv.fix_tc));
+    if (volRv.use_vol_bump_tc != null) {
+      q.set('use_vol_bump_tc', volRv.use_vol_bump_tc ? 'true' : 'false');
     }
     if (volRv.ablation != null) q.set('ablation', volRv.ablation ? 'true' : 'false');
   }

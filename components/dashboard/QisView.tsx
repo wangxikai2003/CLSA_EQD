@@ -267,6 +267,10 @@ const VOL_RV_CHART = {
   long: '#16A34A',
   fut: '#2563EB',
   cost: '#A16207',
+  costVolBump: '#C2410C',
+  costFix: '#B45309',
+  costPct: '#CA8A04',
+  costFut: '#78716C',
   net: '#000066',
 };
 
@@ -1388,6 +1392,10 @@ const QisView: React.FC = () => {
       long: a.long_option_pnl[i] ?? 0,
       fut: a.futures_hedge_pnl[i] ?? 0,
       cost: -(a.transaction_cost[i] ?? 0),
+      costVolBump: -(a.cost_option_vol_bump?.[i] ?? 0),
+      costFix: -(a.cost_option_fix_tc?.[i] ?? 0),
+      costPct: -(a.cost_option_pct?.[i] ?? 0),
+      costFutures: -(a.cost_futures?.[i] ?? 0),
       net: a.net_pnl[i] ?? 0,
     }));
   }, [data]);
@@ -1398,12 +1406,20 @@ const QisView: React.FC = () => {
     let cLong = 0;
     let cFut = 0;
     let cCost = 0;
+    let cVol = 0;
+    let cFix = 0;
+    let cPct = 0;
+    let cFutCost = 0;
     let cNet = 0;
     return volRvDailyAttrChart.map((r) => {
       cShort += r.short;
       cLong += r.long;
       cFut += r.fut;
       cCost += r.cost;
+      cVol += r.costVolBump;
+      cFix += r.costFix;
+      cPct += r.costPct;
+      cFutCost += r.costFutures;
       cNet += r.net;
       return {
         d: r.d,
@@ -1411,10 +1427,28 @@ const QisView: React.FC = () => {
         long: cLong,
         fut: cFut,
         cost: cCost,
+        costVolBump: cVol,
+        costFix: cFix,
+        costPct: cPct,
+        costFutures: cFutCost,
         net: cNet,
       };
     });
   }, [volRvDailyAttrChart]);
+
+  const volRvCostTotals = useMemo(() => {
+    const s = data?.summary;
+    if (!s) return null;
+    return {
+      total: s.total_cost ?? 0,
+      volBump: s.total_cost_option_vol_bump ?? 0,
+      fixTc: s.total_cost_option_fix_tc ?? 0,
+      pct: s.total_cost_option_pct ?? 0,
+      futures: s.total_cost_futures ?? 0,
+      useVolBump: Boolean(data?.params?.use_vol_bump_tc),
+      fixTcPts: Number(data?.params?.fix_tc ?? 0),
+    };
+  }, [data]);
 
   const isCalVol = strategyId.startsWith('equity_3_6_calendar_vol_');
   const isVolRv = strategyId === 'csi300_vol_rv';
@@ -3482,6 +3516,48 @@ const QisView: React.FC = () => {
 
           {isVolRv && volRvCumAttrChart.length > 0 && (
             <>
+              {volRvCostTotals && (
+                <div className="bg-white rounded-lg border border-slate-200 p-4 overflow-x-auto">
+                  <h3 className="font-bold text-[#000066] text-sm mb-2">Transaction Cost 分解</h3>
+                  <p className="text-[10px] text-slate-500 mb-3">
+                    默认关闭：use_vol_bump_tc=
+                    {volRvCostTotals.useVolBump ? 'true' : 'false'}，fix_tc=
+                    {volRvCostTotals.fixTcPts} pt。开启后：买{' '}
+                    <span className="font-mono">B76(IV+bump)−level+fix_tc</span>；卖{' '}
+                    <span className="font-mono">level−B76(IV−bump)+fix_tc</span>
+                    ；bump=max(0.5%, IV×3%)；点数×乘数→CNY。
+                  </p>
+                  <table className="w-full text-xs">
+                    <thead>
+                      <tr className="text-left text-slate-500 border-b border-slate-200">
+                        <th className="py-2 pr-3 font-bold">合计 Cost</th>
+                        <th className="py-2 pr-3 font-bold">Vol bump</th>
+                        <th className="py-2 pr-3 font-bold">Fix TC</th>
+                        <th className="py-2 pr-3 font-bold">期权 % fee/slip</th>
+                        <th className="py-2 font-bold">期货 fee/slip</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      <tr className="text-[#000066]">
+                        <td className="py-2 pr-3 tabular-nums font-bold">{fmtMoney(volRvCostTotals.total)}</td>
+                        <td className="py-2 pr-3 tabular-nums" style={{ color: VOL_RV_CHART.costVolBump }}>
+                          {fmtMoney(volRvCostTotals.volBump)}
+                        </td>
+                        <td className="py-2 pr-3 tabular-nums" style={{ color: VOL_RV_CHART.costFix }}>
+                          {fmtMoney(volRvCostTotals.fixTc)}
+                        </td>
+                        <td className="py-2 pr-3 tabular-nums" style={{ color: VOL_RV_CHART.costPct }}>
+                          {fmtMoney(volRvCostTotals.pct)}
+                        </td>
+                        <td className="py-2 tabular-nums" style={{ color: VOL_RV_CHART.costFut }}>
+                          {fmtMoney(volRvCostTotals.futures)}
+                        </td>
+                      </tr>
+                    </tbody>
+                  </table>
+                </div>
+              )}
+
               <div className="bg-white rounded-lg border border-slate-200 p-4">
                 <h3 className="font-bold text-[#000066] text-sm mb-3">Cumulative PnL Attribution</h3>
                 <ChartZoomFrame
@@ -3516,12 +3592,46 @@ const QisView: React.FC = () => {
                 </p>
               </div>
 
+              <div className="bg-white rounded-lg border border-slate-200 p-4">
+                <h3 className="font-bold text-[#000066] text-sm mb-3">Cumulative Cost 分解</h3>
+                <ChartZoomFrame
+                  data={volRvCumAttrChart}
+                  yKeys={['costVolBump', 'costFix', 'costPct', 'costFutures', 'cost']}
+                  recalcMode="zero"
+                  height={260}
+                >
+                  {(win) => (
+                    <ResponsiveContainer width="100%" height="100%">
+                      <LineChart data={win.data}>
+                        <CartesianGrid strokeDasharray="3 3" stroke="#e2e8f0" />
+                        <XAxis dataKey="d" tick={{ fontSize: 9 }} minTickGap={40} />
+                        <YAxis
+                          tick={{ fontSize: 10 }}
+                          domain={win.yDomain ?? ['auto', 'auto']}
+                          allowDataOverflow={!!win.yDomain}
+                        />
+                        <Tooltip contentStyle={{ fontSize: 11 }} formatter={(v: number) => fmtMoney(v)} />
+                        <Legend wrapperStyle={{ fontSize: 10 }} />
+                        <Line type="monotone" dataKey="costVolBump" name="−Vol bump" stroke={VOL_RV_CHART.costVolBump} dot={false} strokeWidth={1.5} />
+                        <Line type="monotone" dataKey="costFix" name="−Fix TC" stroke={VOL_RV_CHART.costFix} dot={false} strokeWidth={1.5} />
+                        <Line type="monotone" dataKey="costPct" name="−Opt % fee" stroke={VOL_RV_CHART.costPct} dot={false} strokeWidth={1.5} />
+                        <Line type="monotone" dataKey="costFutures" name="−Fut fee" stroke={VOL_RV_CHART.costFut} dot={false} strokeWidth={1.5} />
+                        <Line type="monotone" dataKey="cost" name="−Cost total" stroke={VOL_RV_CHART.cost} dot={false} strokeWidth={2} />
+                      </LineChart>
+                    </ResponsiveContainer>
+                  )}
+                </ChartZoomFrame>
+                <p className="text-[9px] text-slate-400 mt-1">
+                  成本分项累积（负号表示从 NAV 扣除）。默认全 0；开启 vol-bump TC 后才有 Vol bump / Fix TC。
+                </p>
+              </div>
+
               {volRvDailyAttrChart.length > 0 && (
                 <div className="bg-white rounded-lg border border-slate-200 p-4">
                   <h3 className="font-bold text-[#000066] text-sm mb-3">Daily PnL Attribution</h3>
                   <ChartZoomFrame
                     data={volRvDailyAttrChart}
-                    yKeys={['short', 'long', 'fut', 'cost']}
+                    yKeys={['short', 'long', 'fut', 'costVolBump', 'costFix', 'costPct', 'costFutures']}
                     recalcMode="none"
                     height={280}
                   >
@@ -3536,13 +3646,16 @@ const QisView: React.FC = () => {
                           <Bar dataKey="short" name="Short opt" stackId="a" fill={VOL_RV_CHART.short} maxBarSize={6} />
                           <Bar dataKey="long" name="Long opt" stackId="a" fill={VOL_RV_CHART.long} maxBarSize={6} />
                           <Bar dataKey="fut" name="Futures hedge" stackId="a" fill={VOL_RV_CHART.fut} maxBarSize={6} />
-                          <Bar dataKey="cost" name="−Cost" stackId="a" fill={VOL_RV_CHART.cost} maxBarSize={6} />
+                          <Bar dataKey="costVolBump" name="−Vol bump" stackId="a" fill={VOL_RV_CHART.costVolBump} maxBarSize={6} />
+                          <Bar dataKey="costFix" name="−Fix TC" stackId="a" fill={VOL_RV_CHART.costFix} maxBarSize={6} />
+                          <Bar dataKey="costPct" name="−Opt %" stackId="a" fill={VOL_RV_CHART.costPct} maxBarSize={6} />
+                          <Bar dataKey="costFutures" name="−Fut fee" stackId="a" fill={VOL_RV_CHART.costFut} maxBarSize={6} />
                         </BarChart>
                       </ResponsiveContainer>
                     )}
                   </ChartZoomFrame>
                   <p className="text-[9px] text-slate-400 mt-1">
-                    日度（非累积）归因柱：short/long 期权 + 期货对冲 − 成本。贴边滑条可缩放/平移。
+                    日度归因柱：期权/期货 PnL 与成本分项分开堆叠。贴边滑条可缩放/平移。
                   </p>
                 </div>
               )}

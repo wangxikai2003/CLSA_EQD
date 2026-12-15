@@ -33,7 +33,7 @@ from engine.ledger_aggregator import build_position_ledger, option_intrinsic, po
 from engine.option_tc_iv import (
     DEFAULT_FIX_TC,
     calendar_days,
-    option_tc_cny,
+    option_tc_breakdown,
 )
 
 try:
@@ -459,10 +459,10 @@ def vol_rv_cache_sig(
     # bm: both | short_only | long_only book composition.
     # ss: short_only ATM shape strangle|call|put.
     # rg4: dual-track Δ (hedge-pt + cash-1% basis); pure cash Γ=γ·F²·0.01; ν=1vol; Θ=1D.
-    # tc1: option TC = vol_bump ± B76 + fix_tc points (VST-165).
+    # tc0: default option TC off (fix_tc=0, use_vol_bump_tc=false); VST-167.
     return (
         f"u{u}|tilt_{t}|bm_{bm}|ss_{ss}|d{d}|th{th}|{hm}|"
-        f"L{lam:.2f}_{lo:.2f}_{hi:.2f}|led1|fr1|rg4|tc1"
+        f"L{lam:.2f}_{lo:.2f}_{hi:.2f}|led1|fr1|rg4|tc0"
     )
 
 
@@ -860,7 +860,7 @@ class Csi300VolRvEngine:
         futures_fee_pct: float = 0.0,
         futures_slippage_pct: float = 0.0,
         fix_tc: float = DEFAULT_FIX_TC,
-        use_vol_bump_tc: bool = True,
+        use_vol_bump_tc: bool = False,
         run_ablation: bool = True,
         start_date: Optional[str] = None,
         end_date: Optional[str] = None,
@@ -1088,13 +1088,21 @@ class Csi300VolRvEngine:
         """Legacy % of notional (fee+slippage). Prefer ``_option_leg_trade_cost``."""
         return abs(notional_cny) * (self.option_fee_pct + self.option_slippage_pct)
 
-    def _option_leg_trade_cost(self, pos: "LegPos", side: str, trade_date: str) -> float:
-        """Option TC in CNY: vol-bump Black-76 ± level + fix_tc, optional % add-on."""
+    def _option_leg_trade_cost_parts(
+        self, pos: "LegPos", side: str, trade_date: str
+    ) -> Dict[str, float]:
+        """Option TC parts in CNY: vol_bump / fix_tc / pct fee+slippage."""
         pct = self.option_fee_pct + self.option_slippage_pct
         notional = abs(float(pos.n)) * float(pos.mid) * float(self.m_opt)
         legacy = abs(notional) * pct if pct > 0 else 0.0
+        out = {
+            "vol_bump_cny": 0.0,
+            "fix_tc_cny": 0.0,
+            "pct_cny": float(legacy),
+            "total_cny": float(legacy),
+        }
         if not self.use_vol_bump_tc:
-            return legacy
+            return out
         iv = float(pos.iv)
         F = float(pos.forward)
         level = float(pos.mid)
@@ -1106,11 +1114,12 @@ class Csi300VolRvEngine:
             and math.isfinite(level)
             and level > 0
         ):
-            return legacy if legacy > 0 else abs(float(self.fix_tc)) * abs(float(pos.n)) * float(
-                self.m_opt
-            )
+            fix_only = abs(float(self.fix_tc)) * abs(float(pos.n)) * float(self.m_opt)
+            out["fix_tc_cny"] = float(fix_only)
+            out["total_cny"] = float(fix_only + legacy)
+            return out
         days = calendar_days(trade_date, pos.expiry)
-        bump_cny = option_tc_cny(
+        br = option_tc_breakdown(
             n_contracts=abs(float(pos.n)),
             side=side,
             level=level,
@@ -1123,7 +1132,14 @@ class Csi300VolRvEngine:
             multiplier=float(self.m_opt),
             fix_tc=float(self.fix_tc),
         )
-        return bump_cny + legacy
+        out["vol_bump_cny"] = float(br["vol_bump_cny"])
+        out["fix_tc_cny"] = float(br["fix_tc_cny"])
+        out["total_cny"] = float(br["total_cny"] + legacy)
+        return out
+
+    def _option_leg_trade_cost(self, pos: "LegPos", side: str, trade_date: str) -> float:
+        """Option TC in CNY (sum of vol-bump + fix_tc + optional % add-on)."""
+        return float(self._option_leg_trade_cost_parts(pos, side, trade_date)["total_cny"])
 
     @staticmethod
     def _trade_side_for_signed_n(n: float, *, closing: bool) -> str:
@@ -1810,6 +1826,7 @@ class Csi300VolRvEngine:
             day_fut = fut_by_day.get(d, pd.DataFrame())
             S = float(spot.loc[d]) if d in spot.index else float("nan")
             short_opt = long_opt = fut_pnl = cost = 0.0
+            cost_vol_bump = cost_fix_tc = cost_pct = cost_futures = 0.0
             g_delta = g_basis = g_gamma = g_theta = g_vega = g_resid = 0.0
             day_trades: List[Dict[str, Any]] = []
             prev_seeds: List[Dict[str, Any]] = []
@@ -1962,7 +1979,11 @@ class Csi300VolRvEngine:
                         self._emit_option_trades(day_trades, v, "CLOSE_ROLL", -1.0, d)
                     for p in v.legs:
                         side = self._trade_side_for_signed_n(p.n, closing=True)
-                        cost += self._option_leg_trade_cost(p, side, d)
+                        parts = self._option_leg_trade_cost_parts(p, side, d)
+                        cost_vol_bump += parts["vol_bump_cny"]
+                        cost_fix_tc += parts["fix_tc_cny"]
+                        cost_pct += parts["pct_cny"]
+                        cost += parts["total_cny"]
                     continue
                 kept.append(v)
             book.vintages = kept
@@ -2009,7 +2030,11 @@ class Csi300VolRvEngine:
                 open_cost = 0.0
                 for p in vin.legs:
                     side = self._trade_side_for_signed_n(p.n, closing=False)
-                    open_cost += self._option_leg_trade_cost(p, side, d)
+                    parts = self._option_leg_trade_cost_parts(p, side, d)
+                    cost_vol_bump += parts["vol_bump_cny"]
+                    cost_fix_tc += parts["fix_tc_cny"]
+                    cost_pct += parts["pct_cny"]
+                    open_cost += parts["total_cny"]
                 cost += open_cost
                 book.vintages.append(vin)
                 if record_holdings:
@@ -2067,9 +2092,13 @@ class Csi300VolRvEngine:
             d_s = t_s - book.fut_short
             d_l = t_l - book.fut_long
             if math.isfinite(px_s):
-                cost += self._fut_trade_cost(d_s, px_s)
+                fc = self._fut_trade_cost(d_s, px_s)
+                cost_futures += fc
+                cost += fc
             if math.isfinite(px_l):
-                cost += self._fut_trade_cost(d_l, px_l)
+                fc = self._fut_trade_cost(d_l, px_l)
+                cost_futures += fc
+                cost += fc
             if record_holdings:
                 prev_px = {
                     str(s["ticker"]): s.get("close")
@@ -2192,6 +2221,10 @@ class Csi300VolRvEngine:
                     "long_option_pnl": long_opt,
                     "futures_hedge_pnl": fut_pnl,
                     "transaction_cost": cost,
+                    "cost_option_vol_bump": cost_vol_bump,
+                    "cost_option_fix_tc": cost_fix_tc,
+                    "cost_option_pct": cost_pct,
+                    "cost_futures": cost_futures,
                     "net_pnl": net_pnl,
                     "position": 1 if book.vintages else 0,
                     "n_vintages": len(book.vintages),
@@ -2330,6 +2363,18 @@ class Csi300VolRvEngine:
             "final_nav": round(float(perf[-1]["nav"]), 2),
             "final_nav_multiple": round(float(perf[-1]["nav"]) / base_nav, 6),
             "total_cost": round(sum(float(r["transaction_cost"]) for r in perf), 2),
+            "total_cost_option_vol_bump": round(
+                sum(float(r.get("cost_option_vol_bump") or 0.0) for r in perf), 2
+            ),
+            "total_cost_option_fix_tc": round(
+                sum(float(r.get("cost_option_fix_tc") or 0.0) for r in perf), 2
+            ),
+            "total_cost_option_pct": round(
+                sum(float(r.get("cost_option_pct") or 0.0) for r in perf), 2
+            ),
+            "total_cost_futures": round(
+                sum(float(r.get("cost_futures") or 0.0) for r in perf), 2
+            ),
             "total_pnl": round(float(perf[-1]["nav"]) - base_nav, 2),
             "first_open": rows[first_open_i]["d"],
             "mean_leverage": None
@@ -2476,7 +2521,7 @@ class Csi300VolRvEngine:
                 "vol_bump_rule": "max(0.5%, IV*3%)",
                 "option_tc": (
                     "buy: B76(IV+bump)-level+fix_tc; sell: level-B76(IV-bump)+fix_tc "
-                    "(points × multiplier → CNY)"
+                    "(points × multiplier → CNY); default off (VST-167)"
                 ),
                 "tenor_pair": self.cache_tenor,
                 "side_mode": CACHE_SIDE,
@@ -2512,6 +2557,10 @@ class Csi300VolRvEngine:
                 "long_option_pnl": _series("long_option_pnl"),
                 "futures_hedge_pnl": _series("futures_hedge_pnl"),
                 "transaction_cost": _series("transaction_cost"),
+                "cost_option_vol_bump": _series("cost_option_vol_bump"),
+                "cost_option_fix_tc": _series("cost_option_fix_tc"),
+                "cost_option_pct": _series("cost_option_pct"),
+                "cost_futures": _series("cost_futures"),
                 "net_pnl": _series("net_pnl"),
             },
             "pnl_decomposition": {
