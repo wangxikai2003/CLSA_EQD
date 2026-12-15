@@ -216,6 +216,8 @@ def _ensure_vol_rv(
     futures_fee_pct: float,
     futures_slippage_pct: float,
     ablation: bool,
+    fix_tc: float = 0.15,
+    use_vol_bump_tc: bool = True,
 ) -> Dict[str, Any]:
     from api.v1 import qis_results_store as qrs
     from engine.csi300_vol_rv_strategy import (
@@ -269,6 +271,8 @@ def _ensure_vol_rv(
         round(float(option_slippage_pct), 6),
         round(float(futures_fee_pct), 6),
         round(float(futures_slippage_pct), 6),
+        round(float(fix_tc), 6),
+        bool(use_vol_bump_tc),
     )
     if not refresh:
         hit = qrs.get_cached(
@@ -312,6 +316,8 @@ def _ensure_vol_rv(
             option_slippage_pct=option_slippage_pct,
             futures_fee_pct=futures_fee_pct,
             futures_slippage_pct=futures_slippage_pct,
+            fix_tc=fix_tc,
+            use_vol_bump_tc=use_vol_bump_tc,
             run_ablation=bool(ablation),
         )
     except FileNotFoundError as e:
@@ -952,6 +958,16 @@ def backtest(
     option_slippage_pct: float = Query(0.0, ge=0.0, le=0.05),
     futures_fee_pct: float = Query(0.0, ge=0.0, le=0.05),
     futures_slippage_pct: float = Query(0.0, ge=0.0, le=0.05),
+    fix_tc: float = Query(
+        0.15,
+        ge=0.0,
+        le=50.0,
+        description="Vol RV option fixed TC in quote points (× multiplier → CNY)",
+    ),
+    use_vol_bump_tc: bool = Query(
+        True,
+        description="Vol RV: B76(IV±vol_bump) vs level + fix_tc (VST-165)",
+    ),
     ablation: bool = Query(True, description="Return step1/2/3 ablation NAV paths"),
     # QIS Basket
     basket_method: str = Query(
@@ -1228,6 +1244,8 @@ def backtest(
             futures_fee_pct=futures_fee_pct,
             futures_slippage_pct=futures_slippage_pct,
             ablation=bool(ablation),
+            fix_tc=fix_tc,
+            use_vol_bump_tc=use_vol_bump_tc,
         )
 
     if strategy_id == "cross_calendar_carry":
@@ -1668,6 +1686,8 @@ def download_ledger(
     option_slippage_pct: float = Query(0.0, ge=0.0, le=0.05),
     futures_fee_pct: float = Query(0.0, ge=0.0, le=0.05),
     futures_slippage_pct: float = Query(0.0, ge=0.0, le=0.05),
+    fix_tc: float = Query(0.15, ge=0.0, le=50.0),
+    use_vol_bump_tc: bool = Query(True),
     hom_rebalance: str = Query("daily"),
     hom_preset: str = Query("S1"),
     hom_inventory_mode: str = Query("overlapping"),
@@ -1739,6 +1759,8 @@ def download_ledger(
             book_mode=book_mode,
             short_structure=short_structure,
             option_fee_pct=option_fee_pct,
+            fix_tc=fix_tc,
+            use_vol_bump_tc=use_vol_bump_tc,
             option_slippage_pct=option_slippage_pct,
             futures_fee_pct=futures_fee_pct,
             futures_slippage_pct=futures_slippage_pct,
@@ -1895,6 +1917,8 @@ def download_holdings(
     option_slippage_pct: float = Query(0.0, ge=0.0, le=0.05),
     futures_fee_pct: float = Query(0.0, ge=0.0, le=0.05),
     futures_slippage_pct: float = Query(0.0, ge=0.0, le=0.05),
+    fix_tc: float = Query(0.15, ge=0.0, le=50.0),
+    use_vol_bump_tc: bool = Query(True),
 ):
     """Concrete holdings ledger (date/contract/dir/qty/price) for calendar-vol or Vol RV."""
     if strategy_id == "csi300_vol_rv":
@@ -1916,6 +1940,8 @@ def download_holdings(
             option_slippage_pct=option_slippage_pct,
             futures_fee_pct=futures_fee_pct,
             futures_slippage_pct=futures_slippage_pct,
+            fix_tc=fix_tc,
+            use_vol_bump_tc=use_vol_bump_tc,
             run_ablation=False,
         )
         try:

@@ -30,6 +30,11 @@ from engine.hedgers import (
     get_hedger,
 )
 from engine.ledger_aggregator import build_position_ledger, option_intrinsic, portfolio_pnl_by_day
+from engine.option_tc_iv import (
+    DEFAULT_FIX_TC,
+    calendar_days,
+    option_tc_cny,
+)
 
 try:
     from data_paths import cffex_vol as _dp_cffex
@@ -454,9 +459,10 @@ def vol_rv_cache_sig(
     # bm: both | short_only | long_only book composition.
     # ss: short_only ATM shape strangle|call|put.
     # rg4: dual-track Δ (hedge-pt + cash-1% basis); pure cash Γ=γ·F²·0.01; ν=1vol; Θ=1D.
+    # tc1: option TC = vol_bump ± B76 + fix_tc points (VST-165).
     return (
         f"u{u}|tilt_{t}|bm_{bm}|ss_{ss}|d{d}|th{th}|{hm}|"
-        f"L{lam:.2f}_{lo:.2f}_{hi:.2f}|led1|fr1|rg4"
+        f"L{lam:.2f}_{lo:.2f}_{hi:.2f}|led1|fr1|rg4|tc1"
     )
 
 
@@ -853,6 +859,8 @@ class Csi300VolRvEngine:
         option_slippage_pct: float = 0.0,
         futures_fee_pct: float = 0.0,
         futures_slippage_pct: float = 0.0,
+        fix_tc: float = DEFAULT_FIX_TC,
+        use_vol_bump_tc: bool = True,
         run_ablation: bool = True,
         start_date: Optional[str] = None,
         end_date: Optional[str] = None,
@@ -881,6 +889,8 @@ class Csi300VolRvEngine:
         self.option_slippage_pct = float(option_slippage_pct)
         self.futures_fee_pct = float(futures_fee_pct)
         self.futures_slippage_pct = float(futures_slippage_pct)
+        self.fix_tc = float(fix_tc)
+        self.use_vol_bump_tc = bool(use_vol_bump_tc)
         self.run_ablation = bool(run_ablation)
         self.start_date = str(start_date)[:10] if start_date else None
         self.end_date = str(end_date)[:10] if end_date else None
@@ -1075,7 +1085,51 @@ class Csi300VolRvEngine:
         return mid, iv, g
 
     def _option_trade_cost(self, notional_cny: float) -> float:
+        """Legacy % of notional (fee+slippage). Prefer ``_option_leg_trade_cost``."""
         return abs(notional_cny) * (self.option_fee_pct + self.option_slippage_pct)
+
+    def _option_leg_trade_cost(self, pos: "LegPos", side: str, trade_date: str) -> float:
+        """Option TC in CNY: vol-bump Black-76 ± level + fix_tc, optional % add-on."""
+        pct = self.option_fee_pct + self.option_slippage_pct
+        notional = abs(float(pos.n)) * float(pos.mid) * float(self.m_opt)
+        legacy = abs(notional) * pct if pct > 0 else 0.0
+        if not self.use_vol_bump_tc:
+            return legacy
+        iv = float(pos.iv)
+        F = float(pos.forward)
+        level = float(pos.mid)
+        if not (
+            math.isfinite(iv)
+            and iv > 0
+            and math.isfinite(F)
+            and F > 0
+            and math.isfinite(level)
+            and level > 0
+        ):
+            return legacy if legacy > 0 else abs(float(self.fix_tc)) * abs(float(pos.n)) * float(
+                self.m_opt
+            )
+        days = calendar_days(trade_date, pos.expiry)
+        bump_cny = option_tc_cny(
+            n_contracts=abs(float(pos.n)),
+            side=side,
+            level=level,
+            iv=iv,
+            F=F,
+            K=float(pos.strike),
+            days=days,
+            r=float(pos.r or 0.0),
+            cp=str(pos.cp),
+            multiplier=float(self.m_opt),
+            fix_tc=float(self.fix_tc),
+        )
+        return bump_cny + legacy
+
+    @staticmethod
+    def _trade_side_for_signed_n(n: float, *, closing: bool) -> str:
+        """Open: n>0 buy / n<0 sell. Close: reverse."""
+        buying = (float(n) > 0 and not closing) or (float(n) < 0 and closing)
+        return "buy" if buying else "sell"
 
     def _fut_trade_cost(self, n_contracts: float, price: float) -> float:
         notional = abs(n_contracts) * price * self.m_fut
@@ -1635,12 +1689,28 @@ class Csi300VolRvEngine:
             }
         total = float(nav.iloc[-1] / nav.iloc[0] - 1.0)
         years = n / 252.0
-        ann_ret = (1.0 + total) ** (1.0 / years) - 1.0 if years > 0 else float("nan")
+        # Negative ending NAV → complex from fractional power; treat as undefined.
+        base = 1.0 + total
+        if years > 0 and base > 0 and math.isfinite(base):
+            ann_ret = float(base ** (1.0 / years) - 1.0)
+        else:
+            ann_ret = float("nan")
         ann_vol = float(r.std(ddof=1) * math.sqrt(252)) if n > 1 else float("nan")
-        sharpe = float(ann_ret / ann_vol) if ann_vol and ann_vol > 0 else float("nan")
+        if (
+            math.isfinite(ann_ret)
+            and math.isfinite(ann_vol)
+            and ann_vol > 0
+        ):
+            sharpe = float(ann_ret / ann_vol)
+        else:
+            sharpe = float("nan")
         peak = nav.cummax()
         mdd = float((nav / peak - 1.0).min())
-        mdd_vol = float(abs(mdd) / ann_vol) if ann_vol and ann_vol > 0 else float("nan")
+        mdd_vol = (
+            float(abs(mdd) / ann_vol)
+            if math.isfinite(ann_vol) and ann_vol > 0 and math.isfinite(mdd)
+            else float("nan")
+        )
         nav_i = nav.copy()
         nav_i.index = pd.to_datetime(nav_i.index)
         try:
@@ -1891,9 +1961,8 @@ class Csi300VolRvEngine:
                     if record_holdings:
                         self._emit_option_trades(day_trades, v, "CLOSE_ROLL", -1.0, d)
                     for p in v.legs:
-                        notional = abs(p.n) * p.mid * self.m_opt
-                        c = self._option_trade_cost(notional)
-                        cost += c
+                        side = self._trade_side_for_signed_n(p.n, closing=True)
+                        cost += self._option_leg_trade_cost(p, side, d)
                     continue
                 kept.append(v)
             book.vintages = kept
@@ -1939,7 +2008,8 @@ class Csi300VolRvEngine:
             if vin is not None:
                 open_cost = 0.0
                 for p in vin.legs:
-                    open_cost += self._option_trade_cost(abs(p.n) * p.mid * self.m_opt)
+                    side = self._trade_side_for_signed_n(p.n, closing=False)
+                    open_cost += self._option_leg_trade_cost(p, side, d)
                 cost += open_cost
                 book.vintages.append(vin)
                 if record_holdings:
@@ -2401,6 +2471,13 @@ class Csi300VolRvEngine:
                 "option_slippage_pct": self.option_slippage_pct,
                 "futures_fee_pct": self.futures_fee_pct,
                 "futures_slippage_pct": self.futures_slippage_pct,
+                "fix_tc": self.fix_tc,
+                "use_vol_bump_tc": self.use_vol_bump_tc,
+                "vol_bump_rule": "max(0.5%, IV*3%)",
+                "option_tc": (
+                    "buy: B76(IV+bump)-level+fix_tc; sell: level-B76(IV-bump)+fix_tc "
+                    "(points × multiplier → CNY)"
+                ),
                 "tenor_pair": self.cache_tenor,
                 "side_mode": CACHE_SIDE,
                 "spread_mode": CACHE_SPREAD,
