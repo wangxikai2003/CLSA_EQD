@@ -14,7 +14,9 @@ import {
   QisAutocallStrategyType,
   QisAutocallUniverse,
   QisBacktestResponse,
+  QisCsvc300cBenchmark,
   QisHedgerMode,
+  QisMetrics,
   QisSideMode,
   QisSignalMode,
   QisSpreadMode,
@@ -469,6 +471,10 @@ const QisView: React.FC = () => {
     Partial<Record<VolRvCompareId, { d: string; nav: number }[]>>
   >({});
   const [volRvCompareStatus, setVolRvCompareStatus] = useState('');
+  /** Metrics table source: primary Vol RV vs Wind CSVC300C (aligned to strategy window). */
+  const [metricsSource, setMetricsSource] = useState<'primary' | 'csvc300c'>('primary');
+  const [csvcBench, setCsvcBench] = useState<QisCsvc300cBenchmark | null>(null);
+  const [csvcMetricsStatus, setCsvcMetricsStatus] = useState('');
 
   const applyVolTiltPreset = (tilt: QisVolRvTilt) => {
     const preset = VOL_RV_STYLE_PRESETS[tilt];
@@ -1005,7 +1011,14 @@ const QisView: React.FC = () => {
       presets.map(async (p) => {
         try {
           if (p.kind === 'benchmark' && p.id === 'csvc300c') {
-            const b = await fetchCsvc300cBenchmark({ signal: ac.signal });
+            const b = await fetchCsvc300cBenchmark(
+              { signal: ac.signal },
+              {
+                start: data?.summary?.start ?? null,
+                end: data?.summary?.end ?? null,
+              },
+            );
+            setCsvcBench(b);
             const nav = (b.dates || [])
               .map((d, i) => ({
                 d: String(d).slice(0, 10),
@@ -1119,7 +1132,38 @@ const QisView: React.FC = () => {
     volRvCostParams,
     loading,
     data?.nav?.length,
+    data?.summary?.start,
+    data?.summary?.end,
   ]);
+
+  // Preload CSVC300C metrics aligned to primary Vol RV window (for 绩效指标 toggle).
+  useEffect(() => {
+    if (family !== 'csi300_vol_rv') {
+      setCsvcBench(null);
+      setCsvcMetricsStatus('');
+      setMetricsSource('primary');
+      return;
+    }
+    if (!data?.summary?.start || !data?.summary?.end) return;
+    const ac = new AbortController();
+    setCsvcMetricsStatus('CSVC300C 绩效加载中…');
+    fetchCsvc300cBenchmark(
+      { signal: ac.signal },
+      { start: data.summary.start, end: data.summary.end },
+    )
+      .then((b) => {
+        if (ac.signal.aborted) return;
+        setCsvcBench(b);
+        setCsvcMetricsStatus('');
+      })
+      .catch((e) => {
+        if ((e as Error)?.name === 'AbortError' || ac.signal.aborted) return;
+        setCsvcMetricsStatus(
+          `CSVC300C 绩效失败：${((e as Error)?.message || String(e)).slice(0, 100)}`,
+        );
+      });
+    return () => ac.abort();
+  }, [family, data?.summary?.start, data?.summary?.end]);
 
   const levelScale = useMemo(() => {
     const fromSignal = data?.signal?.level_scale;
@@ -3825,7 +3869,56 @@ const QisView: React.FC = () => {
           )}
 
           <div className="bg-white rounded-lg border border-slate-200 p-4 overflow-x-auto">
-            <h3 className="font-bold text-[#000066] text-sm mb-3">绩效指标</h3>
+            <div className="flex flex-wrap items-center gap-2 mb-3">
+              <h3 className="font-bold text-[#000066] text-sm">绩效指标</h3>
+              {isVolRv && (
+                <div className="flex rounded-md border border-slate-200 overflow-hidden">
+                  <button
+                    type="button"
+                    className={segBtnClass(metricsSource === 'primary', false)}
+                    onClick={() => setMetricsSource('primary')}
+                  >
+                    主策略
+                  </button>
+                  <button
+                    type="button"
+                    className={segBtnClass(metricsSource === 'csvc300c', !csvcBench?.metrics)}
+                    disabled={!csvcBench?.metrics}
+                    title={
+                      csvcBench?.metrics
+                        ? 'Wind CSVC300C.WI（对齐主策略起止日后再算 1y/3y/5y/max）'
+                        : csvcMetricsStatus || 'CSVC300C 绩效加载中…'
+                    }
+                    onClick={() => setMetricsSource('csvc300c')}
+                  >
+                    CSVC300C
+                  </button>
+                </div>
+              )}
+              {isVolRv && metricsSource === 'csvc300c' && csvcBench?.metrics_align_start && (
+                <span className="text-[10px] text-slate-400 font-mono">
+                  align {csvcBench.metrics_align_start} → {csvcBench.metrics_align_end}
+                </span>
+              )}
+              {isVolRv && csvcMetricsStatus && metricsSource === 'csvc300c' && (
+                <span className="text-[10px] text-slate-500 font-mono">{csvcMetricsStatus}</span>
+              )}
+            </div>
+            {(() => {
+              const useCsvc = isVolRv && metricsSource === 'csvc300c';
+              const metricsMap = (useCsvc ? csvcBench?.metrics : data.metrics) as
+                | Record<'1y' | '3y' | '5y' | 'max', QisMetrics>
+                | undefined;
+              const yearlyRows = (useCsvc ? csvcBench?.yearly_metrics : data.yearly_metrics) ?? [];
+              if (!metricsMap) {
+                return (
+                  <p className="text-[11px] text-slate-400">
+                    {useCsvc ? 'CSVC300C 绩效尚未就绪。' : '暂无绩效。'}
+                  </p>
+                );
+              }
+              return (
+                <>
             <table className="w-full text-xs">
               <thead>
                 <tr className="text-left text-slate-500 border-b border-slate-200">
@@ -3841,7 +3934,7 @@ const QisView: React.FC = () => {
               </thead>
               <tbody>
                 {WINDOW_LABELS.map(({ key, label }) => {
-                  const m = data.metrics[key];
+                  const m = metricsMap[key];
                   if (!m) return null;
                   return (
                     <tr key={key} className="border-b border-slate-100 text-[#000066]">
@@ -3863,14 +3956,14 @@ const QisView: React.FC = () => {
                     </tr>
                   );
                 })}
-                {(data.yearly_metrics?.length ?? 0) > 0 && (
+                {yearlyRows.length > 0 && (
                   <tr className="border-b border-slate-200">
                     <td colSpan={8} className="pt-3 pb-1 text-[10px] font-bold uppercase tracking-wide text-slate-500">
                       Calendar year
                     </td>
                   </tr>
                 )}
-                {(data.yearly_metrics ?? []).map((m) => (
+                {yearlyRows.map((m) => (
                   <tr key={`y-${m.year}`} className="border-b border-slate-100 text-[#000066]">
                     <td className="py-2 pr-3 font-bold">
                       {m.year}
@@ -3894,7 +3987,13 @@ const QisView: React.FC = () => {
             <p className="text-[9px] text-slate-400 mt-2">
               Sharpe 以 rf=0、252 交易日年化；MDD 为净值最大回撤。Calendar year
               按自然年切分，年初净值再基准化为 1；首尾不完整年份同样按实际交易日年化。
+              {useCsvc
+                ? ' CSVC300C 与主策略共用同一套公式，并按主策略 summary 起止日对齐后再算窗口。'
+                : ''}
             </p>
+                </>
+              );
+            })()}
           </div>
 
           {data.pnl_decomposition && decompChart.length > 0 && (

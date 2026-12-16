@@ -159,6 +159,24 @@ def test_csvc300c_benchmark_parquet():
     assert float(df["close"].iloc[0]) == pytest.approx(1000.0)
 
 
+def test_csvc300c_perf_metrics_pack():
+    from data_paths import csvc300c_wi
+    from engine.nav_perf_metrics import pack_nav_metrics
+
+    df = pd.read_parquet(csvc300c_wi()).dropna(subset=["trade_date", "close"])
+    dates = df["trade_date"].astype(str).str[:10].tolist()
+    base = float(df["close"].iloc[0])
+    nav = [float(c) / base for c in df["close"]]
+    full = pack_nav_metrics(dates, nav)
+    assert full["metrics"]["max"]["n_days"] > 1000
+    assert full["metrics"]["max"]["sharpe"] is not None
+    assert len(full["yearly_metrics"]) >= 5
+    aligned = pack_nav_metrics(dates, nav, align_start="2020-01-02", align_end="2024-12-31")
+    assert aligned["align_start"] == "2020-01-02"
+    assert aligned["metrics"]["max"]["start"] == "2020-01-02"
+    assert aligned["metrics"]["max"]["end"] <= "2024-12-31"
+
+
 def test_premium_history_chart_modes():
     eng_short = Csi300VolRvEngine(tilt="carry", book_mode="short_only", short_structure="call")
     ph = eng_short._build_premium_history(

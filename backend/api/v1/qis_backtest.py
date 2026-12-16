@@ -1701,9 +1701,21 @@ def cache_status():
 
 
 @router.get("/benchmarks/csvc300c")
-def csvc300c_benchmark():
-    """Wind CSVC300C.WI (沪深300股指期权波动率策略C型) close → unit NAV (÷ first close)."""
+def csvc300c_benchmark(
+    align_start: Optional[str] = Query(
+        None, description="Optional YYYY-MM-DD: clip series before metrics (e.g. strategy start)"
+    ),
+    align_end: Optional[str] = Query(
+        None, description="Optional YYYY-MM-DD: clip series before metrics (e.g. strategy end)"
+    ),
+):
+    """Wind CSVC300C.WI (沪深300股指期权波动率策略C型) close → unit NAV (÷ first close).
+
+    Always includes metrics / yearly_metrics (same formulas as Vol RV). When align_*
+    are set, metrics are computed on the clipped window (rebased to 1 at align start).
+    """
     from data_paths import csvc300c_wi
+    from engine.nav_perf_metrics import pack_nav_metrics
 
     path = csvc300c_wi()
     if path is None or not path.exists():
@@ -1733,6 +1745,9 @@ def csvc300c_benchmark():
             name = str(work["name"].iloc[0])
         except Exception:
             name = None
+    a0 = str(align_start)[:10] if align_start else None
+    a1 = str(align_end)[:10] if align_end else None
+    perf = pack_nav_metrics(dates, nav, align_start=a0, align_end=a1)
     return {
         "code": "CSVC300C.WI",
         "name": name or "沪深300股指期权波动率策略C型",
@@ -1742,6 +1757,12 @@ def csvc300c_benchmark():
         "dates": dates,
         "nav": nav,
         "n_days": len(dates),
+        "metrics": perf["metrics"],
+        "yearly_metrics": perf["yearly_metrics"],
+        "metrics_align_start": perf.get("align_start"),
+        "metrics_align_end": perf.get("align_end"),
+        "metrics_series_start": perf.get("series_start"),
+        "metrics_series_end": perf.get("series_end"),
     }
 
 

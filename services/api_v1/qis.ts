@@ -544,6 +544,12 @@ export interface QisCsvc300cBenchmark {
   dates: string[];
   nav: number[];
   n_days: number;
+  metrics?: Record<'1y' | '3y' | '5y' | 'max', QisMetrics>;
+  yearly_metrics?: QisMetrics[];
+  metrics_align_start?: string | null;
+  metrics_align_end?: string | null;
+  metrics_series_start?: string | null;
+  metrics_series_end?: string | null;
 }
 
 export interface QisBacktestResponse {
@@ -640,9 +646,16 @@ export function fetchQisStrategies(opts?: AbortSignal | FetchRetryOpts) {
   );
 }
 
-export function fetchCsvc300cBenchmark(opts?: AbortSignal | FetchRetryOpts) {
+export function fetchCsvc300cBenchmark(
+  opts?: AbortSignal | FetchRetryOpts,
+  align?: { start?: string | null; end?: string | null },
+) {
+  const q = new URLSearchParams();
+  if (align?.start) q.set('align_start', String(align.start).slice(0, 10));
+  if (align?.end) q.set('align_end', String(align.end).slice(0, 10));
+  const qs = q.toString();
   return getJsonWithRetry<QisCsvc300cBenchmark>(
-    '/api/v1/qis/benchmarks/csvc300c',
+    `/api/v1/qis/benchmarks/csvc300c${qs ? `?${qs}` : ''}`,
     _asRetryOpts(opts),
   );
 }
