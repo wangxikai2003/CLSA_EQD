@@ -34,6 +34,18 @@ def _postgres_enabled() -> bool:
     except Exception:
         return False
 
+
+def _sqlite_fallback_allowed() -> bool:
+    """SQLite QIS path only when Postgres is off and ENABLE_LOCAL_FALLBACK is on."""
+    if _postgres_enabled():
+        return False
+    try:
+        from config.storage_config import get_storage_settings
+
+        return bool(get_storage_settings().ENABLE_LOCAL_FALLBACK)
+    except Exception:
+        return True
+
 # Cross Calendar Carry sentinel PK fields (cost + engine + knobs in signal_mode).
 CROSS_Z_WINDOW = 0
 CROSS_TENOR = "listed-roll-v2"
@@ -408,6 +420,9 @@ def get_cached(
             db="postgresql",
         )
 
+    if not _sqlite_fallback_allowed():
+        return None
+
     path = results_db_path(create_parent=False)
     if not path.exists():
         return None
@@ -465,18 +480,36 @@ def put_cached(
     if _postgres_enabled():
         from storage.qis_hot_cache import pg_put_cached
 
-        run_id = pg_put_cached(
-            strategy_id=strategy_id,
-            z_window=int(z_window),
-            initial_nav=float(initial_nav),
-            src_key=src_key,
-            payload=payload,
-            tenor_pair=str(tenor_pair),
-            side_mode=str(side_mode),
-            spread_mode=str(spread_mode),
-            signal_mode=str(signal_mode),
-        )
+        try:
+            run_id = pg_put_cached(
+                strategy_id=strategy_id,
+                z_window=int(z_window),
+                initial_nav=float(initial_nav),
+                src_key=src_key,
+                payload=payload,
+                tenor_pair=str(tenor_pair),
+                side_mode=str(side_mode),
+                spread_mode=str(spread_mode),
+                signal_mode=str(signal_mode),
+            )
+        except Exception:
+            mark_cache_failed(
+                strategy_id,
+                z_window,
+                initial_nav,
+                src_key,
+                tenor_pair=tenor_pair,
+                side_mode=side_mode,
+                spread_mode=spread_mode,
+                signal_mode=signal_mode,
+            )
+            raise
         return Path(f"postgresql://qis_backtest_runs/{run_id}")
+
+    if not _sqlite_fallback_allowed():
+        raise RuntimeError(
+            "QIS sqlite fallback disabled (ENABLE_LOCAL_FALLBACK=false and no DATABASE_URL)"
+        )
 
     path = results_db_path(create_parent=True)
     conn = connect(create=True)
@@ -722,12 +755,18 @@ def _pg_ledger_rows(
     side_mode: str,
     spread_mode: str,
     signal_mode: str,
+    src_key: Optional[str] = None,
 ) -> Optional[Dict[str, Any]]:
+    """Return GCS ledger bundle when Postgres is on.
+
+    Distinguishes PG-miss (empty dict) from “use sqlite” (None) so production
+    never silently opens an empty local sqlite after a PG chart hit.
+    """
     if not _postgres_enabled():
         return None
     from storage.qis_hot_cache import pg_ledger_bundle
 
-    return pg_ledger_bundle(
+    bundle = pg_ledger_bundle(
         strategy_id=strategy_id,
         z_window=z_window,
         initial_nav=initial_nav,
@@ -735,7 +774,11 @@ def _pg_ledger_rows(
         side_mode=side_mode,
         spread_mode=spread_mode,
         signal_mode=signal_mode,
+        src_key=src_key,
     )
+    if bundle is None:
+        return {}
+    return bundle
 
 
 def ledger_dates(
@@ -746,9 +789,17 @@ def ledger_dates(
     side_mode: str,
     spread_mode: str,
     signal_mode: str,
+    src_key: Optional[str] = None,
 ) -> list:
     bundle = _pg_ledger_rows(
-        strategy_id, z_window, initial_nav, tenor_pair, side_mode, spread_mode, signal_mode
+        strategy_id,
+        z_window,
+        initial_nav,
+        tenor_pair,
+        side_mode,
+        spread_mode,
+        signal_mode,
+        src_key=src_key,
     )
     if bundle is not None:
         dates = sorted(
@@ -759,6 +810,9 @@ def ledger_dates(
             }
         )
         return dates
+
+    if not _sqlite_fallback_allowed():
+        return []
 
     conn = connect(create=True)
     try:
@@ -786,10 +840,18 @@ def ledger_day(
     spread_mode: str,
     signal_mode: str,
     trade_date: str,
+    src_key: Optional[str] = None,
 ) -> Dict[str, Any]:
     day = str(trade_date)[:10]
     bundle = _pg_ledger_rows(
-        strategy_id, z_window, initial_nav, tenor_pair, side_mode, spread_mode, signal_mode
+        strategy_id,
+        z_window,
+        initial_nav,
+        tenor_pair,
+        side_mode,
+        spread_mode,
+        signal_mode,
+        src_key=src_key,
     )
     if bundle is not None:
         rows = [
@@ -803,6 +865,9 @@ def ledger_day(
             if str(r.get("trade_date") or "")[:10] == day
         ]
         return {"rows": rows, "blotter": blotter}
+
+    if not _sqlite_fallback_allowed():
+        return {"rows": [], "blotter": []}
 
     conn = connect(create=True)
     try:
@@ -838,9 +903,17 @@ def ledger_aggregate(
     side_mode: str,
     spread_mode: str,
     signal_mode: str,
+    src_key: Optional[str] = None,
 ) -> list:
     bundle = _pg_ledger_rows(
-        strategy_id, z_window, initial_nav, tenor_pair, side_mode, spread_mode, signal_mode
+        strategy_id,
+        z_window,
+        initial_nav,
+        tenor_pair,
+        side_mode,
+        spread_mode,
+        signal_mode,
+        src_key=src_key,
     )
     if bundle is not None:
         from collections import defaultdict
@@ -890,6 +963,9 @@ def ledger_aggregate(
             )
         out.sort(key=lambda r: float(r.get("total_pnl") or 0.0))
         return out
+
+    if not _sqlite_fallback_allowed():
+        return []
 
     conn = connect(create=True)
     try:

@@ -513,3 +513,40 @@ def test_attach_cache_meta_optional_fields():
     assert out["_cache"]["cache_hit"] is True
     assert out["_cache"]["run_id"] == "abc"
     assert out["_cache"]["data_watermark"] == "2024-01-01"
+
+
+def test_pg_ledger_miss_does_not_open_sqlite(monkeypatch, tmp_path: Path):
+    """When Postgres is on, ledger miss must not fall through to empty local sqlite."""
+    monkeypatch.setenv("DATABASE_URL", "postgresql+psycopg://user:pass@localhost/testdb")
+    monkeypatch.setenv("ENABLE_LOCAL_FALLBACK", "false")
+    monkeypatch.delenv("GCS_BUCKET_NAME", raising=False)
+
+    import importlib
+
+    import config.storage_config as sc
+    from storage.qis_hot_cache import reset_all_storage_caches
+
+    reset_all_storage_caches()
+    importlib.reload(sc)
+    import api.v1.qis_results_store as qrs
+
+    importlib.reload(qrs)
+
+    def _boom(*_a, **_k):
+        raise AssertionError("sqlite connect must not run in PG mode")
+
+    monkeypatch.setattr(qrs, "connect", _boom)
+    monkeypatch.setattr(
+        qrs,
+        "_pg_ledger_rows",
+        lambda *a, **k: {},  # PG-on miss sentinel (empty bundle)
+    )
+
+    assert qrs.ledger_dates("csi300_vol_rv", 252, 1e8, "IO-IF", "both", "iv", "sig", src_key="wm") == []
+    day = qrs.ledger_day(
+        "csi300_vol_rv", 252, 1e8, "IO-IF", "both", "iv", "sig", "2024-01-02", src_key="wm"
+    )
+    assert day == {"rows": [], "blotter": []}
+    assert qrs.ledger_aggregate(
+        "csi300_vol_rv", 252, 1e8, "IO-IF", "both", "iv", "sig", src_key="wm"
+    ) == []

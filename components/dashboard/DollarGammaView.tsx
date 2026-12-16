@@ -52,6 +52,8 @@ const DollarGammaView: React.FC<Props> = ({ product = 'IO', tradeDate }) => {
   const [data, setData] = useState<DollarGammaResponse | null>(null);
   const [err, setErr] = useState<string | null>(null);
   const [side, setSide] = useState<Side>('net');
+  /** Net 模式下是否半透明叠 Call/Put；默认关，可选手动打开。 */
+  const [netShowLegs, setNetShowLegs] = useState(false);
   const [expiry, setExpiry] = useState<string>('all');
 
   useEffect(() => {
@@ -83,14 +85,16 @@ const DollarGammaView: React.FC<Props> = ({ product = 'IO', tradeDate }) => {
   const maxAbs = useMemo(() => {
     let m = 0;
     for (const c of data?.cells || []) {
-      if (side === 'net') {
+      if (side === 'net' && netShowLegs) {
         m = Math.max(m, Math.abs(c.net), Math.abs(c.call), Math.abs(c.put));
+      } else if (side === 'net') {
+        m = Math.max(m, Math.abs(c.net));
       } else {
         m = Math.max(m, Math.abs(c[side]));
       }
     }
     return m || 1;
-  }, [data, side]);
+  }, [data, side, netShowLegs]);
 
   const bars = useMemo(() => {
     if (!data) return [];
@@ -149,6 +153,17 @@ const DollarGammaView: React.FC<Props> = ({ product = 'IO', tradeDate }) => {
               {s === 'net' ? 'Net' : s === 'call' ? 'Call' : 'Put'}
             </button>
           ))}
+          {side === 'net' && (
+            <label className="inline-flex items-center gap-1 px-1.5 py-1 text-slate-500 cursor-pointer select-none">
+              <input
+                type="checkbox"
+                className="accent-[#000066]"
+                checked={netShowLegs}
+                onChange={(e) => setNetShowLegs(e.target.checked)}
+              />
+              叠 Call/Put
+            </label>
+          )}
           <select
             className="border rounded px-2 py-1 font-mono"
             value={expiry}
@@ -167,7 +182,12 @@ const DollarGammaView: React.FC<Props> = ({ product = 'IO', tradeDate }) => {
         </div>
       </div>
       <p className="text-[9px] text-slate-400">
-        {data?.formula || 'sign * γ * m * F² * 0.01 * OI'} · Net 时半透明叠 Call（蓝）/ Put（红）。认购为正、认沽为负。
+        {data?.formula || 'sign * γ * m * F² * 0.01 * OI'} · 认购为正、认沽为负。
+        {side === 'net'
+          ? netShowLegs
+            ? ' Net 下已叠半透明 Call（蓝）/ Put（红）。'
+            : ' Net 可勾选「叠 Call/Put」查看分腿。'
+          : ''}
         {data ? ` 用了 ${data.n_used} 张，缺 IV ${data.n_skipped_no_iv}，缺 OI ${data.n_skipped_no_oi}。` : ''}
       </p>
       {err && <div className="text-xs text-red-600">{err}</div>}
@@ -183,9 +203,13 @@ const DollarGammaView: React.FC<Props> = ({ product = 'IO', tradeDate }) => {
             />
             {side === 'net' ? (
               <>
-                <Legend wrapperStyle={{ fontSize: 10 }} />
-                <Bar dataKey="call" name="Call" fill="#3b82f6" fillOpacity={0.35} />
-                <Bar dataKey="put" name="Put" fill="#ef4444" fillOpacity={0.35} />
+                {netShowLegs && <Legend wrapperStyle={{ fontSize: 10 }} />}
+                {netShowLegs && (
+                  <>
+                    <Bar dataKey="call" name="Call" fill="#3b82f6" fillOpacity={0.35} />
+                    <Bar dataKey="put" name="Put" fill="#ef4444" fillOpacity={0.35} />
+                  </>
+                )}
                 <Bar dataKey="net" name="Net" fill="#000066" fillOpacity={0.92} />
               </>
             ) : (

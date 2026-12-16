@@ -272,6 +272,19 @@ def _poll_ready(cache_key: str, timeout_s: float = _POLL_TIMEOUT_S) -> Optional[
             if st == "FAILED" or st is None:
                 return None
         time.sleep(_POLL_INTERVAL_S)
+    # Stuck RUNNING (writer died / GCS failed after claim) — clear so next miss can reclaim.
+    with engine.begin() as conn:
+        conn.execute(
+            text(
+                """
+                UPDATE qis_backtest_runs
+                   SET status = 'FAILED', last_accessed_at = NOW()
+                 WHERE cache_key = :ck AND status = 'RUNNING'
+                """
+            ),
+            {"ck": cache_key},
+        )
+    _L1.pop(cache_key, None)
     return None
 
 
@@ -417,8 +430,13 @@ def pg_put_cached(
         summary = {"value": summary}
 
     from db.session import get_sync_engine
+    import logging
 
+    log = logging.getLogger("clsa.qis_hot_cache")
     engine = get_sync_engine()
+    settings = get_storage_settings()
+
+    # Resolve run_id first (short txn), upload ledger outside PG txn, then READY.
     run_id: Optional[str] = None
     with engine.begin() as conn:
         conn.execute(text("SELECT pg_advisory_xact_lock(:k)"), {"k": _advisory_key(cache_key)})
@@ -440,16 +458,40 @@ def pg_put_cached(
         else:
             run_id = str(uuid.uuid4())
 
-        mgr = get_gcs_manager()
-        ledger_uri = None
-        if ledger_rows is not None or blotter_rows is not None:
-            ledger_uri = mgr.upload_qis_ledger(
-                run_id,
-                {
-                    "position_pnl_ledger": list(ledger_rows or []),
-                    "trade_blotter": list(blotter_rows or []),
-                },
+    mgr = get_gcs_manager()
+    ledger_uri = None
+    if ledger_rows is not None or blotter_rows is not None:
+        if settings.use_postgres and not settings.use_gcs:
+            log.warning(
+                "QIS ledger upload with Postgres but no GCS_BUCKET_NAME — "
+                "writing file:// URI (not visible across Cloud Run instances)"
             )
+        ledger_uri = mgr.upload_qis_ledger(
+            run_id,
+            {
+                "position_pnl_ledger": list(ledger_rows or []),
+                "trade_blotter": list(blotter_rows or []),
+            },
+        )
+
+    with engine.begin() as conn:
+        conn.execute(text("SELECT pg_advisory_xact_lock(:k)"), {"k": _advisory_key(cache_key)})
+        # Re-check in case another writer finished while we uploaded.
+        existing = conn.execute(
+            text(
+                """
+                SELECT run_id, status FROM qis_backtest_runs
+                 WHERE cache_key = :ck
+                 ORDER BY
+                   CASE status WHEN 'RUNNING' THEN 0 WHEN 'READY' THEN 1 ELSE 2 END,
+                   created_at DESC
+                 LIMIT 1
+                """
+            ),
+            {"ck": cache_key},
+        ).fetchone()
+        if existing is not None:
+            run_id = str(existing._mapping["run_id"])
 
         if existing is not None:
             conn.execute(

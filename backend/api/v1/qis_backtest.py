@@ -21,6 +21,18 @@ _ANN = 252
 _cache: Dict[str, Any] = {"key": None, "payload": None}
 
 
+def _data_source_key():
+    """Watermark must match engine inputs: LIVE → bundled → GCS via data_paths."""
+    from api.v1 import qis_results_store as qrs
+    from data_paths import index_spot
+
+    db = st._equity_db()
+    spot = index_spot()
+    if spot is None or not spot.exists():
+        spot = next((p for p in st._SPOT_CANDIDATES if p.exists()), None)
+    return qrs.source_key(db, spot)
+
+
 def _ensure_hom(
     *,
     strategy_id: str,
@@ -429,10 +441,25 @@ def _ensure_tengbo_huiying(
     try:
         payload = run_tengbo(p)
     except FileNotFoundError as e:
+        qrs.mark_cache_failed(
+            sid, 252, _INITIAL_NAV, src,
+            tenor_pair=tenor, side_mode=CACHE_SIDE,
+            spread_mode=CACHE_SPREAD, signal_mode=sig,
+        )
         raise HTTPException(503, str(e)) from e
     except ValueError as e:
+        qrs.mark_cache_failed(
+            sid, 252, _INITIAL_NAV, src,
+            tenor_pair=tenor, side_mode=CACHE_SIDE,
+            spread_mode=CACHE_SPREAD, signal_mode=sig,
+        )
         raise HTTPException(400, str(e)) from e
     except Exception as e:
+        qrs.mark_cache_failed(
+            sid, 252, _INITIAL_NAV, src,
+            tenor_pair=tenor, side_mode=CACHE_SIDE,
+            spread_mode=CACHE_SPREAD, signal_mode=sig,
+        )
         raise HTTPException(500, f"tengbo_huiying failed: {e}") from e
 
     qrs.put_cached(
@@ -530,10 +557,25 @@ def _ensure_autocall_snowball(
             params=params,
         )
     except FileNotFoundError as e:
+        qrs.mark_cache_failed(
+            sid, 252, _INITIAL_NAV, src,
+            tenor_pair=tenor, side_mode=CACHE_SIDE,
+            spread_mode=CACHE_SPREAD, signal_mode=sig,
+        )
         raise HTTPException(503, str(e)) from e
     except ValueError as e:
+        qrs.mark_cache_failed(
+            sid, 252, _INITIAL_NAV, src,
+            tenor_pair=tenor, side_mode=CACHE_SIDE,
+            spread_mode=CACHE_SPREAD, signal_mode=sig,
+        )
         raise HTTPException(400, str(e)) from e
     except Exception as e:
+        qrs.mark_cache_failed(
+            sid, 252, _INITIAL_NAV, src,
+            tenor_pair=tenor, side_mode=CACHE_SIDE,
+            spread_mode=CACHE_SPREAD, signal_mode=sig,
+        )
         raise HTTPException(500, f"autocall_snowball failed: {e}") from e
 
     qrs.put_cached(
@@ -1041,11 +1083,9 @@ def backtest(
         None, description="Corridor preset override: sym | down"
     ),
 ):
-    db = st._equity_db()
     from api.v1 import qis_results_store as qrs
 
-    spot = next((p for p in st._SPOT_CANDIDATES if p.exists()), None)
-    src = qrs.source_key(db, spot)
+    src = _data_source_key()
 
     from engine.hom import STRATEGY_IDS as _HOM_IDS
 
@@ -1505,11 +1545,7 @@ def backtest(
 @router.post("/tengbo-huiying/run")
 def tengbo_huiying_run(body: Dict[str, Any] = Body(default_factory=dict)):
     """Run 腾波慧盈 product simulation QIS backtest."""
-    from api.v1 import qis_results_store as qrs
-
-    db = st._equity_db()
-    spot = next((p for p in st._SPOT_CANDIDATES if p.exists()), None)
-    src = qrs.source_key(db, spot)
+    src = _data_source_key()
     body = body or {}
     refresh = bool(body.get("refresh") or False)
     params = body.get("params") if isinstance(body.get("params"), dict) else {}
@@ -1539,11 +1575,7 @@ def tengbo_huiying_run(body: Dict[str, Any] = Body(default_factory=dict)):
 @router.post("/autocall-snowball/run")
 def autocall_snowball_run(body: Dict[str, Any] = Body(default_factory=dict)):
     """Run CITIC or MerQube/CAIE autocallable snowball QIS backtest."""
-    from api.v1 import qis_results_store as qrs
-
-    db = st._equity_db()
-    spot = next((p for p in st._SPOT_CANDIDATES if p.exists()), None)
-    src = qrs.source_key(db, spot)
+    src = _data_source_key()
     body = body or {}
     strategy_type = str(body.get("strategy_type") or "citic")
     market = str(body.get("market") or "CN")
@@ -1716,9 +1748,7 @@ def download_ledger(
     from api.v1 import qis_results_store as qrs
     from engine.margin_estimator import estimate_margin
 
-    db = st._equity_db()
-    spot_path = next((p for p in st._SPOT_CANDIDATES if p.exists()), None)
-    src = qrs.source_key(db, spot_path)
+    src = _data_source_key()
     if strategy_id in _HOM_IDS:
         payload = _ensure_hom(
             strategy_id=strategy_id,
@@ -1771,7 +1801,9 @@ def download_ledger(
     tenor = str(meta.get("tenor_pair") or "")
     side = str(meta.get("side_mode") or "both")
     spread = str(meta.get("spread_mode") or "iv")
-    dates = qrs.ledger_dates(strategy_id, 252, _INITIAL_NAV, tenor, side, spread, sig)
+    dates = qrs.ledger_dates(
+        strategy_id, 252, _INITIAL_NAV, tenor, side, spread, sig, src_key=src
+    )
     chosen = str(trade_date)[:10] if trade_date else (dates[-1] if dates else None)
     if chosen and dates and chosen not in dates:
         raise HTTPException(404, f"no ledger rows on {chosen}")
@@ -1815,11 +1847,13 @@ def download_ledger(
 
     if view == "aggregate":
         rows = [_public_ledger_row(r) for r in qrs.ledger_aggregate(
-            strategy_id, 252, _INITIAL_NAV, tenor, side, spread, sig
+            strategy_id, 252, _INITIAL_NAV, tenor, side, spread, sig, src_key=src
         )]
         last = dates[-1] if dates else None
         day_pack = (
-            qrs.ledger_day(strategy_id, 252, _INITIAL_NAV, tenor, side, spread, sig, last)
+            qrs.ledger_day(
+                strategy_id, 252, _INITIAL_NAV, tenor, side, spread, sig, last, src_key=src
+            )
             if last
             else {"rows": [], "blotter": []}
         )
@@ -1849,7 +1883,9 @@ def download_ledger(
         }
 
     pack = (
-        qrs.ledger_day(strategy_id, 252, _INITIAL_NAV, tenor, side, spread, sig, chosen)
+        qrs.ledger_day(
+            strategy_id, 252, _INITIAL_NAV, tenor, side, spread, sig, chosen, src_key=src
+        )
         if chosen
         else {"rows": [], "blotter": []}
     )
