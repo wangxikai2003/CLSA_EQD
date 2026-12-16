@@ -42,7 +42,7 @@ class EodCloseDeltaHedger(BaseDeltaHedger):
     def __init__(
         self,
         *,
-        long_delta_threshold: float = 0.05,
+        long_delta_threshold: float = 0.0,
         m_opt: float = 100.0,
         m_fut: float = 300.0,
         short_fut_key: str = "IF_short",
@@ -109,9 +109,11 @@ class EodCloseDeltaHedger(BaseDeltaHedger):
 
         prev_long = float(ctx.current_futures_positions.get(self.long_fut_key, 0.0))
         band_residual_opt = 0.0
-        if abs(long_d) > thr + _EPS:
+        # thr<=0: always mark long book to target (incl. long_d≈0 → flatten IF_long).
+        # thr>0: rehedge only on band breach; otherwise keep yesterday's IF_long.
+        if thr <= _EPS or abs(long_d) > thr + _EPS:
             targets[self.long_fut_key] = self._opt_to_fut(long_d)
-            reasons.append("long_threshold_breach")
+            reasons.append("long_flat" if thr <= _EPS else "long_threshold_breach")
         else:
             targets[self.long_fut_key] = prev_long
             reasons.append("long_hold_band")

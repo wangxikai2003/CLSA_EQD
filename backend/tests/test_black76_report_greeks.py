@@ -176,19 +176,51 @@ def test_ledger_eod_greeks_dollar_delta_on_f():
 
 
 def test_hedger_flattens_futures_when_options_gone():
-    hedger = EodCloseDeltaHedger(m_opt=100.0, m_fut=300.0, long_delta_threshold=0.05)
+    hedger = EodCloseDeltaHedger(m_opt=100.0, m_fut=300.0, long_delta_threshold=0.0)
     ctx = HedgeContext(
         timestamp="2024-01-19",
         active_lots=[],
         current_futures_positions={"IF_short": 2.5, "IF_long": -1.0},
         market_state={"spot": 4000.0},
-        params={"long_delta_threshold": 0.05},
+        params={"long_delta_threshold": 0.0},
     )
     dec = hedger.compute_eod_hedge(ctx)
     assert dec.target_futures_positions["IF_short"] == 0.0
     assert dec.target_futures_positions["IF_long"] == 0.0
     assert dec.hedge_reason == "options_flat_flatten_fut"
     assert dec.net_hedge_pt_delta == 0.0
+
+
+def test_hedger_thr_zero_flattens_orphan_long_futures():
+    """thr=0 with only short options: IF_long must go to 0 (no band hold)."""
+    hedger = EodCloseDeltaHedger(m_opt=100.0, m_fut=300.0, long_delta_threshold=0.0)
+    lot = OptionLot(
+        wind_code="IO2401-C-4000.CFE",
+        expiry="2024-01-19",
+        strike=4000.0,
+        cp="C",
+        n=-2.0,
+        delta=0.5,
+        gamma=0.001,
+        vega=10.0,
+        theta=-100.0,
+        mid=80.0,
+        iv=0.2,
+        ttm=0.08,
+        forward=3980.0,
+        leg="short",
+        vintage_id="v1",
+    )
+    ctx = HedgeContext(
+        timestamp="2024-01-02",
+        active_lots=[lot],
+        current_futures_positions={"IF_short": 0.0, "IF_long": 1.5},
+        market_state={},
+        params={"long_delta_threshold": 0.0},
+    )
+    dec = hedger.compute_eod_hedge(ctx)
+    assert dec.target_futures_positions["IF_long"] == pytest.approx(0.0)
+    assert abs(dec.net_hedge_pt_delta) < 1e-9
 
 
 def test_hedger_short_flat_converges_pt_delta():

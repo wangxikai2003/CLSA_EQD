@@ -445,7 +445,7 @@ const QisView: React.FC = () => {
   const [lMin, setLMin] = useState(VOL_RV_STYLE_PRESETS.balanced.l_min);
   const [lMax, setLMax] = useState(VOL_RV_STYLE_PRESETS.balanced.l_max);
   const [targetOtmDelta, setTargetOtmDelta] = useState(0.15);
-  const [longDeltaThr, setLongDeltaThr] = useState(0.05);
+  const [longDeltaThr, setLongDeltaThr] = useState(0);
   const [hedgerMode, setHedgerMode] = useState<QisHedgerMode>('eod_close');
   /** Multi-select overlay NAV series for Vol RV compare chart. */
   const [volRvCompareIds, setVolRvCompareIds] = useState<VolRvCompareId[]>([]);
@@ -975,9 +975,9 @@ const QisView: React.FC = () => {
       setVolRvCompareStatus('');
       return;
     }
-    // Wait until primary NAV exists so chart date axis is ready; still fetch overlays
-    // against the same universe / fees / hedger as the current primary controls.
-    if (!data?.nav?.length) {
+    // Wait for primary load to finish — starting overlays mid-load gets aborted on
+    // every autoLoadKey change and left the status stuck on「拉取中」.
+    if (loading || !data?.nav?.length) {
       setVolRvCompareStatus('等待主曲线…');
       return;
     }
@@ -1064,7 +1064,10 @@ const QisView: React.FC = () => {
         );
       })
       .catch((e) => {
-        if ((e as Error)?.name === 'AbortError' || ac.signal.aborted) return;
+        if ((e as Error)?.name === 'AbortError' || ac.signal.aborted) {
+          // Cleanup abort: next effect run replaces status; do not leave「拉取中」forever.
+          return;
+        }
         setVolRvCompareStatus(`Compare 拉取失败：${((e as Error)?.message || String(e)).slice(0, 120)}`);
       });
 
@@ -1088,8 +1091,8 @@ const QisView: React.FC = () => {
     useVolBumpTc,
     fixTcPts,
     volRvCostParams,
+    loading,
     data?.nav?.length,
-    data?._cache?.run_id,
   ]);
 
   const levelScale = useMemo(() => {

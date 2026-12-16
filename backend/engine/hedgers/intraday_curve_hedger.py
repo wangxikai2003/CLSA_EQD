@@ -23,7 +23,7 @@ class IntradayCurveAdjustedHedger(BaseDeltaHedger):
     def __init__(
         self,
         *,
-        long_delta_threshold: float = 0.05,
+        long_delta_threshold: float = 0.0,
         m_opt: float = 100.0,
         m_fut: float = 300.0,
         intraday_freq_minutes: int = 30,
