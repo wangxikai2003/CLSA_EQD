@@ -61,6 +61,8 @@ export type QisSignalMode =
 export type QisVolRvTilt = 'balanced' | 'carry' | 'defensive';
 export type QisVolRvBookMode = 'both' | 'short_only' | 'long_only';
 export type QisVolRvShortStructure = 'strangle' | 'call' | 'put';
+/** atm = legacy ATM short; otm4 = four OTM calls at δ=0.2/0.25/0.3/0.35 with equal N/4. */
+export type QisVolRvShortStrikeMode = 'atm' | 'otm4';
 export type QisVolRvUniverse = '300' | '50' | '1000' | 'AU' | 'SC' | 'GC' | 'CL' | 'ES';
 
 export const VOL_RV_STYLE_PRESETS: Record<
@@ -184,6 +186,7 @@ export interface QisVolRvParams {
   tilt?: QisVolRvTilt | string;
   book_mode?: QisVolRvBookMode | string;
   short_structure?: QisVolRvShortStructure | string;
+  short_strike_mode?: QisVolRvShortStrikeMode | string;
   target_otm_delta?: number;
   long_delta_threshold?: number;
   lambda_tilt?: number;
@@ -527,6 +530,7 @@ export interface QisVolRvPremiumHistory {
   meta?: {
     book_mode?: string;
     short_structure?: string;
+    short_strike_mode?: string;
     chart_mode?: 'ratio' | 'receive_only' | 'pay_only' | string;
     unit?: string;
     ratio_def?: string;
@@ -714,6 +718,7 @@ export function fetchQisBacktest(
     if (volRv.tilt) q.set('tilt', String(volRv.tilt));
     if (volRv.book_mode) q.set('book_mode', String(volRv.book_mode));
     if (volRv.short_structure) q.set('short_structure', String(volRv.short_structure));
+    if (volRv.short_strike_mode) q.set('short_strike_mode', String(volRv.short_strike_mode));
     if (volRv.target_otm_delta != null) q.set('target_otm_delta', String(volRv.target_otm_delta));
     if (volRv.long_delta_threshold != null) {
       q.set('long_delta_threshold', String(volRv.long_delta_threshold));
@@ -879,6 +884,7 @@ export function fetchQisLedger(
   if (params.tilt) q.set('tilt', String(params.tilt));
   if (params.book_mode) q.set('book_mode', String(params.book_mode));
   if (params.short_structure) q.set('short_structure', String(params.short_structure));
+  if (params.short_strike_mode) q.set('short_strike_mode', String(params.short_strike_mode));
   if (params.target_otm_delta != null) q.set('target_otm_delta', String(params.target_otm_delta));
   if (params.long_delta_threshold != null) q.set('long_delta_threshold', String(params.long_delta_threshold));
   if (params.lambda_tilt != null) q.set('lambda_tilt', String(params.lambda_tilt));
@@ -951,6 +957,7 @@ export function qisHoldingsExcelUrl(
     if (volRv.tilt) q.set('tilt', String(volRv.tilt));
     if (volRv.book_mode) q.set('book_mode', String(volRv.book_mode));
     if (volRv.short_structure) q.set('short_structure', String(volRv.short_structure));
+    if (volRv.short_strike_mode) q.set('short_strike_mode', String(volRv.short_strike_mode));
     if (volRv.target_otm_delta != null) q.set('target_otm_delta', String(volRv.target_otm_delta));
     if (volRv.long_delta_threshold != null) {
       q.set('long_delta_threshold', String(volRv.long_delta_threshold));

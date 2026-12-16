@@ -25,6 +25,7 @@ export default function QisVolRvPremiumChart({
   const mode = history?.meta?.chart_mode || 'ratio';
   const book = history?.meta?.book_mode;
   const structure = history?.meta?.short_structure;
+  const strikeMode = history?.meta?.short_strike_mode;
 
   const chartData = useMemo(() => {
     if (!history?.dates?.length) return [];
@@ -71,12 +72,16 @@ export default function QisVolRvPremiumChart({
         ? 'Premium（买入支付）'
         : 'Premium receive / pay';
 
+  const shortLabel =
+    strikeMode === 'otm4'
+      ? 'OTM4 calls'
+      : structure || 'ATM';
   const hint =
     mode === 'receive_only'
-      ? `short_only · ${structure || 'ATM'} 开仓单位权利金 / F`
+      ? `short_only · ${shortLabel} 开仓单位权利金 / F`
       : mode === 'pay_only'
         ? 'long_only · 远端 OTM 开仓单位权利金 / F'
-        : 'both · 短腿收取 / 长腿支付（receive÷pay）';
+        : `both · ${strikeMode === 'otm4' ? 'OTM4 ' : ''}短腿收取 / 长腿支付（receive÷pay）`;
 
   const isRatio = mode === 'ratio';
 

@@ -21,6 +21,7 @@ needs_vol_db = pytest.mark.skipif(
 )
 
 from engine.csi300_vol_rv_strategy import (
+    OTM4_CALL_DELTAS,
     STYLE_PRESETS,
     VOL_RV_UNIVERSES,
     BookState,
@@ -32,6 +33,7 @@ from engine.csi300_vol_rv_strategy import (
     futures_expiry_by_code,
     futures_in_roll_window,
     normalize_book_mode,
+    normalize_short_strike_mode,
     normalize_short_structure,
     normalize_tilt,
     normalize_universe,
@@ -60,6 +62,10 @@ def test_normalize_tilt_and_presets():
     assert short_structure_cps("call") == ("C",)
     assert short_structure_cps("put") == ("P",)
     assert short_structure_cps("strangle") == ("C", "P")
+    assert normalize_short_strike_mode(None) == "atm"
+    assert normalize_short_strike_mode("OTM4") == "otm4"
+    assert normalize_short_strike_mode("v2") == "otm4"
+    assert OTM4_CALL_DELTAS == (0.20, 0.25, 0.30, 0.35)
 
 
 def test_short_expiry_rolls_when_dte_below_5():
@@ -111,6 +117,7 @@ def test_cache_sig_stable():
         and "tilt_balanced|" in a
         and "bm_both|" in a
         and "ss_strangle|" in a
+        and "sk_atm|" in a
         and a.startswith("u300|")
         and a.endswith("|fr1|rg4|tc0")
     )
@@ -135,6 +142,16 @@ def test_cache_sig_stable():
     )
     assert "ss_call|" in call_only
     assert call_only != carry
+    otm4 = vol_rv_cache_sig(
+        "balanced",
+        0.15,
+        0.05,
+        "eod_close",
+        universe="300",
+        short_strike_mode="otm4",
+    )
+    assert "sk_otm4|" in otm4
+    assert otm4 != a
 
 
 def test_universe_registry():
@@ -200,6 +217,63 @@ def test_premium_history_chart_modes():
     assert ph2["meta"]["ratio_def"] == "premium_receive / premium_pay"
     assert ph2["premium_pay"][0] == pytest.approx(0.005)
     assert ph2["premium_ratio"][0] == pytest.approx(4.0)
+    assert ph2["meta"]["short_strike_mode"] == "atm"
+
+    eng_otm4 = Csi300VolRvEngine(
+        tilt="carry", book_mode="short_only", short_strike_mode="otm4"
+    )
+    assert eng_otm4._build_premium_history([])["meta"]["short_strike_mode"] == "otm4"
+
+
+def test_otm4_short_calls_equal_n_and_merge():
+    """Four target deltas → equal |n|=N/4; duplicate K merges lots."""
+    F = 4000.0
+    rows = []
+    for K in range(4050, 4600, 25):
+        rows.append(
+            {
+                "expiry": "2024-03-15",
+                "strike": float(K),
+                "cp": "C",
+                "forward": F,
+                "mid_price": max(5.0, 80.0 - (K - F) * 0.05),
+                "iv": 0.22,
+                "ttm": 0.12,
+                "r": 0.02,
+                "wind_code": f"IO2403-C-{K}",
+            }
+        )
+    slice_ = pd.DataFrame(rows)
+    eng = Csi300VolRvEngine(tilt="carry", book_mode="short_only", short_strike_mode="otm4")
+    n_total = 40.0
+    legs = eng._build_otm4_short_calls(slice_, F, n_total)
+    assert legs is not None and len(legs) >= 1
+    assert all(leg.cp == "C" and leg.n < 0 and leg.leg == "short" for leg in legs)
+    assert sum(abs(leg.n) for leg in legs) == pytest.approx(n_total)
+    # Equal slices before merge: each delta contributes N/4.
+    n_each = n_total / len(OTM4_CALL_DELTAS)
+    for leg in legs:
+        # Merged strikes are integer multiples of N/4.
+        assert abs(leg.n) == pytest.approx(n_each * round(abs(leg.n) / n_each))
+
+
+@needs_vol_db
+def test_e2e_otm4_short_calls_book():
+    from engine.csi300_vol_rv_strategy import Csi300VolRvEngine
+
+    payload = Csi300VolRvEngine(
+        tilt="carry",
+        universe="300",
+        book_mode="short_only",
+        short_strike_mode="otm4",
+        run_ablation=False,
+        start_date="2024-01-02",
+        end_date="2024-06-28",
+    ).run()
+    assert payload["params"]["short_strike_mode"] == "otm4"
+    assert any(l["id"].endswith("short_otm4_calls") for l in payload["legs"])
+    assert not any("short_atm_" in l["id"] for l in payload["legs"])
+    assert max(abs(x) for x in payload["pnl_attribution"]["long_option_pnl"]) < 1e-6
 
 
 @needs_vol_db

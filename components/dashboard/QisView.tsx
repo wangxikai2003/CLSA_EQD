@@ -26,6 +26,7 @@ import {
   QisBasketMethod,
   QisBasketSignal,
   QisVolRvBookMode,
+  QisVolRvShortStrikeMode,
   QisVolRvShortStructure,
   QisVolRvTilt,
   QisVolRvUniverse,
@@ -253,6 +254,19 @@ const VOL_RV_SHORT_STRUCTURES: { key: QisVolRvShortStructure; label: string; hin
   { key: 'put', label: 'Put only', hint: '近端只卖 ATM put' },
 ];
 
+const VOL_RV_SHORT_STRIKE_MODES: {
+  key: QisVolRvShortStrikeMode;
+  label: string;
+  hint: string;
+}[] = [
+  { key: 'atm', label: 'ATM', hint: 'V1：近端卖 ATM（strangle / call / put）' },
+  {
+    key: 'otm4',
+    label: 'OTM4',
+    hint: 'V2：近端卖四档 OTM call（δ=0.20/0.25/0.30/0.35，手数各 N/4）',
+  },
+];
+
 const VOL_RV_UNIVERSES: { key: QisVolRvUniverse; label: string }[] = [
   { key: '300', label: 'CSI 300' },
   { key: '50', label: 'SSE 50' },
@@ -459,6 +473,7 @@ const QisView: React.FC = () => {
     VOL_RV_STYLE_PRESETS.balanced.book_mode,
   );
   const [shortStructure, setShortStructure] = useState<QisVolRvShortStructure>('strangle');
+  const [shortStrikeMode, setShortStrikeMode] = useState<QisVolRvShortStrikeMode>('atm');
   const [lambdaTilt, setLambdaTilt] = useState(VOL_RV_STYLE_PRESETS.balanced.lambda_tilt);
   const [lMin, setLMin] = useState(VOL_RV_STYLE_PRESETS.balanced.l_min);
   const [lMax, setLMax] = useState(VOL_RV_STYLE_PRESETS.balanced.l_max);
@@ -622,6 +637,7 @@ const QisView: React.FC = () => {
         volTilt,
         bookMode,
         shortStructure,
+        shortStrikeMode,
         hedgerMode,
         basketMethod,
         basketTargetVol,
@@ -657,6 +673,7 @@ const QisView: React.FC = () => {
       volTilt,
       bookMode,
       shortStructure,
+      shortStrikeMode,
       hedgerMode,
       basketMethod,
       basketTargetVol,
@@ -846,6 +863,7 @@ const QisView: React.FC = () => {
                   tilt: volTilt,
                   book_mode: bookMode,
                   short_structure: shortStructure,
+                  short_strike_mode: shortStrikeMode,
                   target_otm_delta: targetOtmDelta,
                   long_delta_threshold: longDeltaThr,
                   lambda_tilt: lambdaTilt,
@@ -1613,6 +1631,7 @@ const QisView: React.FC = () => {
       vol_tilt: isVolRv ? volTilt : null,
       vol_book_mode: isVolRv ? bookMode : null,
       vol_short_structure: isVolRv ? shortStructure : null,
+      vol_short_strike_mode: isVolRv ? shortStrikeMode : null,
       // Explicit: QIS has no exchange margin engine in this app
       margin_model: 'none_in_repo',
     },
@@ -1883,6 +1902,7 @@ const QisView: React.FC = () => {
                         tilt: volTilt,
                         book_mode: bookMode,
                         short_structure: shortStructure,
+                        short_strike_mode: shortStrikeMode,
                         target_otm_delta: targetOtmDelta,
                         long_delta_threshold: longDeltaThr,
                         lambda_tilt: lambdaTilt,
@@ -2470,7 +2490,33 @@ const QisView: React.FC = () => {
                     ))}
                   </div>
                 </div>
-                {bookMode === 'short_only' && (
+                {bookMode !== 'long_only' && (
+                  <div className="flex items-center gap-1.5">
+                    <span className="text-[9px] font-bold uppercase tracking-wide text-slate-400">
+                      Strike
+                    </span>
+                    <div className="flex rounded-md border border-slate-200 overflow-hidden">
+                      {VOL_RV_SHORT_STRIKE_MODES.map((m) => (
+                        <button
+                          key={m.key}
+                          type="button"
+                          disabled={loading}
+                          title={m.hint}
+                          onClick={() => {
+                            setShortStrikeMode(m.key);
+                            if (m.key === 'otm4' && shortStructure === 'put') {
+                              setShortStructure('call');
+                            }
+                          }}
+                          className={segBtnClass(shortStrikeMode === m.key, loading)}
+                        >
+                          {m.label}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                )}
+                {bookMode === 'short_only' && shortStrikeMode === 'atm' && (
                   <div className="flex items-center gap-1.5">
                     <span className="text-[9px] font-bold uppercase tracking-wide text-slate-400">
                       Short
@@ -3191,7 +3237,7 @@ const QisView: React.FC = () => {
                   ? ` · tenor=${tenorLabel} · side=${sideLabel} · spread=${spreadLabel} · signal=${signalLabel}`
                   : ''}
                 {isVolRv
-                  ? ` · u=${String(data.params.universe ?? volUniverse)} · tilt=${String(data.params.tilt ?? volTilt)} · book=${String(data.params.book_mode ?? bookMode)}${(data.params.book_mode ?? bookMode) === 'short_only' ? ` · short=${String(data.params.short_structure ?? shortStructure)}` : ''} · δ=${String(data.params.target_otm_delta ?? targetOtmDelta)} · thr=${String(data.params.long_delta_threshold ?? longDeltaThr)} · λ=${String(data.params.lambda_tilt ?? lambdaTilt)}`
+                  ? ` · u=${String(data.params.universe ?? volUniverse)} · tilt=${String(data.params.tilt ?? volTilt)} · book=${String(data.params.book_mode ?? bookMode)} · sk=${String(data.params.short_strike_mode ?? shortStrikeMode)}${(data.params.book_mode ?? bookMode) === 'short_only' && (data.params.short_strike_mode ?? shortStrikeMode) === 'atm' ? ` · short=${String(data.params.short_structure ?? shortStructure)}` : ''} · δ=${String(data.params.target_otm_delta ?? targetOtmDelta)} · thr=${String(data.params.long_delta_threshold ?? longDeltaThr)} · λ=${String(data.params.lambda_tilt ?? lambdaTilt)}`
                   : ''}
                 {isBasket
                   ? ` · ${String(data.params.method ?? basketMethod)} · tv=${(
@@ -3448,8 +3494,10 @@ const QisView: React.FC = () => {
                       name={
                         isVolRv
                           ? volRvCompareKeys.length
-                            ? `主 · ${volTilt}/${bookMode}${
-                                bookMode === 'short_only' ? `/${shortStructure}` : ''
+                            ? `主 · ${volTilt}/${bookMode}/${shortStrikeMode}${
+                                bookMode === 'short_only' && shortStrikeMode === 'atm'
+                                  ? `/${shortStructure}`
+                                  : ''
                               }`
                             : 'Step3 dynamic L'
                           : isBasket
@@ -3565,6 +3613,7 @@ const QisView: React.FC = () => {
                 tilt: volTilt,
                 book_mode: bookMode,
                 short_structure: shortStructure,
+                short_strike_mode: shortStrikeMode,
                 target_otm_delta: targetOtmDelta,
                 long_delta_threshold: longDeltaThr,
                 lambda_tilt: lambdaTilt,

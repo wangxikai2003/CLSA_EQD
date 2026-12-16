@@ -100,6 +100,10 @@ BOOK_MODES = ("both", "short_only", "long_only")
 # short_structure applies when book_mode=short_only (ignored otherwise).
 SHORT_STRUCTURES = ("strangle", "call", "put")
 DEFAULT_SHORT_STRUCTURE = "strangle"
+# short_strike_mode: atm = legacy ATM short; otm4 = four OTM calls at fixed deltas (equal N/4).
+SHORT_STRIKE_MODES = ("atm", "otm4")
+DEFAULT_SHORT_STRIKE_MODE = "atm"
+OTM4_CALL_DELTAS: Tuple[float, ...] = (0.20, 0.25, 0.30, 0.35)
 
 # Universe registry — equity index options + SHFE gold + INE crude.
 VOL_RV_UNIVERSES: Dict[str, Dict[str, Any]] = {
@@ -428,6 +432,27 @@ def short_structure_cps(short_structure: Optional[str] = None) -> Tuple[str, ...
     return ("C", "P")
 
 
+def normalize_short_strike_mode(short_strike_mode: Optional[str] = None) -> str:
+    """atm | otm4 — short-leg strike selection (V1 ATM vs V2 four OTM calls)."""
+    raw = str(short_strike_mode or DEFAULT_SHORT_STRIKE_MODE).strip().lower().replace("-", "_")
+    aliases = {
+        "v1": "atm",
+        "version1": "atm",
+        "atm_only": "atm",
+        "v2": "otm4",
+        "version2": "otm4",
+        "otm_4": "otm4",
+        "four_otm": "otm4",
+        "multi_delta": "otm4",
+    }
+    key = aliases.get(raw, raw)
+    if key not in SHORT_STRIKE_MODES:
+        raise ValueError(
+            f"unknown short_strike_mode {short_strike_mode!r}; choose {list(SHORT_STRIKE_MODES)}"
+        )
+    return key
+
+
 def vol_rv_cache_sig(
     tilt: str,
     target_otm_delta: float,
@@ -439,12 +464,14 @@ def vol_rv_cache_sig(
     universe: Optional[str] = None,
     book_mode: Optional[str] = None,
     short_structure: Optional[str] = None,
+    short_strike_mode: Optional[str] = None,
 ) -> str:
     """Fingerprint stored in qis_results_store.signal_mode column."""
     t = normalize_tilt(tilt)
     u = normalize_universe(universe)
     bm = normalize_book_mode(book_mode, t)
     ss = normalize_short_structure(short_structure)
+    sk = normalize_short_strike_mode(short_strike_mode)
     # short_structure only changes cash PnL for short_only; still fingerprint always
     # so URL overrides stay cache-safe even if the caller flips book_mode later.
     preset = STYLE_PRESETS[t]
@@ -458,10 +485,11 @@ def vol_rv_cache_sig(
     # fr1: dated futures leave the hedge the session before expiry, same n_roll as options.
     # bm: both | short_only | long_only book composition.
     # ss: short_only ATM shape strangle|call|put.
+    # sk: atm | otm4 short strike book (V1 / V2).
     # rg4: dual-track Δ (hedge-pt + cash-1% basis); pure cash Γ=γ·F²·0.01; ν=1vol; Θ=1D.
     # tc0: default option TC off (fix_tc=0, use_vol_bump_tc=false); VST-167.
     return (
-        f"u{u}|tilt_{t}|bm_{bm}|ss_{ss}|d{d}|th{th}|{hm}|"
+        f"u{u}|tilt_{t}|bm_{bm}|ss_{ss}|sk_{sk}|d{d}|th{th}|{hm}|"
         f"L{lam:.2f}_{lo:.2f}_{hi:.2f}|led1|fr1|rg4|tc0"
     )
 
@@ -944,6 +972,7 @@ class Csi300VolRvEngine:
         l_max: Optional[float] = None,
         book_mode: Optional[str] = None,
         short_structure: Optional[str] = None,
+        short_strike_mode: Optional[str] = None,
         daily_budget_frac: float = DEFAULT_DAILY_BUDGET_FRAC,
         n_roll: int = N_ROLL,
         short_min_dte: int = SHORT_MIN_DTE,
@@ -966,6 +995,7 @@ class Csi300VolRvEngine:
         preset = STYLE_PRESETS[self.tilt]
         self.book_mode = normalize_book_mode(book_mode, self.tilt)
         self.short_structure = normalize_short_structure(short_structure)
+        self.short_strike_mode = normalize_short_strike_mode(short_strike_mode)
         self.lambda_tilt = float(preset["lambda_tilt"] if lambda_tilt is None else lambda_tilt)
         self.l_min = float(preset["l_min"] if l_min is None else l_min)
         self.l_max = float(preset["l_max"] if l_max is None else l_max)
@@ -1060,6 +1090,70 @@ class Csi300VolRvEngine:
 
     def _fut_map(self, fut: pd.DataFrame) -> Dict[str, pd.DataFrame]:
         return {td: g.copy() for td, g in fut.groupby("trade_date")}
+
+    def _build_otm4_short_calls(
+        self,
+        slice_: pd.DataFrame,
+        forward: float,
+        n_total: float,
+        deltas: Sequence[float] = OTM4_CALL_DELTAS,
+    ) -> Optional[List[LegPos]]:
+        """Short four OTM calls at target deltas; equal size n_total/4; merge duplicate K."""
+        if slice_.empty or n_total <= 0:
+            return None
+        n_each = abs(float(n_total)) / float(len(deltas))
+        if n_each <= 0:
+            return None
+        # Accumulate signed lots by strike (same K for two deltas → 2*(N/4)).
+        by_k: Dict[float, Dict[str, Any]] = {}
+        for tgt in deltas:
+            picked = pick_otm_strike_by_delta(slice_, "C", forward, float(tgt))
+            if picked is None:
+                return None
+            K, g, r0 = picked
+            kk = float(K)
+            if kk not in by_k:
+                F = (
+                    float(r0["forward"])
+                    if pd.notna(r0["forward"]) and float(r0["forward"]) > 0
+                    else float(forward)
+                )
+                by_k[kk] = {
+                    "wind_code": str(r0["wind_code"]),
+                    "expiry": str(r0["expiry"])[:10],
+                    "strike": kk,
+                    "mid": float(r0["mid_price"]),
+                    "iv": float(r0["iv"]),
+                    "ttm": float(r0["ttm"]),
+                    "forward": F,
+                    "r": float(r0["r"]) if pd.notna(r0["r"]) else 0.02,
+                    "delta": float(g["delta"]),
+                    "gamma": float(g["gamma"]),
+                    "vega": float(g["vega"]),
+                    "theta": float(g["theta"]),
+                    "n": 0.0,
+                }
+            by_k[kk]["n"] -= n_each
+        return [
+            LegPos(
+                wind_code=rec["wind_code"],
+                expiry=rec["expiry"],
+                strike=rec["strike"],
+                cp="C",
+                n=float(rec["n"]),
+                mid=rec["mid"],
+                iv=rec["iv"],
+                ttm=rec["ttm"],
+                forward=rec["forward"],
+                r=rec["r"],
+                delta=rec["delta"],
+                gamma=rec["gamma"],
+                vega=rec["vega"],
+                theta=rec["theta"],
+                leg="short",
+            )
+            for rec in sorted(by_k.values(), key=lambda x: x["strike"])
+        ]
 
     def _build_strangle(
         self,
@@ -1683,7 +1777,7 @@ class Csi300VolRvEngine:
         except ValueError:
             i0 = 0
 
-        # ---- short_only: near ATM short (strangle / call / put) + futures hedge ----
+        # ---- short_only: near short (ATM strangle/call/put or OTM4 calls) + futures hedge ----
         if self.book_mode == "short_only":
             short_exp = select_short_expiry(day_opts, d, dates, self.short_min_dte)
             if short_exp is None:
@@ -1694,24 +1788,40 @@ class Csi300VolRvEngine:
             F_s = float(short_slice["forward"].median())
             if not (math.isfinite(F_s) and F_s > 0):
                 return None
+            use_otm4 = self.short_strike_mode == "otm4" and self.short_structure != "put"
             K_atm = pick_atm_strike(short_slice, F_s)
             if K_atm is None:
                 return None
-            cps = short_structure_cps(self.short_structure)
-            prem = 0.0
-            for cp in cps:
-                row = short_slice[(short_slice["strike"] == K_atm) & (short_slice["cp"] == cp)]
+            # Budget still keys off ATM call mid when otm4 (call-only book).
+            if use_otm4:
+                row = short_slice[(short_slice["strike"] == K_atm) & (short_slice["cp"] == "C")]
                 if row.empty:
                     return None
-                prem += float(row.iloc[0]["mid_price"])
+                prem = float(row.iloc[0]["mid_price"])
+            else:
+                cps = short_structure_cps(self.short_structure)
+                prem = 0.0
+                for cp in cps:
+                    row = short_slice[(short_slice["strike"] == K_atm) & (short_slice["cp"] == cp)]
+                    if row.empty:
+                        return None
+                    prem += float(row.iloc[0]["mid_price"])
             if prem <= 1e-12:
                 return None
             n_short = budget / (prem * self.m_opt)
             if n_short <= 0:
                 return None
-            short_legs = self._build_strangle(
-                short_slice, F_s, n_short, leg="short", otm_delta=None, cps=cps
-            )
+            if use_otm4:
+                short_legs = self._build_otm4_short_calls(short_slice, F_s, n_short)
+            else:
+                short_legs = self._build_strangle(
+                    short_slice,
+                    F_s,
+                    n_short,
+                    leg="short",
+                    otm_delta=None,
+                    cps=short_structure_cps(self.short_structure),
+                )
             if not short_legs:
                 return None
             premium_pct = prem / F_s if F_s > 0 else float("nan")
@@ -1766,7 +1876,7 @@ class Csi300VolRvEngine:
                 premium_pay_pct=prem_f,
             )
 
-        # ---- both: near short ATM + deferred long OTM ----
+        # ---- both: near short (ATM strangle or OTM4 calls) + deferred long OTM ----
         short_exp = select_short_expiry(day_opts, d, dates, self.short_min_dte)
         if short_exp is None:
             return None
@@ -1777,23 +1887,36 @@ class Csi300VolRvEngine:
         if not (math.isfinite(F_s) and F_s > 0):
             return None
 
-        # Probe ATM premium for short sizing (needs both C and P).
+        use_otm4 = self.short_strike_mode == "otm4"
         K_atm = pick_atm_strike(short_slice, F_s)
         if K_atm is None:
             return None
-        prem = 0.0
-        for cp in ("C", "P"):
-            row = short_slice[(short_slice["strike"] == K_atm) & (short_slice["cp"] == cp)]
+        if use_otm4:
+            # Call-only short book: size off ATM call mid (no put).
+            row = short_slice[(short_slice["strike"] == K_atm) & (short_slice["cp"] == "C")]
             if row.empty:
                 return None
-            prem += float(row.iloc[0]["mid_price"])
+            prem = float(row.iloc[0]["mid_price"])
+        else:
+            # Probe ATM premium for short sizing (needs both C and P).
+            prem = 0.0
+            for cp in ("C", "P"):
+                row = short_slice[(short_slice["strike"] == K_atm) & (short_slice["cp"] == cp)]
+                if row.empty:
+                    return None
+                prem += float(row.iloc[0]["mid_price"])
         if prem <= 1e-12:
             return None
         n_short = budget / (prem * self.m_opt)
         if n_short <= 0:
             return None
 
-        short_legs = self._build_strangle(short_slice, F_s, n_short, leg="short", otm_delta=None)
+        if use_otm4:
+            short_legs = self._build_otm4_short_calls(short_slice, F_s, n_short)
+        else:
+            short_legs = self._build_strangle(
+                short_slice, F_s, n_short, leg="short", otm_delta=None
+            )
         if not short_legs:
             return None
 
@@ -2520,6 +2643,7 @@ class Csi300VolRvEngine:
             "meta": {
                 "book_mode": mode,
                 "short_structure": self.short_structure,
+                "short_strike_mode": self.short_strike_mode,
                 "chart_mode": chart_mode,
                 "unit": unit,
                 "ratio_def": "premium_receive / premium_pay",
@@ -2700,11 +2824,21 @@ class Csi300VolRvEngine:
                 f"book_mode={self.book_mode} "
                 + (
                     (
-                        f"near short ATM {self.short_structure} only + EOD delta hedge. "
+                        (
+                            f"near short OTM4 calls (δ={','.join(str(x) for x in OTM4_CALL_DELTAS)}, "
+                            f"equal N/4) + EOD delta hedge. "
+                            if self.short_strike_mode == "otm4"
+                            else f"near short ATM {self.short_structure} only + EOD delta hedge. "
+                        )
                         if self.book_mode == "short_only"
                         else "deferred long OTM strangle only + EOD delta hedge. "
                         if self.book_mode == "long_only"
-                        else "near short ATM + deferred long OTM, premium-inverse long leverage. "
+                        else (
+                            "near short OTM4 calls (equal N/4, no put) + deferred long OTM, "
+                            "premium-inverse long leverage. "
+                            if self.short_strike_mode == "otm4"
+                            else "near short ATM + deferred long OTM, premium-inverse long leverage. "
+                        )
                     )
                 )
                 + f"tilt={self.tilt} λ={self.lambda_tilt} L∈[{self.l_min},{self.l_max}]."
@@ -2714,10 +2848,14 @@ class Csi300VolRvEngine:
                     [
                         {
                             "id": (
-                                f"{self.product}_short_atm_strangle"
-                                if self.book_mode != "short_only"
-                                or self.short_structure == "strangle"
-                                else f"{self.product}_short_atm_{self.short_structure}"
+                                f"{self.product}_short_otm4_calls"
+                                if self.short_strike_mode == "otm4"
+                                else (
+                                    f"{self.product}_short_atm_strangle"
+                                    if self.book_mode != "short_only"
+                                    or self.short_structure == "strangle"
+                                    else f"{self.product}_short_atm_{self.short_structure}"
+                                )
                             ),
                             "weight": -1.0,
                             "product": self.product,
@@ -2763,6 +2901,7 @@ class Csi300VolRvEngine:
                 "tilt": self.tilt,
                 "book_mode": self.book_mode,
                 "short_structure": self.short_structure,
+                "short_strike_mode": self.short_strike_mode,
                 "lambda_tilt": self.lambda_tilt,
                 "l_min": self.l_min,
                 "l_max": self.l_max,
@@ -2798,6 +2937,7 @@ class Csi300VolRvEngine:
                     self.universe,
                     self.book_mode,
                     self.short_structure,
+                    self.short_strike_mode,
                 ),
                 "m_opt": self.m_opt,
                 "m_fut": self.m_fut,
