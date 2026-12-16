@@ -17,11 +17,14 @@ type GreekKey = 'eod_gamma' | 'eod_delta' | 'eod_hedge_pt_delta' | 'eod_vega' | 
 
 const GREEK_OPTS: { id: GreekKey; label: string }[] = [
   { id: 'eod_gamma', label: 'Γ_c' },
-  { id: 'eod_delta', label: 'Δ₁%' },
+  { id: 'eod_delta', label: 'Basis risk' },
   { id: 'eod_hedge_pt_delta', label: 'Δ_pt' },
   { id: 'eod_vega', label: 'ν' },
   { id: 'eod_theta', label: 'Θ' },
 ];
+
+/** Display key for cash +1% S/F basis exposure (API field still eod_delta). */
+const BASIS_RISK_KEY = 'Basis risk';
 
 function segBtn(active: boolean) {
   return `px-2 py-1 text-[10px] font-bold ${
@@ -126,13 +129,13 @@ export function LedgerGreeksCharts({ rows }: { rows: QisLedgerRow[] }) {
       const slot = (map.get(exp) || {
         expiry: exp,
         Γ_c: 0,
-        'Δ₁%': 0,
+        [BASIS_RISK_KEY]: 0,
         Δ_pt: 0,
         ν: 0,
         Θ: 0,
       }) as Record<string, number | string>;
       slot['Γ_c'] = Number(slot['Γ_c']) + greekVal(r, 'eod_gamma');
-      slot['Δ₁%'] = Number(slot['Δ₁%']) + greekVal(r, 'eod_delta');
+      slot[BASIS_RISK_KEY] = Number(slot[BASIS_RISK_KEY]) + greekVal(r, 'eod_delta');
       slot['Δ_pt'] = Number(slot['Δ_pt']) + greekVal(r, 'eod_hedge_pt_delta');
       slot['ν'] = Number(slot['ν']) + greekVal(r, 'eod_vega');
       slot['Θ'] = Number(slot['Θ']) + greekVal(r, 'eod_theta');
@@ -264,7 +267,7 @@ export function LedgerGreeksCharts({ rows }: { rows: QisLedgerRow[] }) {
               <Tooltip formatter={(v: number) => fmtTick(v)} />
               <Legend wrapperStyle={{ fontSize: 10 }} />
               <Bar dataKey="Γ_c" fill="#000066" />
-              <Bar dataKey="Δ₁%" fill="#0369a1" />
+              <Bar dataKey={BASIS_RISK_KEY} fill="#0369a1" />
               <Bar dataKey="Δ_pt" fill="#0f766e" />
               <Bar dataKey="ν" fill="#a16207" />
               <Bar dataKey="Θ" fill="#9f1239" />
@@ -356,18 +359,18 @@ export function LedgerFormulaPanel({
         </div>
 
         <div>
-          <div className="font-bold text-slate-500 mb-1">报表双轨 Delta / Cash Gamma</div>
+          <div className="font-bold text-slate-500 mb-1">报表：对冲点数 / Basis risk / Cash Gamma</div>
           <ul className="list-disc pl-4 space-y-1 leading-relaxed">
             <li>
               <b>Δ_pt</b>（对冲发单）= Σ n·δ_F·m_opt + N_fut·m_fut；目标 N_fut =
               −(Σ n·δ_F·m_opt)/m_fut。无 band 时对冲后应 ≈ 0。
             </li>
             <li>
-              <b>Δ₁%</b>（基差现金）= [Σ n·δ_F·m_opt·S + N_fut·m_fut·F] × 0.01。期权映射用 S，期货用
-              F。
+              <b>Basis risk</b> = [Σ n·δ_F·m_opt·S + N_fut·m_fut·F] × 0.01。期权映射用 S，期货用
+              F（现货–远期基差现金敞口；对冲后通常 ≠ 0）。
             </li>
             <li>
-              <b>Γ_c</b> = Σ n·γ_F·m_opt·F² × 0.01（纯二阶；不含 ½、不含第二个 0.01；期货为 0）。
+              <b>Γ_c</b> = Σ n·γ_F·m_opt·F² × 0.01（纯二阶；用 F，与 S 无关；期货为 0）。
             </li>
             <li>
               <b>ν₁pt</b> = n·(ν/100)·m；<b>Θ₁d</b> = n·(Θ/365)·m。
@@ -375,7 +378,7 @@ export function LedgerFormulaPanel({
           </ul>
           {summary && (
             <p className="mt-1 font-mono text-slate-600">
-              今日合计：Δ_pt={summary.eod_hedge_pt_delta?.toFixed(1) ?? '—'} · Δ₁%=
+              今日合计：Δ_pt={summary.eod_hedge_pt_delta?.toFixed(1) ?? '—'} · Basis risk=
               {summary.eod_delta?.toFixed(1) ?? '—'} · Γ_c={summary.eod_gamma?.toFixed(2) ?? '—'} · ν=
               {summary.eod_vega?.toFixed(1) ?? '—'} · Θ={summary.eod_theta?.toFixed(1) ?? '—'}
             </p>

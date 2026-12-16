@@ -170,7 +170,7 @@ export interface QisVolRvGreeksSummary {
   net_hedge_pt_delta?: number[];
   /** Band-retained residual in the same units (long threshold). */
   unhedged_band_pt_delta?: number[];
-  /** net_cash_delta_1pct — options use S, futures use F. */
+  /** Basis risk (API key net_delta): cash +1% S/F exposure — options use S, futures use F. */
   net_delta: number[];
   /** cash_gamma_1pct_delta = Σ n·γ·m·F²·0.01 */
   net_gamma: number[];
@@ -795,6 +795,10 @@ export function fetchQisLedger(
   if (params.option_slippage_pct != null) q.set('option_slippage_pct', String(params.option_slippage_pct));
   if (params.futures_fee_pct != null) q.set('futures_fee_pct', String(params.futures_fee_pct));
   if (params.futures_slippage_pct != null) q.set('futures_slippage_pct', String(params.futures_slippage_pct));
+  if (params.fix_tc != null) q.set('fix_tc', String(params.fix_tc));
+  if (params.use_vol_bump_tc != null) {
+    q.set('use_vol_bump_tc', params.use_vol_bump_tc ? 'true' : 'false');
+  }
   // HOM ledger knobs
   if (params.rebalance) q.set('hom_rebalance', String(params.rebalance));
   if (params.preset) q.set('hom_preset', String(params.preset));
@@ -868,6 +872,10 @@ export function qisHoldingsExcelUrl(
     if (volRv.futures_fee_pct != null) q.set('futures_fee_pct', String(volRv.futures_fee_pct));
     if (volRv.futures_slippage_pct != null) {
       q.set('futures_slippage_pct', String(volRv.futures_slippage_pct));
+    }
+    if (volRv.fix_tc != null) q.set('fix_tc', String(volRv.fix_tc));
+    if (volRv.use_vol_bump_tc != null) {
+      q.set('use_vol_bump_tc', volRv.use_vol_bump_tc ? 'true' : 'false');
     }
   }
   q.set('persist', 'true');

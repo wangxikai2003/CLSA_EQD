@@ -95,10 +95,10 @@ def report_greeks(
 
     - ``hedge_pt_delta``: ``δ_F · m`` — auto-hedge execution basis
       (portfolio: ``Σ n·δ·m_opt + N_fut·m_fut``).
-    - ``cash_delta_1pct`` / ``delta``: ``δ_F · m · S_map · 0.01`` where
-      ``S_map = spot`` for options (basis stress) and ``S_map = F`` for futures.
+    - ``cash_delta_1pct`` / ``delta`` (UI: **Basis risk**): ``δ_F · m · S_map · 0.01``
+      where ``S_map = spot`` for options (S–F basis) and ``S_map = F`` for futures.
 
-    Cash gamma (pure second-order; no linear Δ₁% expansion):
+    Cash gamma (pure second-order; no linear basis-risk expansion):
 
     - ``cash_gamma_1pct_delta`` / ``gamma``: ``γ_F · m · F² · 0.01``
       (0 for futures). Optional PnL helper:

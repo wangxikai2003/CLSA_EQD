@@ -465,6 +465,11 @@ const QisView: React.FC = () => {
   };
   const [optFeePct, setOptFeePct] = useState(0);
   const [optSlipPct, setOptSlipPct] = useState(0);
+  const [futFeePct, setFutFeePct] = useState(0);
+  const [futSlipPct, setFutSlipPct] = useState(0);
+  /** Vol-bump option TC (B76 ±bump + fix_tc). Default off → cost ≡ 0 unless % fees set. */
+  const [useVolBumpTc, setUseVolBumpTc] = useState(false);
+  const [fixTcPts, setFixTcPts] = useState(0);
   const [homUniverse, setHomUniverse] = useState<QisHomUniverse>('300');
   const [homRebalance, setHomRebalance] = useState<QisHomRebalance>('daily');
   const [homKurtPreset, setHomKurtPreset] = useState<QisHomKurtPreset>('S1');
@@ -667,6 +672,10 @@ const QisView: React.FC = () => {
         lMax,
         optFeePct,
         optSlipPct,
+        futFeePct,
+        futSlipPct,
+        useVolBumpTc,
+        fixTcPts,
         maxDdPct,
         reboundRatio,
         basketLookback,
@@ -691,6 +700,10 @@ const QisView: React.FC = () => {
       lMax,
       optFeePct,
       optSlipPct,
+      futFeePct,
+      futSlipPct,
+      useVolBumpTc,
+      fixTcPts,
       maxDdPct,
       reboundRatio,
       basketLookback,
@@ -707,6 +720,18 @@ const QisView: React.FC = () => {
       tbFeePa,
       tbMmfRate,
     ],
+  );
+
+  const volRvCostParams = useMemo(
+    () => ({
+      option_fee_pct: optFeePct,
+      option_slippage_pct: optSlipPct,
+      futures_fee_pct: futFeePct,
+      futures_slippage_pct: futSlipPct,
+      use_vol_bump_tc: useVolBumpTc,
+      fix_tc: useVolBumpTc ? fixTcPts : 0,
+    }),
+    [optFeePct, optSlipPct, futFeePct, futSlipPct, useVolBumpTc, fixTcPts],
   );
   const paramsDirty = appliedManualKey != null && appliedManualKey !== manualParamKey;
 
@@ -805,8 +830,7 @@ const QisView: React.FC = () => {
                   l_min: lMin,
                   l_max: lMax,
                   hedger_mode: hedgerMode,
-                  option_fee_pct: optFeePct,
-                  option_slippage_pct: optSlipPct,
+                  ...volRvCostParams,
                   ablation: true,
                 }
               : undefined,
@@ -996,8 +1020,7 @@ const QisView: React.FC = () => {
               target_otm_delta: targetOtmDelta,
               long_delta_threshold: longDeltaThr,
               hedger_mode: hedgerMode,
-              option_fee_pct: optFeePct,
-              option_slippage_pct: optSlipPct,
+              ...volRvCostParams,
               ablation: true,
             },
           );
@@ -1060,6 +1083,11 @@ const QisView: React.FC = () => {
     hedgerMode,
     optFeePct,
     optSlipPct,
+    futFeePct,
+    futSlipPct,
+    useVolBumpTc,
+    fixTcPts,
+    volRvCostParams,
     data?.nav?.length,
     data?._cache?.run_id,
   ]);
@@ -1788,8 +1816,7 @@ const QisView: React.FC = () => {
                         l_min: lMin,
                         l_max: lMax,
                         hedger_mode: hedgerMode,
-                        option_fee_pct: optFeePct,
-                        option_slippage_pct: optSlipPct,
+                        ...volRvCostParams,
                       }
                     : undefined,
                 )}
@@ -2567,8 +2594,53 @@ const QisView: React.FC = () => {
                     className="w-14 px-1 py-0.5 border border-slate-200 rounded text-[10px] font-bold text-[#000066] disabled:opacity-40"
                   />
                 </label>
+                <div className="flex items-center gap-1.5">
+                  <span className="text-[9px] font-bold uppercase tracking-wide text-slate-400">
+                    Vol-bump TC
+                  </span>
+                  <div className="flex rounded-md border border-slate-200 overflow-hidden">
+                    {(
+                      [
+                        { on: false, label: 'Off' },
+                        { on: true, label: 'On' },
+                      ] as const
+                    ).map((opt) => (
+                      <button
+                        key={String(opt.on)}
+                        type="button"
+                        disabled={loading}
+                        onClick={() => setUseVolBumpTc(opt.on)}
+                        className={segBtnClass(useVolBumpTc === opt.on, loading)}
+                        title="开启后按 B76(IV±bump) 与 level 之差 + fix_tc 计期权成本"
+                      >
+                        {opt.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+                <label
+                  className={`flex items-center gap-1 text-[10px] ${
+                    useVolBumpTc ? 'text-slate-500' : 'text-slate-300'
+                  }`}
+                >
+                  Fix TC
+                  <input
+                    type="number"
+                    min={0}
+                    max={50}
+                    step={0.05}
+                    disabled={loading || !useVolBumpTc}
+                    value={fixTcPts}
+                    onChange={(e) => {
+                      const v = Number(e.target.value);
+                      if (Number.isFinite(v) && v >= 0) setFixTcPts(v);
+                    }}
+                    className="w-14 px-1 py-0.5 border border-slate-200 rounded text-[10px] font-bold text-[#000066] disabled:opacity-40"
+                    title="报价点数；仅 Vol-bump TC=On 时生效"
+                  />
+                </label>
                 <label className="flex items-center gap-1 text-[10px] text-slate-500">
-                  Fee %
+                  Opt fee%
                   <input
                     type="number"
                     min={0}
@@ -2581,10 +2653,11 @@ const QisView: React.FC = () => {
                       if (Number.isFinite(v) && v >= 0) setOptFeePct(v / 100);
                     }}
                     className="w-14 px-1 py-0.5 border border-slate-200 rounded text-[10px] font-bold text-[#000066]"
+                    title="期权名义比例手续费（与 vol-bump 叠加）"
                   />
                 </label>
                 <label className="flex items-center gap-1 text-[10px] text-slate-500">
-                  Slip %
+                  Opt slip%
                   <input
                     type="number"
                     min={0}
@@ -2595,6 +2668,38 @@ const QisView: React.FC = () => {
                     onChange={(e) => {
                       const v = Number(e.target.value);
                       if (Number.isFinite(v) && v >= 0) setOptSlipPct(v / 100);
+                    }}
+                    className="w-14 px-1 py-0.5 border border-slate-200 rounded text-[10px] font-bold text-[#000066]"
+                  />
+                </label>
+                <label className="flex items-center gap-1 text-[10px] text-slate-500">
+                  Fut fee%
+                  <input
+                    type="number"
+                    min={0}
+                    max={5}
+                    step={0.01}
+                    disabled={loading}
+                    value={futFeePct * 100}
+                    onChange={(e) => {
+                      const v = Number(e.target.value);
+                      if (Number.isFinite(v) && v >= 0) setFutFeePct(v / 100);
+                    }}
+                    className="w-14 px-1 py-0.5 border border-slate-200 rounded text-[10px] font-bold text-[#000066]"
+                  />
+                </label>
+                <label className="flex items-center gap-1 text-[10px] text-slate-500">
+                  Fut slip%
+                  <input
+                    type="number"
+                    min={0}
+                    max={5}
+                    step={0.01}
+                    disabled={loading}
+                    value={futSlipPct * 100}
+                    onChange={(e) => {
+                      const v = Number(e.target.value);
+                      if (Number.isFinite(v) && v >= 0) setFutSlipPct(v / 100);
                     }}
                     className="w-14 px-1 py-0.5 border border-slate-200 rounded text-[10px] font-bold text-[#000066]"
                   />
@@ -3176,6 +3281,29 @@ const QisView: React.FC = () => {
                   <div>MMF: {Number(data.params?.mmf_rate ?? 0.02) * 100}% p.a.</div>
                   <div>Take-profit: {Number(data.params?.take_profit_pa ?? 0.06) * 100}% p.a.</div>
                 </>
+              ) : isVolRv ? (
+                <>
+                  <div>
+                    Vol-bump TC: {volRvCostTotals?.useVolBump || data.params?.use_vol_bump_tc ? 'On' : 'Off'}
+                    {Number(data.params?.fix_tc ?? 0) > 0
+                      ? ` · fix_tc=${Number(data.params?.fix_tc)}pt`
+                      : ''}
+                  </div>
+                  <div>
+                    Opt fee/slip:{' '}
+                    {((Number(data.params?.option_fee_pct ?? 0) +
+                      Number(data.params?.option_slippage_pct ?? 0)) *
+                      100).toFixed(2)}
+                    %
+                  </div>
+                  <div>
+                    Fut fee/slip:{' '}
+                    {((Number(data.params?.futures_fee_pct ?? 0) +
+                      Number(data.params?.futures_slippage_pct ?? 0)) *
+                      100).toFixed(2)}
+                    %
+                  </div>
+                </>
               ) : (
                 <>
                   <div>Slippage: {data.params?.slippage_bp ?? '—'} bp</div>
@@ -3364,8 +3492,7 @@ const QisView: React.FC = () => {
                 l_min: lMin,
                 l_max: lMax,
                 hedger_mode: hedgerMode,
-                option_fee_pct: optFeePct,
-                option_slippage_pct: optSlipPct,
+                ...volRvCostParams,
               }}
             />
           )}
@@ -3520,12 +3647,12 @@ const QisView: React.FC = () => {
                 <div className="bg-white rounded-lg border border-slate-200 p-4 overflow-x-auto">
                   <h3 className="font-bold text-[#000066] text-sm mb-2">Transaction Cost 分解</h3>
                   <p className="text-[10px] text-slate-500 mb-3">
-                    默认关闭：use_vol_bump_tc=
-                    {volRvCostTotals.useVolBump ? 'true' : 'false'}，fix_tc=
-                    {volRvCostTotals.fixTcPts} pt。开启后：买{' '}
+                    顶部可调：Vol-bump TC=
+                    {volRvCostTotals.useVolBump ? 'On' : 'Off'}，fix_tc=
+                    {volRvCostTotals.fixTcPts} pt；另叠加 Opt/Fut 比例费。Vol-bump 开启后：买{' '}
                     <span className="font-mono">B76(IV+bump)−level+fix_tc</span>；卖{' '}
                     <span className="font-mono">level−B76(IV−bump)+fix_tc</span>
-                    ；bump=max(0.5%, IV×3%)；点数×乘数→CNY。
+                    ；bump=max(0.5%, IV×3%)；点数×乘数→CNY。改完点 Refresh 应用。
                   </p>
                   <table className="w-full text-xs">
                     <thead>

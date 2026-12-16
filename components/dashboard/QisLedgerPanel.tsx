@@ -115,9 +115,9 @@ function LedgerTable({
           {!aggregate && (
             <th
               className="py-1.5 font-bold text-right"
-              title="Δ_pt=对冲点数敞口(δ·m)；Δ₁%=基差现金敞口(期权用S、期货用F的+1%)；Γ_cash=纯二阶γ·F²·0.01；ν=IV+1vol；Θ=1日"
+              title="Δ_pt=对冲点数敞口(δ·m)；Basis risk=现货–远期基差现金敞口(期权用S、期货用F的+1%)；Γ_c=纯二阶γ·F²·0.01；ν=IV+1vol；Θ=1日"
             >
-              Δ_pt / Δ₁% / Γ_c / ν / Θ
+              Δ_pt / Basis risk / Γ_c / ν / Θ
             </th>
           )}
         </tr>
@@ -238,6 +238,8 @@ const QisLedgerPanel: React.FC<{
     option_slippage_pct: params.option_slippage_pct,
     futures_fee_pct: params.futures_fee_pct,
     futures_slippage_pct: params.futures_slippage_pct,
+    use_vol_bump_tc: params.use_vol_bump_tc,
+    fix_tc: params.fix_tc,
     lambda_tilt: params.lambda_tilt,
     l_min: params.l_min,
     l_max: params.l_max,
@@ -406,9 +408,9 @@ const QisLedgerPanel: React.FC<{
           <>
             <div
               className="tabular-nums text-[#000066]"
-              title="Δ_pt：对冲执行点数净敞口（对冲后应≈0）；Δ₁%：期权用S、期货用F的+1%现金基差敞口"
+              title="Δ_pt：对冲执行点数净敞口（对冲后应≈0）；Basis risk：期权用S、期货用F的+1%现货–远期基差现金敞口"
             >
-              Δ_pt {num(summary.eod_hedge_pt_delta, 1)} · Δ₁% {num(summary.eod_delta, 1)}
+              Δ_pt {num(summary.eod_hedge_pt_delta, 1)} · Basis risk {num(summary.eod_delta, 1)}
             </div>
             <div
               className="tabular-nums text-slate-500"
