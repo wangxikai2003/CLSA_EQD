@@ -568,6 +568,97 @@ def pick_atm_strike(slice_: pd.DataFrame, forward: float) -> Optional[float]:
     return min(pool, key=lambda k: abs(k - float(forward)))
 
 
+
+def sample_vol_rv_iv_day(
+    day_opts: pd.DataFrame,
+    today: str,
+    dates: Sequence[str],
+    *,
+    short_min_dte: int = SHORT_MIN_DTE,
+    target_otm_delta: float = DEFAULT_TARGET_OTM_DELTA,
+    quarter_months: Sequence[int] = (3, 6, 9, 12),
+) -> Dict[str, Any]:
+    """IVs matching Vol RV strike selection: near ATM C/P + deferred OTM C/P.
+
+    Values are absolute vols (e.g. 0.20 = 20%). Missing legs are None.
+    """
+    out: Dict[str, Any] = {
+        "d": str(today)[:10],
+        "near_atm_call": None,
+        "near_atm_put": None,
+        "far_otm_call": None,
+        "far_otm_put": None,
+        "near_expiry": None,
+        "far_expiry": None,
+        "near_atm_strike": None,
+        "far_otm_call_strike": None,
+        "far_otm_put_strike": None,
+    }
+    if day_opts is None or day_opts.empty:
+        return out
+    short_exp = select_short_expiry(day_opts, today, dates, short_min_dte)
+    if short_exp is None:
+        return out
+    short_slice = day_opts[day_opts["expiry"].astype(str).str[:10] == short_exp]
+    if short_slice.empty:
+        return out
+    F_s = float(short_slice["forward"].median())
+    if not (math.isfinite(F_s) and F_s > 0):
+        return out
+    K_atm = pick_atm_strike(short_slice, F_s)
+    if K_atm is None:
+        return out
+    out["near_expiry"] = short_exp
+    out["near_atm_strike"] = float(K_atm)
+    for cp, key in (("C", "near_atm_call"), ("P", "near_atm_put")):
+        row = short_slice[(short_slice["strike"] == K_atm) & (short_slice["cp"] == cp)]
+        if row.empty:
+            continue
+        iv = float(row.iloc[0]["iv"])
+        if math.isfinite(iv) and iv > 0:
+            out[key] = iv
+
+    cands = select_long_expiry_candidates(
+        day_opts, short_exp, today, dates, prefer_quarter=True, quarter_months=quarter_months
+    )
+    for cand in cands:
+        long_slice = day_opts[day_opts["expiry"].astype(str).str[:10] == cand]
+        if long_slice.empty or len(long_slice) < 4:
+            continue
+        F_l = float(long_slice["forward"].median())
+        if not (math.isfinite(F_l) and F_l > 0):
+            continue
+        got_c = pick_otm_strike_by_delta(long_slice, "C", F_l, target_otm_delta)
+        got_p = pick_otm_strike_by_delta(long_slice, "P", F_l, target_otm_delta)
+        if got_c is None and got_p is None:
+            continue
+        out["far_expiry"] = cand
+        if got_c is not None:
+            K_c, _g, r0 = got_c
+            out["far_otm_call_strike"] = float(K_c)
+            iv = float(r0["iv"])
+            if math.isfinite(iv) and iv > 0:
+                out["far_otm_call"] = iv
+        if got_p is not None:
+            K_p, _g, r0 = got_p
+            out["far_otm_put_strike"] = float(K_p)
+            iv = float(r0["iv"])
+            if math.isfinite(iv) and iv > 0:
+                out["far_otm_put"] = iv
+        break
+    return out
+
+
+def realized_vol_series(spot: pd.Series, window: int = 30) -> pd.Series:
+    """Annualised realised vol from close-to-close returns (window trading days)."""
+    if spot is None or len(spot) < 2:
+        return pd.Series(dtype=float)
+    s = spot.astype(float).sort_index()
+    ret = s.pct_change()
+    return ret.rolling(int(window), min_periods=max(5, int(window) // 2)).std(ddof=1) * math.sqrt(252)
+
+
+
 def _is_valid_ym(ym: Any) -> bool:
     s = str(ym or "").strip()
     return len(s) == 4 and s.isdigit()
@@ -2316,7 +2407,56 @@ class Csi300VolRvEngine:
                 premium_hist_seed=[],
             )
 
-        return self._pack(ablations)
+        iv_history = self._build_iv_history(dates, opt_by_day, spot)
+        return self._pack(ablations, iv_history=iv_history)
+
+
+    def _build_iv_history(
+        self,
+        dates: Sequence[str],
+        opt_by_day: Dict[str, pd.DataFrame],
+        spot: pd.Series,
+    ) -> Dict[str, Any]:
+        """Daily near-ATM / far-OTM IVs (strategy selection) + 30D realised vol."""
+        rv = realized_vol_series(spot, 30)
+        dates_o: List[str] = []
+        near_c: List[Optional[float]] = []
+        near_p: List[Optional[float]] = []
+        far_c: List[Optional[float]] = []
+        far_p: List[Optional[float]] = []
+        rv30: List[Optional[float]] = []
+        for d in dates:
+            mark = sample_vol_rv_iv_day(
+                opt_by_day.get(d, pd.DataFrame()),
+                d,
+                dates,
+                short_min_dte=self.short_min_dte,
+                target_otm_delta=self.target_otm_delta,
+                quarter_months=self.quarter_months,
+            )
+            dates_o.append(d)
+            near_c.append(mark.get("near_atm_call"))
+            near_p.append(mark.get("near_atm_put"))
+            far_c.append(mark.get("far_otm_call"))
+            far_p.append(mark.get("far_otm_put"))
+            v = float(rv.loc[d]) if d in rv.index and pd.notna(rv.loc[d]) else float("nan")
+            rv30.append(None if not math.isfinite(v) else float(v))
+        return {
+            "dates": dates_o,
+            "near_atm_call": near_c,
+            "near_atm_put": near_p,
+            "far_otm_call": far_c,
+            "far_otm_put": far_p,
+            "rv_30": rv30,
+            "meta": {
+                "target_otm_delta": self.target_otm_delta,
+                "short_min_dte": self.short_min_dte,
+                "rv_window": 30,
+                "universe": self.universe,
+                "product": self.product,
+                "unit": "absolute_vol",
+            },
+        }
 
     def _pack_nav(
         self, sim: Dict[str, Any]
@@ -2383,7 +2523,11 @@ class Csi300VolRvEngine:
         }
         return nav_chart, nav_daily, metrics, yearly, summary
 
-    def _pack(self, ablations: Dict[str, Dict[str, Any]]) -> Dict[str, Any]:
+    def _pack(
+        self,
+        ablations: Dict[str, Dict[str, Any]],
+        iv_history: Optional[Dict[str, Any]] = None,
+    ) -> Dict[str, Any]:
         main = ablations["step3_dynamic_leverage"]
         nav_chart, nav_daily, metrics, yearly, summary = self._pack_nav(main)
         rows = main["rows"]
@@ -2607,6 +2751,16 @@ class Csi300VolRvEngine:
                 "spread": [None for _ in idx],
                 "position": [int(perf[i]["position"]) for i in idx],
                 "signal_mode": "csi300_vol_rv",
+            },
+            "iv_history": iv_history
+            or {
+                "dates": [],
+                "near_atm_call": [],
+                "near_atm_put": [],
+                "far_otm_call": [],
+                "far_otm_put": [],
+                "rv_30": [],
+                "meta": {},
             },
             **self._ledger_payload(),
         }

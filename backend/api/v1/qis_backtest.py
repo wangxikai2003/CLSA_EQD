@@ -209,6 +209,35 @@ def _ensure_hom(
     )
 
 
+
+def _attach_vol_rv_iv_history(payload: Dict[str, Any], *, universe: str, target_otm_delta: float) -> Dict[str, Any]:
+    """Fill iv_history for cached payloads that predate the chart field."""
+    hist = payload.get("iv_history") if isinstance(payload, dict) else None
+    if isinstance(hist, dict) and hist.get("dates"):
+        return payload
+    try:
+        from engine.csi300_vol_rv_strategy import Csi300VolRvEngine
+
+        eng = Csi300VolRvEngine(universe=universe, target_otm_delta=target_otm_delta)
+        opt, spot, fut = eng._load()
+        opt_by_day = {td: g.copy() for td, g in opt.groupby("trade_date")}
+        fut_by_day = eng._fut_map(fut)
+        dates = sorted(set(opt_by_day) & set(spot.index) & set(fut_by_day))
+        params = payload.get("params") or {}
+        start = params.get("start_date") or (payload.get("summary") or {}).get("start")
+        end = params.get("end_date") or (payload.get("summary") or {}).get("end")
+        if start:
+            dates = [d for d in dates if d >= str(start)[:10]]
+        if end:
+            dates = [d for d in dates if d <= str(end)[:10]]
+        payload = dict(payload)
+        payload["iv_history"] = eng._build_iv_history(dates, opt_by_day, spot)
+    except Exception:
+        # Chart is optional; never fail the NAV payload.
+        pass
+    return payload
+
+
 def _ensure_vol_rv(
     *,
     src: str,
@@ -298,18 +327,24 @@ def _ensure_vol_rv(
             signal_mode=sig,
         )
         if hit is not None:
-            return hit
+            return _attach_vol_rv_iv_history(
+                hit, universe=uni, target_otm_delta=target_otm_delta
+            )
         mem = _cache.get("vol_rv_map") or {}
         if mem_key in mem:
-            return qrs.attach_cache_meta(
-                mem[mem_key],
-                hit=True,
-                source="memory",
-                source_key=src,
-                tenor_pair=cache_tenor,
-                side_mode=CACHE_SIDE,
-                spread_mode=CACHE_SPREAD,
-                signal_mode=sig,
+            return _attach_vol_rv_iv_history(
+                qrs.attach_cache_meta(
+                    mem[mem_key],
+                    hit=True,
+                    source="memory",
+                    source_key=src,
+                    tenor_pair=cache_tenor,
+                    side_mode=CACHE_SIDE,
+                    spread_mode=CACHE_SPREAD,
+                    signal_mode=sig,
+                ),
+                universe=uni,
+                target_otm_delta=target_otm_delta,
             )
     try:
         payload = run_csi300_vol_rv(

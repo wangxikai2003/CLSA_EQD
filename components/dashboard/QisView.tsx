@@ -43,6 +43,7 @@ import AutocallableSnowballPanel from './AutocallableSnowballPanel';
 import AutocallableSnowballInspector from './AutocallableSnowballInspector';
 import TengboHuiyingPanel from './TengboHuiyingPanel';
 import QisLedgerPanel from './QisLedgerPanel';
+import QisVolRvIvChart from './QisVolRvIvChart';
 import { useSyncAgentContext } from '../../hooks/useSyncAgentContext';
 const CAL_VOL_TENORS: { key: QisTenorPair; label: string }[] = [
   { key: '3M-6M', label: '3M–6M' },
@@ -3479,6 +3480,8 @@ const QisView: React.FC = () => {
                   : '黄线：净值（粗）与 IV spread（细）。点落在 spread 轴上：Long/Normal 红 · Short/Reverse 绿 · 平仓蓝（由 executed position 变化推导）。贴边滑条：横向/纵向缩放与平移。'}
             </p>
           </div>
+
+          {isVolRv && <QisVolRvIvChart history={data?.iv_history} />}
 
           {isVolRv && (
             <QisLedgerPanel

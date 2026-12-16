@@ -500,6 +500,24 @@ export interface QisAutocallInspectResponse {
   n_live?: number;
 }
 
+
+export interface QisVolRvIvHistory {
+  dates: string[];
+  near_atm_call: (number | null)[];
+  near_atm_put: (number | null)[];
+  far_otm_call: (number | null)[];
+  far_otm_put: (number | null)[];
+  rv_30: (number | null)[];
+  meta?: {
+    target_otm_delta?: number;
+    short_min_dte?: number;
+    rv_window?: number;
+    universe?: string;
+    product?: string;
+    unit?: string;
+  };
+}
+
 export interface QisBacktestResponse {
   strategy_id: string;
   strategy_name: string;
@@ -545,6 +563,8 @@ export interface QisBacktestResponse {
   pnl_attribution?: QisVolRvAttribution;
   /** CSI 300 Vol RV net greeks + dynamic leverage. */
   greeks_summary?: QisVolRvGreeksSummary;
+  /** Near-ATM / far-OTM inverted IVs + 30D realised vol (strategy strike selection). */
+  iv_history?: QisVolRvIvHistory;
   /** QIS Basket risk-parity block. */
   basket?: QisBasketBlock;
   /** Vol RV ledger is stored beside the chart payload and loaded by date. */
