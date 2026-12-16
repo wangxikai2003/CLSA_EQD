@@ -518,6 +518,34 @@ export interface QisVolRvIvHistory {
   };
 }
 
+export interface QisVolRvPremiumHistory {
+  dates: string[];
+  premium_receive: (number | null)[];
+  premium_pay: (number | null)[];
+  /** receive/pay when both legs open; null otherwise. */
+  premium_ratio?: (number | null)[];
+  meta?: {
+    book_mode?: string;
+    short_structure?: string;
+    chart_mode?: 'ratio' | 'receive_only' | 'pay_only' | string;
+    unit?: string;
+    ratio_def?: string;
+    universe?: string;
+    product?: string;
+  };
+}
+
+export interface QisCsvc300cBenchmark {
+  code: string;
+  name: string;
+  source?: string;
+  base_date: string;
+  base_close: number;
+  dates: string[];
+  nav: number[];
+  n_days: number;
+}
+
 export interface QisBacktestResponse {
   strategy_id: string;
   strategy_name: string;
@@ -565,6 +593,8 @@ export interface QisBacktestResponse {
   greeks_summary?: QisVolRvGreeksSummary;
   /** Near-ATM / far-OTM inverted IVs + 30D realised vol (strategy strike selection). */
   iv_history?: QisVolRvIvHistory;
+  /** Daily open-day unit premium / forward (receive=short, pay=long). */
+  premium_history?: QisVolRvPremiumHistory;
   /** QIS Basket risk-parity block. */
   basket?: QisBasketBlock;
   /** Vol RV ledger is stored beside the chart payload and loaded by date. */
@@ -607,6 +637,13 @@ export function fetchQisStrategies(opts?: AbortSignal | FetchRetryOpts) {
   return getJsonWithRetry<{ strategies: QisStrategyInfo[] }>(
     '/api/v1/qis/strategies',
     _asRetryOpts(opts)
+  );
+}
+
+export function fetchCsvc300cBenchmark(opts?: AbortSignal | FetchRetryOpts) {
+  return getJsonWithRetry<QisCsvc300cBenchmark>(
+    '/api/v1/qis/benchmarks/csvc300c',
+    _asRetryOpts(opts),
   );
 }
 

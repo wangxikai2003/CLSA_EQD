@@ -1700,6 +1700,51 @@ def cache_status():
     return {"db": str(qrs.results_db_path(create_parent=False)), "entries": qrs.list_cached()}
 
 
+@router.get("/benchmarks/csvc300c")
+def csvc300c_benchmark():
+    """Wind CSVC300C.WI (沪深300股指期权波动率策略C型) close → unit NAV (÷ first close)."""
+    from data_paths import csvc300c_wi
+
+    path = csvc300c_wi()
+    if path is None or not path.exists():
+        raise HTTPException(404, "csvc300c_wi.parquet not found")
+    try:
+        import pandas as pd
+
+        df = pd.read_parquet(path)
+    except Exception as e:
+        raise HTTPException(500, f"failed to read csvc300c_wi: {e}") from e
+    if df.empty or "trade_date" not in df.columns or "close" not in df.columns:
+        raise HTTPException(500, "csvc300c_wi.parquet missing trade_date/close")
+    work = df.dropna(subset=["trade_date", "close"]).copy()
+    work["trade_date"] = work["trade_date"].astype(str).str[:10]
+    work["close"] = pd.to_numeric(work["close"], errors="coerce")
+    work = work.dropna(subset=["close"]).sort_values("trade_date")
+    if work.empty:
+        raise HTTPException(500, "csvc300c_wi empty after clean")
+    base = float(work["close"].iloc[0])
+    if not (base == base) or base <= 0:
+        raise HTTPException(500, "csvc300c_wi invalid base close")
+    dates = work["trade_date"].tolist()
+    nav = [round(float(c) / base, 8) for c in work["close"].tolist()]
+    name = None
+    if "name" in work.columns and len(work):
+        try:
+            name = str(work["name"].iloc[0])
+        except Exception:
+            name = None
+    return {
+        "code": "CSVC300C.WI",
+        "name": name or "沪深300股指期权波动率策略C型",
+        "source": "Wind",
+        "base_date": dates[0],
+        "base_close": base,
+        "dates": dates,
+        "nav": nav,
+        "n_days": len(dates),
+    }
+
+
 _LEDGER_DROP = {
     "strategy_id",
     "z_window",

@@ -5,6 +5,7 @@ import {
 import { Download, Layers, RefreshCw } from 'lucide-react';
 import {
   fetchAutocallSnowballRun,
+  fetchCsvc300cBenchmark,
   fetchQisBacktest,
   fetchQisStrategies,
   fetchTengboHuiyingRun,
@@ -44,6 +45,7 @@ import AutocallableSnowballInspector from './AutocallableSnowballInspector';
 import TengboHuiyingPanel from './TengboHuiyingPanel';
 import QisLedgerPanel from './QisLedgerPanel';
 import QisVolRvIvChart from './QisVolRvIvChart';
+import QisVolRvPremiumChart from './QisVolRvPremiumChart';
 import { useSyncAgentContext } from '../../hooks/useSyncAgentContext';
 const CAL_VOL_TENORS: { key: QisTenorPair; label: string }[] = [
   { key: '3M-6M', label: '3M–6M' },
@@ -281,7 +283,8 @@ type VolRvCompareId =
   | 'carry_short_strangle'
   | 'carry_short_call'
   | 'carry_short_put'
-  | 'defensive_long';
+  | 'defensive_long'
+  | 'csvc300c';
 
 const VOL_RV_COMPARE_PRESETS: {
   id: VolRvCompareId;
@@ -291,6 +294,7 @@ const VOL_RV_COMPARE_PRESETS: {
   book_mode: QisVolRvBookMode;
   short_structure: QisVolRvShortStructure;
   color: string;
+  kind?: 'strategy' | 'benchmark';
 }[] = [
   {
     id: 'balanced_both',
@@ -337,6 +341,16 @@ const VOL_RV_COMPARE_PRESETS: {
     short_structure: 'strangle',
     color: '#A16207',
   },
+  {
+    id: 'csvc300c',
+    label: 'CSVC300C',
+    hint: 'Wind CSVC300C.WI · 沪深300股指期权波动率策略C型',
+    tilt: 'balanced',
+    book_mode: 'both',
+    short_structure: 'strangle',
+    color: '#BE123C',
+    kind: 'benchmark',
+  },
 ];
 
 function volRvPrimaryMatchesCompare(
@@ -345,6 +359,7 @@ function volRvPrimaryMatchesCompare(
   book: QisVolRvBookMode,
   short: QisVolRvShortStructure,
 ): boolean {
+  if (preset.kind === 'benchmark') return false;
   if (preset.tilt !== tilt || preset.book_mode !== book) return false;
   if (book === 'short_only') return preset.short_structure === short;
   return true;
@@ -988,8 +1003,18 @@ const QisView: React.FC = () => {
 
     Promise.all(
       presets.map(async (p) => {
-        const style = VOL_RV_STYLE_PRESETS[p.tilt];
         try {
+          if (p.kind === 'benchmark' && p.id === 'csvc300c') {
+            const b = await fetchCsvc300cBenchmark({ signal: ac.signal });
+            const nav = (b.dates || [])
+              .map((d, i) => ({
+                d: String(d).slice(0, 10),
+                nav: Number(b.nav?.[i]),
+              }))
+              .filter((r) => r.d && Number.isFinite(r.nav));
+            return { id: p.id, nav, cacheLabel: 'BENCH' } as const;
+          }
+          const style = VOL_RV_STYLE_PRESETS[p.tilt];
           const d = await fetchQisBacktest(
             'csi300_vol_rv',
             false,
@@ -2443,7 +2468,9 @@ const QisView: React.FC = () => {
                           title={
                             isPrimary
                               ? `${p.hint}（当前主曲线，无需叠加）`
-                              : `叠加净值：${p.hint}（用该 Tilt 默认 λ/L，优先读结果库缓存）`
+                              : p.kind === 'benchmark'
+                                ? `叠加基准：${p.hint}`
+                                : `叠加净值：${p.hint}（用该 Tilt 默认 λ/L，优先读结果库缓存）`
                           }
                           onClick={() => {
                             setVolRvCompareIds((prev) =>
@@ -3471,8 +3498,8 @@ const QisView: React.FC = () => {
             <p className="text-[9px] text-slate-400 mt-1">
               {isVolRv
                 ? volRvCompareKeys.length
-                  ? '实线为主策略净值；彩色虚线为 Compare 叠加（各预设用自己的 Tilt 风格 λ/L，命中已跑缓存；同 universe / 费率 / hedger）。与主曲线相同的预设显示为「· 主」。点击日期打开台账。'
-                  : '主曲线 Step3（动态杠杆，实线）；Step2 长端阈值虚线；Step1 全量 EOD 对冲虚线。可用上方 Compare 叠加 Balanced / Carry call·put 等子策略净值（独立拉缓存，不打断主曲线）。点击曲线上的日期打开当日持仓台账。贴边滑条可缩放/平移。'
+                  ? '实线为主策略净值；彩色虚线为 Compare 叠加（子策略用各自 Tilt λ/L 缓存；CSVC300C 为 Wind 基准，close÷首日）。与主曲线相同的预设显示为「· 主」。点击日期打开台账。'
+                  : '主曲线 Step3（动态杠杆，实线）；Step2 长端阈值虚线；Step1 全量 EOD 对冲虚线。可用上方 Compare 叠加 Balanced / Carry / CSVC300C 等。点击曲线上的日期打开当日持仓台账。贴边滑条可缩放/平移。'
                 : isHomFamily
                   ? 'HOM 净值曲线（降频再平衡，无 δ-hedge）。点击日期打开持仓台账；下方为矩诊断图。'
                 : isBasket
@@ -3482,6 +3509,8 @@ const QisView: React.FC = () => {
           </div>
 
           {isVolRv && <QisVolRvIvChart history={data?.iv_history} />}
+
+          {isVolRv && <QisVolRvPremiumChart history={data?.premium_history} />}
 
           {isVolRv && (
             <QisLedgerPanel

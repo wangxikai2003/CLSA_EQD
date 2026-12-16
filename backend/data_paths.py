@@ -45,6 +45,7 @@ HOT_FILES = (
     "index_spot.parquet",
     "vol_spread_levels.parquet",
     "synth_tenors_cache.json.gz",
+    "csvc300c_wi.parquet",
 )
 
 
@@ -190,6 +191,11 @@ def rates_eod() -> Optional[Path]:
 
 def index_spot() -> Optional[Path]:
     return resolve("index_spot.parquet")
+
+
+def csvc300c_wi() -> Optional[Path]:
+    """Wind CSVC300C.WI — 沪深300股指期权波动率策略C型 NAV."""
+    return resolve("csvc300c_wi.parquet")
 
 
 def vol_spread_levels() -> Optional[Path]:

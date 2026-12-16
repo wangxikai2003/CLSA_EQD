@@ -916,6 +916,9 @@ class Vintage:
     legs: List[LegPos] = field(default_factory=list)
     leverage: float = 1.0
     premium_pct: float = float("nan")
+    # Unit premium / forward (same day open). Receive = short ATM; pay = long OTM.
+    premium_receive_pct: float = float("nan")
+    premium_pay_pct: float = float("nan")
 
 
 @dataclass
@@ -1712,6 +1715,7 @@ class Csi300VolRvEngine:
             if not short_legs:
                 return None
             premium_pct = prem / F_s if F_s > 0 else float("nan")
+            prem_f = float(premium_pct) if math.isfinite(premium_pct) else float("nan")
             return Vintage(
                 vintage_id=vintage_id,
                 open_date=d,
@@ -1720,7 +1724,9 @@ class Csi300VolRvEngine:
                 exit_date=self._exit_date_for_expiry(dates, i0, short_exp),
                 legs=short_legs,
                 leverage=1.0,
-                premium_pct=float(premium_pct) if math.isfinite(premium_pct) else float("nan"),
+                premium_pct=prem_f,
+                premium_receive_pct=prem_f,
+                premium_pay_pct=float("nan"),
             )
 
         # ---- long_only: deferred OTM strangle + futures hedge only ----
@@ -1743,8 +1749,10 @@ class Csi300VolRvEngine:
             if picked is None:
                 return None
             long_legs, long_exp, F_l = picked
-            long_prem = sum(abs(p.mid) for p in long_legs)
-            premium_pct = (long_prem / abs(n_long)) / F_l if F_l > 0 and abs(n_long) > 0 else float("nan")
+            premium_pct = (
+                (unit_prem) / F_l if F_l > 0 else float("nan")
+            )
+            prem_f = float(premium_pct) if math.isfinite(premium_pct) else float("nan")
             return Vintage(
                 vintage_id=vintage_id,
                 open_date=d,
@@ -1753,7 +1761,9 @@ class Csi300VolRvEngine:
                 exit_date=self._exit_date_for_expiry(dates, i0, long_exp),
                 legs=long_legs,
                 leverage=float(leverage),
-                premium_pct=float(premium_pct) if math.isfinite(premium_pct) else float("nan"),
+                premium_pct=prem_f,
+                premium_receive_pct=float("nan"),
+                premium_pay_pct=prem_f,
             )
 
         # ---- both: near short ATM + deferred long OTM ----
@@ -1793,8 +1803,12 @@ class Csi300VolRvEngine:
         if picked is None:
             return None
         long_legs, long_exp, F_l = picked
+        # Unit OTM premium (mid is per-contract; not scaled by n).
         long_prem = sum(abs(p.mid) for p in long_legs)
-        premium_pct = long_prem / F_l if F_l > 0 else float("nan")
+        premium_pay = long_prem / F_l if F_l > 0 else float("nan")
+        premium_recv = prem / F_s if F_s > 0 else float("nan")
+        # Leverage still keys off long (pay) premium — same as before.
+        premium_pct = premium_pay
         return Vintage(
             vintage_id=vintage_id,
             open_date=d,
@@ -1804,6 +1818,8 @@ class Csi300VolRvEngine:
             legs=short_legs + long_legs,
             leverage=float(leverage),
             premium_pct=float(premium_pct) if math.isfinite(premium_pct) else float("nan"),
+            premium_receive_pct=float(premium_recv) if math.isfinite(premium_recv) else float("nan"),
+            premium_pay_pct=float(premium_pay) if math.isfinite(premium_pay) else float("nan"),
         )
 
     def _window_metrics(self, nav: pd.Series, daily_ret: pd.Series) -> Dict[str, Any]:
@@ -2117,6 +2133,7 @@ class Csi300VolRvEngine:
             # 3) Open new vintage (premium_ref uses prior days only — no lookahead).
             L = self.lambda_tilt
             pref = causal_premium_ref(premium_hist, self.premium_window, self.target_premium_pct)
+            vin: Optional[Vintage] = None
             if use_dynamic_leverage:
                 # Open at L=1 to observe today's premium, then scale long notionals.
                 vin = self._open_vintage(d, dates, day_opts, nav, leverage=1.0, vintage_id=f"{label}-{d}")
@@ -2337,6 +2354,15 @@ class Csi300VolRvEngine:
             unhedged_band = float(getattr(dec, "unhedged_band_pt_delta", 0.0) or 0.0)
             avg_L = float(np.mean([v.leverage for v in book.vintages])) if book.vintages else float("nan")
 
+            # Premium of the vintage opened today (unit mid / F); null if no open.
+            prem_recv: Optional[float] = None
+            prem_pay: Optional[float] = None
+            if vin is not None:
+                if math.isfinite(vin.premium_receive_pct):
+                    prem_recv = float(vin.premium_receive_pct)
+                if math.isfinite(vin.premium_pay_pct):
+                    prem_pay = float(vin.premium_pay_pct)
+
             rows.append(
                 {
                     "d": d,
@@ -2361,6 +2387,8 @@ class Csi300VolRvEngine:
                     "net_theta": net_theta,
                     "long_dynamic_leverage": avg_L if math.isfinite(avg_L) else None,
                     "hedge_reason": dec.hedge_reason,
+                    "premium_receive_pct": prem_recv,
+                    "premium_pay_pct": prem_pay,
                     "vega_pnl": g_vega,
                     "theta_pnl": g_theta,
                     "gamma_pnl": g_gamma,
@@ -2444,6 +2472,61 @@ class Csi300VolRvEngine:
         iv_history = self._build_iv_history(dates, opt_by_day, spot)
         return self._pack(ablations, iv_history=iv_history)
 
+    def _build_premium_history(self, rows: Sequence[Dict[str, Any]]) -> Dict[str, Any]:
+        """Daily open-day unit premiums (mid/F): receive=short ATM, pay=long OTM.
+
+        When both legs exist (book_mode=both), the chart series is their ratio
+        receive/pay — not the two premiums side by side.
+        """
+        dates_o: List[str] = []
+        recv: List[Optional[float]] = []
+        pay: List[Optional[float]] = []
+        ratio: List[Optional[float]] = []
+        for r in rows:
+            dates_o.append(str(r.get("d") or "")[:10])
+            pr = r.get("premium_receive_pct")
+            pp = r.get("premium_pay_pct")
+            pr_f = (
+                None
+                if pr is None or not math.isfinite(float(pr))
+                else float(pr)
+            )
+            pp_f = (
+                None
+                if pp is None or not math.isfinite(float(pp))
+                else float(pp)
+            )
+            recv.append(pr_f)
+            pay.append(pp_f)
+            if pr_f is not None and pp_f is not None and abs(pp_f) > 1e-12:
+                ratio.append(float(pr_f / pp_f))
+            else:
+                ratio.append(None)
+        mode = self.book_mode
+        if mode == "short_only":
+            chart_mode = "receive_only"
+            unit = "premium_over_forward"
+        elif mode == "long_only":
+            chart_mode = "pay_only"
+            unit = "premium_over_forward"
+        else:
+            chart_mode = "ratio"
+            unit = "receive_over_pay"
+        return {
+            "dates": dates_o,
+            "premium_receive": recv,
+            "premium_pay": pay,
+            "premium_ratio": ratio,
+            "meta": {
+                "book_mode": mode,
+                "short_structure": self.short_structure,
+                "chart_mode": chart_mode,
+                "unit": unit,
+                "ratio_def": "premium_receive / premium_pay",
+                "universe": self.universe,
+                "product": self.product,
+            },
+        }
 
     def _build_iv_history(
         self,
@@ -2796,6 +2879,7 @@ class Csi300VolRvEngine:
                 "rv_30": [],
                 "meta": {},
             },
+            "premium_history": self._build_premium_history(rows),
             **self._ledger_payload(),
         }
 

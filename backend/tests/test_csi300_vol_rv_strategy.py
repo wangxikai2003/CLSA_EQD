@@ -147,6 +147,43 @@ def test_universe_registry():
     assert VOL_RV_UNIVERSES["1000"]["m_fut"] == 200.0
 
 
+def test_csvc300c_benchmark_parquet():
+    from data_paths import csvc300c_wi
+
+    path = csvc300c_wi()
+    assert path is not None and path.exists()
+    df = pd.read_parquet(path)
+    assert {"trade_date", "close"} <= set(df.columns)
+    assert len(df) > 1000
+    assert str(df["trade_date"].iloc[0])[:10] == "2019-12-23"
+    assert float(df["close"].iloc[0]) == pytest.approx(1000.0)
+
+
+def test_premium_history_chart_modes():
+    eng_short = Csi300VolRvEngine(tilt="carry", book_mode="short_only", short_structure="call")
+    ph = eng_short._build_premium_history(
+        [
+            {"d": "2023-04-14", "premium_receive_pct": 0.012, "premium_pay_pct": None},
+            {"d": "2023-04-17", "premium_receive_pct": None, "premium_pay_pct": None},
+        ]
+    )
+    assert ph["meta"]["chart_mode"] == "receive_only"
+    assert ph["premium_receive"][0] == pytest.approx(0.012)
+    assert ph["premium_pay"][0] is None
+
+    eng_long = Csi300VolRvEngine(tilt="defensive", book_mode="long_only")
+    assert eng_long._build_premium_history([])["meta"]["chart_mode"] == "pay_only"
+
+    eng_both = Csi300VolRvEngine(tilt="balanced", book_mode="both")
+    ph2 = eng_both._build_premium_history(
+        [{"d": "2023-04-14", "premium_receive_pct": 0.02, "premium_pay_pct": 0.005}]
+    )
+    assert ph2["meta"]["chart_mode"] == "ratio"
+    assert ph2["meta"]["ratio_def"] == "premium_receive / premium_pay"
+    assert ph2["premium_pay"][0] == pytest.approx(0.005)
+    assert ph2["premium_ratio"][0] == pytest.approx(4.0)
+
+
 @needs_vol_db
 def test_e2e_payload_and_attribution():
     from engine.csi300_vol_rv_strategy import run_csi300_vol_rv
@@ -166,6 +203,13 @@ def test_e2e_payload_and_attribution():
     assert "step1_eod_vanilla" in payload["ablation"]
     assert "step2_long_threshold" in payload["ablation"]
     assert "step3_dynamic_leverage" in payload["ablation"]
+    prem = payload["premium_history"]
+    assert prem["meta"]["chart_mode"] == "ratio"
+    assert len(prem["dates"]) == len(prem["premium_receive"]) == len(prem["premium_pay"])
+    assert len(prem["premium_ratio"]) == len(prem["dates"])
+    assert any(v is not None for v in prem["premium_receive"])
+    assert any(v is not None for v in prem["premium_pay"])
+    assert any(v is not None for v in prem["premium_ratio"])
     attr = payload["pnl_attribution"]
     for i in range(len(attr["dates"])):
         lhs = attr["net_pnl"][i]

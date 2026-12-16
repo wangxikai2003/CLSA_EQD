@@ -45,7 +45,7 @@ RUN set -e; \
   if [ "$USE_GCS_DATA" = "0" ]; then \
     echo "==> USE_GCS_DATA=0: baking market files from context"; \
     for f in \
-      cffex_vol.sqlite rates_eod.parquet index_spot.parquet commodity_fut.sqlite \
+      cffex_vol.sqlite rates_eod.parquet index_spot.parquet csvc300c_wi.parquet commodity_fut.sqlite \
       commodity_vol_au.sqlite commodity_vol_sc.sqlite commodity_vol_gc.sqlite \
       commodity_vol_cl.sqlite commodity_vol_es.sqlite vol_spread_levels.parquet \
       corr_mark_cmds_panel.parquet corr_realized_timeseries.parquet \

@@ -22,6 +22,7 @@ LIVE_SYNC_FILES: Sequence[str] = (
     "commodity_vol_es.sqlite",
     "rates_eod.parquet",
     "index_spot.parquet",
+    "csvc300c_wi.parquet",
     "vol_spread_levels.parquet",
     "corr_mark_cmds_panel.parquet",
     "corr_realized_timeseries.parquet",
