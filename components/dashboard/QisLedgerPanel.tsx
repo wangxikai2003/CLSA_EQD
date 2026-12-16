@@ -115,7 +115,7 @@ function LedgerTable({
           {!aggregate && (
             <th
               className="py-1.5 font-bold text-right"
-              title="Dollar Δ=δ·m·F·0.01（一律用F）；Γ_c=纯二阶γ·m·F²·0.01；ν=IV+1vol；Θ=1日"
+              title="Dollar Δ=δ·m·F（一律用F，不÷100；对冲后净≈0）；Γ_c=γ·m·F²·0.01；ν=IV+1vol；Θ=1日"
             >
               Dollar Δ / Γ_c / ν / Θ
             </th>
@@ -164,7 +164,7 @@ function LedgerTable({
                 <td className={`py-1.5 pr-2 text-right tabular-nums font-bold ${pnlClass(r.total_pnl)}`}>{money(r.total_pnl)}</td>
                 {!aggregate && (
                   <td className="py-1.5 text-right tabular-nums text-slate-600">
-                    {num(r.eod_delta, 1)} / {num(r.eod_gamma, 2)} / {num(r.eod_vega, 1)} /{' '}
+                    {num(r.eod_delta, 0)} / {num(r.eod_gamma, 2)} / {num(r.eod_vega, 1)} /{' '}
                     {num(r.eod_theta, 1)}
                   </td>
                 )}
@@ -408,9 +408,9 @@ const QisLedgerPanel: React.FC<{
           <>
             <div
               className="tabular-nums text-[#000066]"
-              title="Dollar Δ = Σ n·δ_F·m·F × 0.01（期权与期货一律用 F；对冲后应≈0）"
+              title="Dollar Δ = Σ n·δ_F·m·F（一律用 F，不÷100；对冲后净敞口应≈0）"
             >
-              Dollar Δ {num(summary.eod_delta, 1)}
+              Dollar Δ {num(summary.eod_delta, 0)}
             </div>
             <div
               className="tabular-nums text-slate-500"
@@ -457,8 +457,11 @@ const QisLedgerPanel: React.FC<{
       {view === 'day' && !loading && (
         <>
           <LedgerFormulaPanel rows={filtered} summary={summary} params={params} />
-          <LedgerGreeksCharts rows={filtered} />
+          <LedgerGreeksCharts rows={filtered} series={data?.greeks_series} />
         </>
+      )}
+      {view === 'aggregate' && !loading && (
+        <LedgerGreeksCharts rows={[]} series={data?.greeks_series} />
       )}
       <div className="overflow-x-auto">
         <LedgerTable
@@ -474,7 +477,7 @@ const QisLedgerPanel: React.FC<{
         )}
       </div>
       <p className="text-[9px] text-slate-400 mt-2">
-        按 (日期, 合约) 记账。持有盈亏是昨仓盯市，交易盈亏是当日成交相对收盘。费用和滑点不在这张表里。股指期权保证金按中金所卖方公式估算，商品期权不套用。单日视图可筛近/远月与 Call/Put 看 Greeks 分布；公式面板展开可见算法与当日参数。
+        按 (日期, 合约) 记账。持有盈亏是昨仓盯市，交易盈亏是当日成交相对收盘。费用和滑点不在这张表里。股指期权保证金按中金所卖方公式估算，商品期权不套用。单日视图可看 Greeks 时间序列（Call/Put/Future）与当日横截面；公式面板展开可见算法与当日参数。
       </p>
 
       {drawer && createPortal(
@@ -508,8 +511,11 @@ const QisLedgerPanel: React.FC<{
                     summary={summary}
                     params={params}
                   />
-                  {!focus && <LedgerGreeksCharts rows={filtered} />}
+                  {!focus && <LedgerGreeksCharts rows={filtered} series={data?.greeks_series} />}
                 </>
+              )}
+              {view === 'aggregate' && !focus && (
+                <LedgerGreeksCharts rows={[]} series={data?.greeks_series} />
               )}
               <LedgerTable
                 rows={focus ? filtered.filter((r) => r.ticker === focus) : filtered}

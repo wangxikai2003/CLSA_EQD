@@ -717,7 +717,7 @@ export interface QisLedgerRow {
   total_pnl?: number | null;
   /** Hedge-pt residual δ·m (stored; ledger UI no longer shows Δ_pt). */
   eod_hedge_pt_delta?: number | null;
-  /** Dollar Δ = δ·m·F·0.01 (always F). */
+  /** Dollar Δ = δ·m·F (always F; no ÷100). */
   eod_delta?: number | null;
   eod_gamma?: number | null;
   eod_vega?: number | null;
@@ -748,7 +748,7 @@ export interface QisLedgerSummary {
   total_pnl: number;
   n_trades: number;
   eod_hedge_pt_delta: number | null;
-  /** Dollar Δ = Σ δ·m·F·0.01 (always F). */
+  /** Dollar Δ = Σ δ·m·F (always F; no ÷100). */
   eod_delta: number | null;
   eod_gamma: number | null;
   eod_vega: number | null;
@@ -761,6 +761,26 @@ export interface QisLedgerSummary {
   fee?: number;
 }
 
+export interface QisLedgerGreeksSeriesPoint {
+  d: string;
+  call_eod_delta: number;
+  put_eod_delta: number;
+  future_eod_delta: number;
+  total_eod_delta: number;
+  call_eod_gamma: number;
+  put_eod_gamma: number;
+  future_eod_gamma: number;
+  total_eod_gamma: number;
+  call_eod_vega: number;
+  put_eod_vega: number;
+  future_eod_vega: number;
+  total_eod_vega: number;
+  call_eod_theta: number;
+  put_eod_theta: number;
+  future_eod_theta: number;
+  total_eod_theta: number;
+}
+
 export interface QisLedgerResponse {
   strategy_id: string;
   view: 'day' | 'aggregate';
@@ -769,6 +789,7 @@ export interface QisLedgerResponse {
   rows: QisLedgerRow[];
   blotter: QisBlotterRow[];
   summary: QisLedgerSummary;
+  greeks_series?: QisLedgerGreeksSeriesPoint[];
 }
 
 export function fetchQisLedger(

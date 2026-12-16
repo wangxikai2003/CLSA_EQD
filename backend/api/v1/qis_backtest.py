@@ -1683,6 +1683,14 @@ def _public_ledger_row(rec: Dict[str, Any]) -> Dict[str, Any]:
             out[k] = None
         else:
             out[k] = v
+    # Dollar Δ = n·δ·m·F (no ÷100). Rebuild from hedge-pt × F so cached ledgers match.
+    try:
+        ht = float(out.get("eod_hedge_pt_delta"))
+        fwd = float(out.get("forward"))
+        if ht == ht and fwd == fwd and fwd > 0:
+            out["eod_delta"] = ht * fwd
+    except (TypeError, ValueError):
+        pass
     return out
 
 
@@ -1871,6 +1879,9 @@ def download_ledger(
             "fee": 0.0,
             **margin,
         }
+        greeks_series = qrs.ledger_greeks_series(
+            strategy_id, 252, _INITIAL_NAV, tenor, side, spread, sig, src_key=src
+        )
         return {
             "strategy_id": strategy_id,
             "view": "aggregate",
@@ -1879,6 +1890,7 @@ def download_ledger(
             "rows": rows,
             "blotter": [],
             "summary": summary,
+            "greeks_series": greeks_series,
             "ledger": payload.get("ledger") or {},
         }
 
@@ -1905,6 +1917,9 @@ def download_ledger(
         "fee": 0.0,
         **margin,
     }
+    greeks_series = qrs.ledger_greeks_series(
+        strategy_id, 252, _INITIAL_NAV, tenor, side, spread, sig, src_key=src
+    )
     return {
         "strategy_id": strategy_id,
         "view": "day",
@@ -1913,6 +1928,7 @@ def download_ledger(
         "rows": rows,
         "blotter": blotter,
         "summary": summary,
+        "greeks_series": greeks_series,
         "ledger": payload.get("ledger") or {},
     }
 

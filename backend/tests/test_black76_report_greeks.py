@@ -164,8 +164,12 @@ def test_ledger_eod_greeks_dollar_delta_on_f():
     dollar_delta = float(ledger["eod_delta"].sum())
     cash_g = float(ledger["eod_gamma"].sum())
     assert hedge_pt == pytest.approx(0.0, abs=1e-9)
-    # Dollar Δ on F flattens with hedge-pt (no S–F basis residual in ledger column).
-    assert dollar_delta == pytest.approx(0.0, abs=1e-9)
+    # Dollar Δ = n·δ·m·F (no ÷100); flattens with hedge-pt even if S≠F.
+    assert dollar_delta == pytest.approx(0.0, abs=1e-6)
+    opt_row = ledger[ledger["ticker"] == ticker].iloc[0]
+    assert float(opt_row["eod_delta"]) == pytest.approx(
+        float(opt_row["eod_hedge_pt_delta"]) * F, abs=1e-6
+    )
     assert cash_g == pytest.approx(n_opt * gamma * M_opt * (F ** 2) * 0.01)
     assert float(ledger["eod_vega"].sum()) == pytest.approx(n_opt * 20.0 / 100.0 * M_opt)
     assert float(ledger["eod_theta"].sum()) == pytest.approx(n_opt * (-365.0) / 365.0 * M_opt)

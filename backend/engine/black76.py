@@ -97,7 +97,7 @@ def report_greeks(
       (portfolio: ``Σ n·δ·m_opt + N_fut·m_fut``).
     - ``cash_delta_1pct`` / ``delta``: ``δ_F · m · S_map · 0.01``
       where ``S_map = spot`` if provided (basis-aware), else ``F``.
-      Ledger UI stores dollar Δ with ``spot=None`` → always F.
+      Ledger dollar Δ uses ``hedge_pt × F`` (no ÷100), not ``cash_delta_1pct``.
 
     Cash gamma (pure second-order; no linear basis-risk expansion):
 

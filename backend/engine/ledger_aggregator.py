@@ -27,7 +27,7 @@ LEDGER_COLUMNS = [
     "trading_pnl",
     "total_pnl",
     "eod_notional",
-    # eod_hedge_pt_delta = δ·m (execution); eod_delta = dollar Δ = δ·m·F·0.01 (always F).
+    # eod_hedge_pt_delta = δ·m (execution); eod_delta = dollar Δ = δ·m·F (always F; no 0.01).
     "eod_hedge_pt_delta",
     "eod_delta",
     "eod_gamma",
@@ -243,6 +243,7 @@ def build_position_ledger(
                 unit_delta = unit_gamma = unit_vega = unit_theta = 0.0
 
             # Ledger dollar Δ / Γ_c always mark on F (spot kept on row for display only).
+            # Dollar Δ = n·δ·m·F (no ×0.01) — same CNY units as Γ_c's shift in dollar-delta.
             F_mark = _finite(mark.get("forward"))
             if F_mark is None or F_mark <= 0:
                 F_mark = float(close)
@@ -256,6 +257,8 @@ def build_position_ledger(
                 spot=None,
                 is_future=is_fut,
             )
+            hedge_pt = curr_pos * rg["hedge_pt_delta"]
+            dollar_delta = hedge_pt * float(F_mark)
 
             role = _dominant_role((prev or {}).get("roles") or {}, trades)
             ledger_rows.append(
@@ -275,8 +278,8 @@ def build_position_ledger(
                     "trading_pnl": trading,
                     "total_pnl": holding + trading,
                     "eod_notional": curr_pos * float(close) * float(mult),
-                    "eod_hedge_pt_delta": curr_pos * rg["hedge_pt_delta"],
-                    "eod_delta": curr_pos * rg["cash_delta_1pct"],
+                    "eod_hedge_pt_delta": hedge_pt,
+                    "eod_delta": dollar_delta,
                     "eod_gamma": curr_pos * rg["cash_gamma_1pct_delta"],
                     "eod_vega": curr_pos * rg["vega"],
                     "eod_theta": curr_pos * rg["theta"],

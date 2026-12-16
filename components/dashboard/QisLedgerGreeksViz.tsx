@@ -4,16 +4,25 @@ import {
   BarChart,
   CartesianGrid,
   Legend,
+  Line,
+  LineChart,
   ResponsiveContainer,
   Tooltip,
   XAxis,
   YAxis,
 } from 'recharts';
-import { QisLedgerRow, QisLedgerSummary, QisVolRvParams, QisHomParams } from '../../services/api_v1';
+import {
+  QisLedgerGreeksSeriesPoint,
+  QisLedgerRow,
+  QisLedgerSummary,
+  QisVolRvParams,
+  QisHomParams,
+} from '../../services/api_v1';
 
 type TenorFilter = 'all' | 'near' | 'far';
 type CpFilter = 'all' | 'C' | 'P';
 type GreekKey = 'eod_gamma' | 'eod_delta' | 'eod_vega' | 'eod_theta';
+type BucketKey = 'call' | 'put' | 'future' | 'total';
 
 const GREEK_OPTS: { id: GreekKey; label: string }[] = [
   { id: 'eod_gamma', label: 'Γ_c' },
@@ -22,7 +31,14 @@ const GREEK_OPTS: { id: GreekKey; label: string }[] = [
   { id: 'eod_theta', label: 'Θ' },
 ];
 
-/** Display key for dollar delta on F (API field eod_delta = δ·m·F·0.01). */
+const BUCKET_OPTS: { id: BucketKey; label: string; color: string }[] = [
+  { id: 'call', label: 'Call', color: '#0369a1' },
+  { id: 'put', label: 'Put', color: '#9f1239' },
+  { id: 'future', label: 'Future', color: '#0f766e' },
+  { id: 'total', label: '合计', color: '#000066' },
+];
+
+/** Display key for dollar delta on F (API field eod_delta = δ·m·F, no ÷100). */
 const DOLLAR_DELTA_KEY = 'Dollar Δ';
 
 function segBtn(active: boolean) {
@@ -81,7 +97,111 @@ function fmtTick(v: number) {
   return v.toFixed(1);
 }
 
-export function LedgerGreeksCharts({ rows }: { rows: QisLedgerRow[] }) {
+export function LedgerGreeksTimeSeries({
+  series,
+}: {
+  series: QisLedgerGreeksSeriesPoint[] | null | undefined;
+}) {
+  const [metric, setMetric] = useState<GreekKey>('eod_delta');
+  const [buckets, setBuckets] = useState<Record<BucketKey, boolean>>({
+    call: true,
+    put: true,
+    future: true,
+    total: true,
+  });
+
+  const chartData = useMemo(() => {
+    if (!series?.length) return [];
+    return series.map((pt) => {
+      const row: Record<string, string | number> = { d: pt.d };
+      for (const b of BUCKET_OPTS) {
+        const key = `${b.id}_${metric}` as keyof QisLedgerGreeksSeriesPoint;
+        const v = Number(pt[key]);
+        row[b.label] = Number.isFinite(v) ? v : 0;
+      }
+      return row;
+    });
+  }, [series, metric]);
+
+  const toggleBucket = (id: BucketKey) => {
+    setBuckets((prev) => ({ ...prev, [id]: !prev[id] }));
+  };
+
+  if (!series?.length) {
+    return (
+      <p className="text-[11px] text-slate-400 py-2">暂无全周期 Greeks 时间序列（需已写入台账）。</p>
+    );
+  }
+
+  const metricLabel = GREEK_OPTS.find((g) => g.id === metric)?.label || metric;
+
+  return (
+    <div className="mb-4 border border-slate-200 rounded-md p-2 space-y-2">
+      <div className="flex flex-wrap items-center gap-2">
+        <span className="text-[10px] font-bold text-[#000066]">Greeks 时间序列</span>
+        <span className="text-[10px] font-bold text-slate-500 ml-1">指标</span>
+        <div className="flex rounded-md border border-slate-200 overflow-hidden">
+          {GREEK_OPTS.map((g) => (
+            <button
+              key={g.id}
+              type="button"
+              className={segBtn(metric === g.id)}
+              onClick={() => setMetric(g.id)}
+            >
+              {g.label}
+            </button>
+          ))}
+        </div>
+        <span className="text-[10px] font-bold text-slate-500 ml-1">显示</span>
+        <div className="flex rounded-md border border-slate-200 overflow-hidden">
+          {BUCKET_OPTS.map((b) => (
+            <button
+              key={b.id}
+              type="button"
+              className={segBtn(buckets[b.id])}
+              onClick={() => toggleBucket(b.id)}
+            >
+              {b.label}
+            </button>
+          ))}
+        </div>
+      </div>
+      <div className="text-[10px] text-slate-500">
+        {metricLabel} 按日加总 · Call / Put / Future 可开关（合计 = 三者之和；对冲后 Dollar Δ 合计应 ≈ 0）
+      </div>
+      <div className="h-64">
+        <ResponsiveContainer width="100%" height="100%">
+          <LineChart data={chartData} margin={{ top: 8, right: 8, left: 0, bottom: 4 }}>
+            <CartesianGrid strokeDasharray="3 3" stroke="#e2e8f0" />
+            <XAxis dataKey="d" tick={{ fontSize: 9 }} minTickGap={40} />
+            <YAxis tick={{ fontSize: 10 }} tickFormatter={fmtTick} width={52} />
+            <Tooltip formatter={(v: number) => fmtTick(v)} contentStyle={{ fontSize: 11 }} />
+            <Legend wrapperStyle={{ fontSize: 10 }} />
+            {BUCKET_OPTS.filter((b) => buckets[b.id]).map((b) => (
+              <Line
+                key={b.id}
+                type="monotone"
+                dataKey={b.label}
+                stroke={b.color}
+                dot={false}
+                strokeWidth={b.id === 'total' ? 2 : 1.5}
+                strokeDasharray={b.id === 'total' ? '4 3' : undefined}
+              />
+            ))}
+          </LineChart>
+        </ResponsiveContainer>
+      </div>
+    </div>
+  );
+}
+
+export function LedgerGreeksCharts({
+  rows,
+  series,
+}: {
+  rows: QisLedgerRow[];
+  series?: QisLedgerGreeksSeriesPoint[] | null;
+}) {
   const [tenor, setTenor] = useState<TenorFilter>('all');
   const [cp, setCp] = useState<CpFilter>('all');
   const [metric, setMetric] = useState<GreekKey>('eod_gamma');
@@ -143,16 +263,18 @@ export function LedgerGreeksCharts({ rows }: { rows: QisLedgerRow[] }) {
     );
   }, [filtered]);
 
-  if (!optionRows(rows).length) {
-    return (
-      <p className="text-[11px] text-slate-400 py-2">当日无期权持仓，无法画 Greeks 分布。</p>
-    );
-  }
-
   const metricLabel = GREEK_OPTS.find((g) => g.id === metric)?.label || metric;
+  const hasOpts = optionRows(rows).length > 0;
 
   return (
     <div className="mb-4 space-y-3">
+      <LedgerGreeksTimeSeries series={series} />
+      {!hasOpts ? (
+        <p className="text-[11px] text-slate-400 py-2">当日无期权持仓，无法画横截面 Greeks 分布。</p>
+      ) : null}
+      {hasOpts ? (
+      <>
+      <div className="text-[10px] font-bold text-[#000066]">当日横截面分布</div>
       <div className="flex flex-wrap items-center gap-2">
         <span className="text-[10px] font-bold text-slate-500">Tenor</span>
         <div className="flex rounded-md border border-slate-200 overflow-hidden">
@@ -271,6 +393,8 @@ export function LedgerGreeksCharts({ rows }: { rows: QisLedgerRow[] }) {
           </ResponsiveContainer>
         </div>
       </div>
+      </>
+      ) : null}
     </div>
   );
 }
@@ -358,7 +482,8 @@ export function LedgerFormulaPanel({
           <div className="font-bold text-slate-500 mb-1">报表：Dollar Δ / Cash Gamma</div>
           <ul className="list-disc pl-4 space-y-1 leading-relaxed">
             <li>
-              <b>Dollar Δ</b> = Σ n·δ_F·m·F × 0.01（期权与期货一律用 F；对冲后应 ≈ 0）。
+              <b>Dollar Δ</b> = Σ n·δ_F·m·F（一律用 F，不 ÷100；F 变动对应的现金敏感度；对冲后净敞口 ≈ 0）。
+              与 Γ_c 同为「绝对 dollar-delta」单位：Γ_c ≈ F +1% 时 Dollar Δ 的变化量。
             </li>
             <li>
               <b>Γ_c</b> = Σ n·γ_F·m_opt·F² × 0.01（纯二阶；用 F；期货为 0）。

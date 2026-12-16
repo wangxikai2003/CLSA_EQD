@@ -2,10 +2,11 @@
 from __future__ import annotations
 
 import json
+import math
 import sqlite3
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Dict, Optional
+from typing import Any, Dict, List, Optional
 
 ROOT = Path(__file__).resolve().parents[3]  # CLSA_EQD
 REPO = ROOT.parent
@@ -1003,3 +1004,113 @@ def ledger_aggregate(
         return _rows_to_dicts(cur)
     finally:
         conn.close()
+
+
+def ledger_greeks_series(
+    strategy_id: str,
+    z_window: int,
+    initial_nav: float,
+    tenor_pair: str,
+    side_mode: str,
+    spread_mode: str,
+    signal_mode: str,
+    src_key: Optional[str] = None,
+) -> List[Dict[str, Any]]:
+    """Daily EOD greek totals split by Call / Put / Future.
+
+    Dollar Δ uses hedge-pt × F (no ÷100) when both fields exist.
+    """
+    from collections import defaultdict
+
+    bundle = _pg_ledger_rows(
+        strategy_id,
+        z_window,
+        initial_nav,
+        tenor_pair,
+        side_mode,
+        spread_mode,
+        signal_mode,
+        src_key=src_key,
+    )
+    ledger: List[Dict[str, Any]] = []
+    if bundle is not None:
+        ledger = list(bundle.get("position_pnl_ledger") or [])
+    elif _sqlite_fallback_allowed():
+        conn = connect(create=True)
+        try:
+            key = _key_args(
+                strategy_id, z_window, initial_nav, tenor_pair, side_mode, spread_mode, signal_mode
+            )
+            ledger = _rows_to_dicts(
+                conn.execute(
+                    """
+                    SELECT trade_date, asset_type, cp, eod_hedge_pt_delta, eod_delta,
+                           eod_gamma, eod_vega, eod_theta, forward
+                      FROM qis_position_ledger
+                     WHERE strategy_id=? AND z_window=? AND initial_nav=? AND tenor_pair=?
+                       AND side_mode=? AND spread_mode=? AND signal_mode=?
+                     ORDER BY trade_date
+                    """,
+                    key,
+                )
+            )
+        finally:
+            conn.close()
+
+    buckets = ("call", "put", "future")
+    greek_keys = ("eod_delta", "eod_gamma", "eod_vega", "eod_theta")
+    day_map: dict = defaultdict(
+        lambda: {f"{b}_{g}": 0.0 for b in buckets for g in greek_keys}
+    )
+
+    def _f(x: Any) -> float:
+        try:
+            v = float(x)
+        except (TypeError, ValueError):
+            return 0.0
+        return v if math.isfinite(v) else 0.0
+
+    for rec in ledger:
+        d = str(rec.get("trade_date") or "")[:10]
+        if not d:
+            continue
+        asset = str(rec.get("asset_type") or "").upper()
+        if asset == "FUTURE":
+            bucket = "future"
+        elif asset == "OPTION":
+            side = str(rec.get("cp") or "").upper()[:1]
+            if side == "C":
+                bucket = "call"
+            elif side == "P":
+                bucket = "put"
+            else:
+                continue
+        else:
+            continue
+        ht = _f(rec.get("eod_hedge_pt_delta"))
+        fwd = _f(rec.get("forward"))
+        dollar = ht * fwd if fwd > 0 else _f(rec.get("eod_delta"))
+        vals = {
+            "eod_delta": dollar,
+            "eod_gamma": _f(rec.get("eod_gamma")),
+            "eod_vega": _f(rec.get("eod_vega")),
+            "eod_theta": _f(rec.get("eod_theta")),
+        }
+        slot = day_map[d]
+        for g, v in vals.items():
+            slot[f"{bucket}_{g}"] += v
+
+    out: List[Dict[str, Any]] = []
+    for d in sorted(day_map.keys()):
+        slot = day_map[d]
+        row: Dict[str, Any] = {"d": d}
+        for g in greek_keys:
+            c = float(slot[f"call_{g}"])
+            p = float(slot[f"put_{g}"])
+            f = float(slot[f"future_{g}"])
+            row[f"call_{g}"] = c
+            row[f"put_{g}"] = p
+            row[f"future_{g}"] = f
+            row[f"total_{g}"] = c + p + f
+        out.append(row)
+    return out
