@@ -715,7 +715,9 @@ export interface QisLedgerRow {
   holding_pnl?: number | null;
   trading_pnl?: number | null;
   total_pnl?: number | null;
+  /** Hedge-pt residual δ·m (stored; ledger UI no longer shows Δ_pt). */
   eod_hedge_pt_delta?: number | null;
+  /** Dollar Δ = δ·m·F·0.01 (always F). */
   eod_delta?: number | null;
   eod_gamma?: number | null;
   eod_vega?: number | null;
@@ -746,6 +748,7 @@ export interface QisLedgerSummary {
   total_pnl: number;
   n_trades: number;
   eod_hedge_pt_delta: number | null;
+  /** Dollar Δ = Σ δ·m·F·0.01 (always F). */
   eod_delta: number | null;
   eod_gamma: number | null;
   eod_vega: number | null;

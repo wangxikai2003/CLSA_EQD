@@ -27,7 +27,7 @@ LEDGER_COLUMNS = [
     "trading_pnl",
     "total_pnl",
     "eod_notional",
-    # Dual-track: hedge-pt (execution) vs cash-1% (basis stress). eod_delta aliases cash.
+    # eod_hedge_pt_delta = δ·m (execution); eod_delta = dollar Δ = δ·m·F·0.01 (always F).
     "eod_hedge_pt_delta",
     "eod_delta",
     "eod_gamma",
@@ -242,11 +242,10 @@ def build_position_ledger(
             if abs(curr_pos) <= _EPS:
                 unit_delta = unit_gamma = unit_vega = unit_theta = 0.0
 
-            # Black-76 F for γ_F·F²; cash Δ₁% maps options with spot, futures with F.
+            # Ledger dollar Δ / Γ_c always mark on F (spot kept on row for display only).
             F_mark = _finite(mark.get("forward"))
             if F_mark is None or F_mark <= 0:
                 F_mark = float(close)
-            spot_map = spot if (not is_fut and spot is not None and spot > 0) else None
             rg = report_greeks(
                 delta=unit_delta,
                 gamma=unit_gamma,
@@ -254,7 +253,7 @@ def build_position_ledger(
                 theta=unit_theta,
                 underlier=float(F_mark),
                 multiplier=float(mult),
-                spot=spot_map,
+                spot=None,
                 is_future=is_fut,
             )
 

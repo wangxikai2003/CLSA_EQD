@@ -97,7 +97,8 @@ def test_basis_dual_track_after_perfect_hedge():
     assert book["cash_gamma_1pct_pnl"] == pytest.approx(0.5 * expect_g * 0.01)
 
 
-def test_ledger_eod_greeks_dual_track():
+def test_ledger_eod_greeks_dollar_delta_on_f():
+    """Ledger eod_delta = dollar Δ on F (δ·m·F·0.01); after flat hedge ≈ 0 even if S≠F."""
     ticker = "IO2401-C-4000.CFE"
     fut = "IF2401.CFE"
     M_opt, M_fut = 100.0, 300.0
@@ -160,10 +161,11 @@ def test_ledger_eod_greeks_dual_track():
     ledger, _ = build_position_ledger(days)
     assert len(ledger) == 2
     hedge_pt = float(ledger["eod_hedge_pt_delta"].sum())
-    cash_1pct = float(ledger["eod_delta"].sum())
+    dollar_delta = float(ledger["eod_delta"].sum())
     cash_g = float(ledger["eod_gamma"].sum())
     assert hedge_pt == pytest.approx(0.0, abs=1e-9)
-    assert cash_1pct == pytest.approx((n_opt * delta * M_opt) * 0.01 * (S - F))
+    # Dollar Δ on F flattens with hedge-pt (no S–F basis residual in ledger column).
+    assert dollar_delta == pytest.approx(0.0, abs=1e-9)
     assert cash_g == pytest.approx(n_opt * gamma * M_opt * (F ** 2) * 0.01)
     assert float(ledger["eod_vega"].sum()) == pytest.approx(n_opt * 20.0 / 100.0 * M_opt)
     assert float(ledger["eod_theta"].sum()) == pytest.approx(n_opt * (-365.0) / 365.0 * M_opt)

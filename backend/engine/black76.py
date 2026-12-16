@@ -95,8 +95,9 @@ def report_greeks(
 
     - ``hedge_pt_delta``: ``δ_F · m`` — auto-hedge execution basis
       (portfolio: ``Σ n·δ·m_opt + N_fut·m_fut``).
-    - ``cash_delta_1pct`` / ``delta`` (UI: **Basis risk**): ``δ_F · m · S_map · 0.01``
-      where ``S_map = spot`` for options (S–F basis) and ``S_map = F`` for futures.
+    - ``cash_delta_1pct`` / ``delta``: ``δ_F · m · S_map · 0.01``
+      where ``S_map = spot`` if provided (basis-aware), else ``F``.
+      Ledger UI stores dollar Δ with ``spot=None`` → always F.
 
     Cash gamma (pure second-order; no linear basis-risk expansion):
 
