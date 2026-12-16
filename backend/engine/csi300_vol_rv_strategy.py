@@ -1141,7 +1141,33 @@ class Csi300VolRvEngine:
                 )
         return out if len(out) == len(cp_list) else None
 
-    def _mtm_leg(self, pos: LegPos, day_opts: pd.DataFrame) -> Optional[Tuple[float, float, Dict[str, float]]]:
+    @staticmethod
+    def _forward_from_row(row: Any, fallback: float) -> float:
+        """Same-day option_iv / mark forward; never keep a stale open-day F when row has F."""
+        try:
+            raw = row["forward"] if hasattr(row, "__getitem__") else None
+        except Exception:
+            raw = None
+        if raw is not None and pd.notna(raw):
+            try:
+                f = float(raw)
+            except (TypeError, ValueError):
+                f = float("nan")
+            if math.isfinite(f) and f > 0:
+                return f
+        fb = float(fallback) if math.isfinite(float(fallback)) and float(fallback) > 0 else float("nan")
+        return fb
+
+    def _mtm_leg(
+        self, pos: LegPos, day_opts: pd.DataFrame
+    ) -> Optional[Tuple[float, float, Dict[str, float], float]]:
+        """Mark one leg to today's close.
+
+        Returns ``(mid, iv, greeks, forward)``. ``forward`` is always the
+        *same-day* option_iv forward (same-month IF / expiry F) when the row
+        has one — never the frozen open-day value — so Dollar Δ = pt·F stays
+        consistent with the F used to recompute δ.
+        """
         hit = day_opts[day_opts["wind_code"] == pos.wind_code]
         if hit.empty:
             hit = day_opts[
@@ -1155,8 +1181,10 @@ class Csi300VolRvEngine:
         mid = float(r0["mid_price"])
         if not (math.isfinite(mid) and mid > 0):
             return None
+        F = self._forward_from_row(r0, pos.forward)
         # Mark-only rows may have null IV (deep ITM below intrinsic). Keep prior
-        # IV/greeks for decomposition but always mark PnL to Wind close.
+        # IV/greeks for decomposition but always mark PnL to Wind close; still
+        # refresh forward so ledger Dollar Δ uses today's F.
         iv_raw = r0["iv"]
         if pd.isna(iv_raw) or not math.isfinite(float(iv_raw)) or float(iv_raw) <= 0:
             # Close is authoritative for PnL; keep prior IV/greeks for attribution.
@@ -1167,13 +1195,12 @@ class Csi300VolRvEngine:
                 "vega": float(pos.vega),
                 "theta": float(pos.theta),
             }
-            return mid, iv if math.isfinite(iv) else float(pos.iv), g
+            return mid, iv if math.isfinite(iv) else float(pos.iv), g, F
         iv = float(iv_raw)
-        F = float(r0["forward"]) if pd.notna(r0["forward"]) and r0["forward"] > 0 else pos.forward
         ttm = float(r0["ttm"]) if pd.notna(r0["ttm"]) else max(pos.ttm - 1.0 / 365.0, 1e-6)
         rr = float(r0["r"]) if pd.notna(r0["r"]) else pos.r
         g = black76_greeks(F, pos.strike, ttm, iv, rr, pos.cp)
-        return mid, iv, g
+        return mid, iv, g, F
 
     def _option_trade_cost(self, notional_cny: float) -> float:
         """Legacy % of notional (fee+slippage). Prefer ``_option_leg_trade_cost``."""
@@ -1990,6 +2017,7 @@ class Csi300VolRvEngine:
                     still = []
                     for p in v.legs:
                         expired = str(p.expiry)[:10] <= d and math.isfinite(S)
+                        fwd_now = float(p.forward)
                         if expired:
                             # Production rolls the session before expiry, so this is
                             # only a leftover. Value it from the spot close, not the
@@ -1997,6 +2025,8 @@ class Csi300VolRvEngine:
                             mid_now = option_intrinsic(S, float(p.strike), p.cp)
                             iv_now = float(p.iv)
                             g = {"delta": 0.0, "gamma": 0.0, "vega": 0.0, "theta": 0.0}
+                            if math.isfinite(S) and S > 0:
+                                fwd_now = float(S)
                         else:
                             mtm = self._mtm_leg(p, day_opts)
                             if mtm is None:
@@ -2013,11 +2043,13 @@ class Csi300VolRvEngine:
                                         "vega": 0.0,
                                         "theta": 0.0,
                                     }
+                                    if S > 0:
+                                        fwd_now = float(S)
                                 else:
                                     still.append(p)
                                     continue
                             else:
-                                mid_now, iv_now, g = mtm
+                                mid_now, iv_now, g, fwd_now = mtm
                         pnl = self.m_opt * p.n * (mid_now - p.mid)
                         if p.leg == "short":
                             short_opt += pnl
@@ -2035,7 +2067,9 @@ class Csi300VolRvEngine:
                                 mid=mid_now,
                                 iv=iv_now,
                                 ttm=max(float(p.ttm) - dt_years, 1e-6),
-                                forward=p.forward,
+                                forward=float(fwd_now)
+                                if math.isfinite(float(fwd_now)) and float(fwd_now) > 0
+                                else float(p.forward),
                                 r=p.r,
                                 delta=float(g["delta"]),
                                 gamma=float(g["gamma"]),

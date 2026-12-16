@@ -478,7 +478,57 @@ def test_mtm_leg_marks_close_when_iv_null():
     )
     out = eng._mtm_leg(pos, day)
     assert out is not None
-    mid, iv, g = out
+    mid, iv, g, fwd = out
     assert mid == pytest.approx(431.0)
     assert iv == pytest.approx(0.18)
     assert g["delta"] == pytest.approx(0.9)
+    # Same-day option_iv forward must replace the frozen open-day F (3400 → 3588).
+    assert fwd == pytest.approx(3588.0)
+
+
+def test_mtm_leg_refreshes_forward_when_iv_ok():
+    """Greeks and ledger F must both use today's option_iv forward, not open-day F."""
+    from engine.csi300_vol_rv_strategy import Csi300VolRvEngine, LegPos
+    from engine.black76 import black76_greeks
+
+    eng = Csi300VolRvEngine.__new__(Csi300VolRvEngine)
+    pos = LegPos(
+        wind_code="IO2002-C-4150.CFE",
+        expiry="2020-02-21",
+        strike=4150.0,
+        cp="C",
+        n=-10.0,
+        mid=100.0,
+        iv=0.20,
+        ttm=0.08,
+        forward=3984.8,  # stale open-day F
+        r=0.02,
+        delta=0.5,
+        gamma=0.001,
+        vega=10.0,
+        theta=-1.0,
+        leg="short",
+    )
+    day = pd.DataFrame(
+        [
+            {
+                "wind_code": "IO2002-C-4150.CFE",
+                "expiry": "2020-02-21",
+                "strike": 4150.0,
+                "cp": "C",
+                "mid_price": 87.0,
+                "iv": 0.12,
+                "forward": 4172.6,
+                "ttm": 0.08,
+                "r": 0.02,
+            }
+        ]
+    )
+    out = eng._mtm_leg(pos, day)
+    assert out is not None
+    mid, iv, g, fwd = out
+    assert mid == pytest.approx(87.0)
+    assert iv == pytest.approx(0.12)
+    assert fwd == pytest.approx(4172.6)
+    expect = black76_greeks(4172.6, 4150.0, 0.08, 0.12, 0.02, "C")
+    assert g["delta"] == pytest.approx(expect["delta"])

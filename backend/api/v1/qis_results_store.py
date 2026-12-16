@@ -865,7 +865,7 @@ def ledger_day(
             for r in (bundle.get("trade_blotter") or [])
             if str(r.get("trade_date") or "")[:10] == day
         ]
-        return {"rows": rows, "blotter": blotter}
+        return {"rows": repair_stale_option_forwards(rows), "blotter": blotter}
 
     if not _sqlite_fallback_allowed():
         return {"rows": [], "blotter": []}
@@ -891,7 +891,7 @@ def ledger_day(
                 key,
             )
         )
-        return {"rows": rows, "blotter": blotter}
+        return {"rows": repair_stale_option_forwards(rows), "blotter": blotter}
     finally:
         conn.close()
 
@@ -1006,6 +1006,122 @@ def ledger_aggregate(
         conn.close()
 
 
+def _option_product_from_ticker(ticker: str) -> Optional[str]:
+    t = str(ticker or "").upper()
+    for p in ("IO", "HO", "MO", "AU", "SC", "CU", "CL", "ES", "GC"):
+        if t.startswith(p):
+            return p
+    return None
+
+
+def _vol_db_for_product(product: str) -> Optional[Path]:
+    prod = str(product or "").upper()
+    try:
+        from data_paths import cffex_vol, commodity_vol_for, resolve
+
+        if prod in ("IO", "HO", "MO"):
+            p = cffex_vol()
+            return Path(p) if p else None
+        p = commodity_vol_for(prod)
+        if p:
+            return Path(p)
+        alt = resolve(f"commodity_vol_{prod.lower()}.sqlite")
+        return Path(alt) if alt else None
+    except Exception:
+        pass
+    for cand in (
+        ROOT / "data" / "cffex_vol.sqlite",
+        ROOT / "data" / f"commodity_vol_{prod.lower()}.sqlite",
+        REPO / "data" / "cffex_vol.sqlite",
+    ):
+        if cand.exists():
+            if prod in ("IO", "HO", "MO") and "cffex" in cand.name:
+                return cand
+            if prod.lower() in cand.name:
+                return cand
+    if prod in ("IO", "HO", "MO"):
+        p = ROOT / "data" / "cffex_vol.sqlite"
+        return p if p.exists() else None
+    return None
+
+
+def repair_stale_option_forwards(rows: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """Replace open-day-frozen option F with same-day option_iv forward (same-month IF).
+
+    Cached ledgers may still carry entry-day F per vintage; Dollar Δ = pt·F must use
+    the mark-day expiry forward so same-expiry books flatten after hedge.
+    """
+    if not rows:
+        return rows
+    from collections import defaultdict
+
+    needed: Dict[str, set] = defaultdict(set)  # product -> {(trade_date, expiry)}
+    for r in rows:
+        if str(r.get("asset_type") or "").upper() != "OPTION":
+            continue
+        prod = _option_product_from_ticker(str(r.get("ticker") or ""))
+        d = str(r.get("trade_date") or "")[:10]
+        exp = str(r.get("expiry") or "")[:10]
+        if prod and d and exp:
+            needed[prod].add((d, exp))
+    if not needed:
+        return rows
+
+    fwd_map: Dict[tuple, float] = {}
+    for prod, pairs in needed.items():
+        db = _vol_db_for_product(prod)
+        if db is None or not db.exists():
+            continue
+        dates = sorted({d for d, _ in pairs})
+        try:
+            conn = sqlite3.connect(str(db))
+            try:
+                qmarks = ",".join("?" * len(dates))
+                cur = conn.execute(
+                    f"""
+                    SELECT trade_date, expiry, MAX(forward)
+                      FROM option_iv
+                     WHERE product=? AND trade_date IN ({qmarks})
+                       AND forward IS NOT NULL AND forward > 0
+                     GROUP BY trade_date, expiry
+                    """,
+                    (prod, *dates),
+                )
+                for td, exp, fwd in cur.fetchall():
+                    try:
+                        f = float(fwd)
+                    except (TypeError, ValueError):
+                        continue
+                    if math.isfinite(f) and f > 0:
+                        fwd_map[(prod, str(td)[:10], str(exp)[:10])] = f
+            finally:
+                conn.close()
+        except Exception:
+            continue
+
+    if not fwd_map:
+        return rows
+
+    for r in rows:
+        if str(r.get("asset_type") or "").upper() != "OPTION":
+            # Futures marks already use the live close as forward.
+            continue
+        prod = _option_product_from_ticker(str(r.get("ticker") or ""))
+        d = str(r.get("trade_date") or "")[:10]
+        exp = str(r.get("expiry") or "")[:10]
+        f = fwd_map.get((prod or "", d, exp))
+        if f is None:
+            continue
+        r["forward"] = f
+        try:
+            ht = float(r.get("eod_hedge_pt_delta"))
+            if math.isfinite(ht):
+                r["eod_delta"] = ht * f
+        except (TypeError, ValueError):
+            pass
+    return rows
+
+
 def ledger_greeks_series(
     strategy_id: str,
     z_window: int,
@@ -1045,7 +1161,7 @@ def ledger_greeks_series(
                 conn.execute(
                     """
                     SELECT trade_date, asset_type, cp, eod_hedge_pt_delta, eod_delta,
-                           eod_gamma, eod_vega, eod_theta, forward
+                           eod_gamma, eod_vega, eod_theta, forward, expiry, ticker
                       FROM qis_position_ledger
                      WHERE strategy_id=? AND z_window=? AND initial_nav=? AND tenor_pair=?
                        AND side_mode=? AND spread_mode=? AND signal_mode=?
@@ -1056,6 +1172,8 @@ def ledger_greeks_series(
             )
         finally:
             conn.close()
+
+    ledger = repair_stale_option_forwards(ledger)
 
     buckets = ("call", "put", "future")
     greek_keys = ("eod_delta", "eod_gamma", "eod_vega", "eod_theta")

@@ -115,7 +115,7 @@ function LedgerTable({
           {!aggregate && (
             <th
               className="py-1.5 font-bold text-right"
-              title="Dollar Δ=δ·m·F（一律用F，不÷100；对冲后净≈0）；Γ_c=γ·m·F²·0.01；ν=IV+1vol；Θ=1日"
+              title="Dollar Δ=δ·m·F（当日同到期 F，不÷100）；Γ_c=γ·m·F²·0.01；ν=IV+1vol；Θ=1日"
             >
               Dollar Δ / Γ_c / ν / Θ
             </th>
@@ -408,7 +408,7 @@ const QisLedgerPanel: React.FC<{
           <>
             <div
               className="tabular-nums text-[#000066]"
-              title="Dollar Δ = Σ n·δ_F·m·F（一律用 F，不÷100；对冲后净敞口应≈0）"
+              title="Dollar Δ = Σ n·δ_F·m·F（当日同到期 F；不÷100）。点数对冲后同到期净≈0；跨到期因 F 不同可有残差"
             >
               Dollar Δ {num(summary.eod_delta, 0)}
             </div>
