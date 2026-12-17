@@ -228,20 +228,20 @@ const CarryView: React.FC = () => {
   useSyncAgentContext({
     viewName: 'Carry',
     moduleTag: 'general' as any,
-    params: {
+    activeRunId: null,
+    focusTarget: primary,
+    activeParams: {
       assets: selected.join(','),
       carry_mode: carryMode,
       as_of: asOf,
       horizon,
       anchor,
     },
-    kpis: panel?.kpis
-      ? {
-          avg_implied: panel.kpis.avg_implied,
-          avg_realised: panel.kpis.avg_realised,
-          hit_rate: panel.kpis.hit_rate,
-        }
-      : undefined,
+    kpiSummary: {
+      avg_implied: (panel?.kpis?.avg_implied as number | null | undefined) ?? null,
+      avg_realised: (panel?.kpis?.avg_realised as number | null | undefined) ?? null,
+      hit_rate: (panel?.kpis?.hit_rate as number | null | undefined) ?? null,
+    },
   });
 
   const toggleAsset = (id: string, available: boolean) => {
