@@ -300,6 +300,7 @@ type VolRvCompareId =
   | 'balanced_otm4'
   | 'carry_short_strangle'
   | 'carry_short_call'
+  | 'carry_short_call_otm4'
   | 'carry_short_put'
   | 'defensive_long'
   | 'csvc300c';
@@ -347,13 +348,23 @@ const VOL_RV_COMPARE_PRESETS: {
   },
   {
     id: 'carry_short_call',
-    label: 'Carry call',
-    hint: 'Carry · near short · call only',
+    label: 'Carry call ATM',
+    hint: 'Carry · near short · ATM call only',
     tilt: 'carry',
     book_mode: 'short_only',
     short_structure: 'call',
     short_strike_mode: 'atm',
     color: '#C2410C',
+  },
+  {
+    id: 'carry_short_call_otm4',
+    label: 'Carry call OTM4',
+    hint: 'Carry · near short · OTM4 calls (δ=0.20–0.35, N/4)',
+    tilt: 'carry',
+    book_mode: 'short_only',
+    short_structure: 'call',
+    short_strike_mode: 'otm4',
+    color: '#EA580C',
   },
   {
     id: 'carry_short_put',
@@ -400,6 +411,12 @@ function volRvPrimaryMatchesCompare(
   const presetSk = preset.short_strike_mode || 'atm';
   if (presetSk !== strike) return false;
   if (book === 'short_only' && strike === 'atm') return preset.short_structure === short;
+  // OTM4 short book is always calls (engine ignores put for otm4); call≈strangle.
+  if (book === 'short_only' && strike === 'otm4') {
+    const primaryOtm4Calls = short !== 'put';
+    const presetOtm4Calls = (preset.short_structure || 'strangle') !== 'put';
+    return primaryOtm4Calls === presetOtm4Calls;
+  }
   return true;
 }
 
