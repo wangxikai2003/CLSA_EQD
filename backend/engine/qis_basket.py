@@ -38,8 +38,8 @@ BASKET_SIGNAL_LABELS = {
     "garch_z": "GARCH-z",
     "regime2": "Regime",
 }
-# Member kinds: cal = Calendar Vol, vrv = Vol RV (one sub-index per asset), carry = Cross Carry.
-BASKET_MEMBER_KINDS = ("cal", "vrv", "carry")
+# Member kinds: cal = Calendar Vol, vrv = Vol RV ATM, vrv4 = Vol RV OTM4 calls, carry = Cross Carry.
+BASKET_MEMBER_KINDS = ("cal", "vrv", "vrv4", "carry")
 
 
 def normalize_method(method: str) -> str:
@@ -67,20 +67,26 @@ def vrv_member_id(universe: str, tilt: str = DEFAULT_VRV_TILT) -> str:
     return f"vrv:{universe}:{tilt or DEFAULT_VRV_TILT}"
 
 
+def vrv4_member_id(universe: str, tilt: str = DEFAULT_VRV_TILT) -> str:
+    """Vol RV OTM4 short calls (equal N/4) — distinct basket sub-index from ATM vrv:."""
+    return f"vrv4:{universe}:{tilt or DEFAULT_VRV_TILT}"
+
+
 def parse_member_id(mid: str) -> Tuple[str, str, str]:
     """Return (kind, universe_or_key, signal_or_tilt).
 
     Formats
     -------
     - cal:<universe>:<signal>   e.g. cal:300:quantile
-    - vrv:<universe>:<tilt>     e.g. vrv:AU:balanced  (each Vol RV asset = one sub-index)
+    - vrv:<universe>:<tilt>     e.g. vrv:AU:balanced  (ATM short book)
+    - vrv4:<universe>:<tilt>    e.g. vrv4:300:balanced (OTM4 short calls)
     - carry:cross:na            Cross Calendar Carry
     """
     parts = str(mid).strip().split(":")
     if len(parts) != 3:
         raise ValueError(
             f"unsupported basket member {mid!r}; "
-            "expected cal:<uni>:<signal> | vrv:<uni>:<tilt> | carry:cross:na"
+            "expected cal:<uni>:<signal> | vrv:<uni>:<tilt> | vrv4:<uni>:<tilt> | carry:cross:na"
         )
     kind, a, b = parts[0].lower(), parts[1], parts[2]
     if kind not in BASKET_MEMBER_KINDS:
@@ -89,10 +95,10 @@ def parse_member_id(mid: str) -> Tuple[str, str, str]:
         if a.lower() not in ("cross", "cross_calendar_carry", "xcal"):
             raise ValueError(f"unsupported carry member {mid!r}")
         return "carry", "cross", "na"
-    if kind == "vrv":
+    if kind in ("vrv", "vrv4"):
         if not a:
-            raise ValueError(f"vrv member missing universe: {mid!r}")
-        return "vrv", a, (b or DEFAULT_VRV_TILT).lower()
+            raise ValueError(f"{kind} member missing universe: {mid!r}")
+        return kind, a, (b or DEFAULT_VRV_TILT).lower()
     # cal
     if a not in ("50", "300", "1000") and a not in BASKET_SIGNAL_CHOICES:
         # allow any calendar UNIVERSES key; validated at load
@@ -121,6 +127,8 @@ def parse_members(raw: Optional[str | Sequence[str]]) -> List[str]:
             norm = CARRY_MEMBER_ID
         elif kind == "vrv":
             norm = vrv_member_id(a, b)
+        elif kind == "vrv4":
+            norm = vrv4_member_id(a, b)
         else:
             norm = member_id(a, b)
         if norm not in seen:
@@ -135,7 +143,7 @@ def member_label(mid: str) -> str:
     kind, a, b = parse_member_id(mid)
     if kind == "carry":
         return "Cross Calendar Carry"
-    if kind == "vrv":
+    if kind in ("vrv", "vrv4"):
         try:
             from engine.csi300_vol_rv_strategy import VOL_RV_UNIVERSES, normalize_universe
 
@@ -144,7 +152,8 @@ def member_label(mid: str) -> str:
         except Exception:
             lab = a
         tilt = b if b != DEFAULT_VRV_TILT else ""
-        return f"Vol RV {lab}" + (f" ({tilt})" if tilt else "")
+        prefix = "Vol RV OTM4" if kind == "vrv4" else "Vol RV"
+        return f"{prefix} {lab}" + (f" ({tilt})" if tilt else "")
     # cal
     try:
         from engine.calendar_vol_strategy import UNIVERSES
@@ -534,13 +543,18 @@ def load_vol_rv_member_payload(
     initial_nav: float,
     source_key: str,
     refresh: bool = False,
+    short_strike_mode: str = "atm",
 ) -> Dict[str, Any]:
-    """Load one Vol RV asset NAV (ablation off for speed)."""
+    """Load one Vol RV asset NAV (ablation off for speed).
+
+    short_strike_mode: atm (legacy) | otm4 (four OTM calls, equal N/4).
+    """
     from api.v1 import qis_results_store as qrs
     from engine.csi300_vol_rv_strategy import (
         CACHE_SIDE,
         CACHE_SPREAD,
         cache_tenor_for,
+        normalize_short_strike_mode,
         normalize_tilt,
         normalize_universe,
         run_csi300_vol_rv,
@@ -549,8 +563,9 @@ def load_vol_rv_member_payload(
 
     uni = normalize_universe(universe)
     t = normalize_tilt(tilt)
+    sk = normalize_short_strike_mode(short_strike_mode)
     cache_tenor = cache_tenor_for(uni)
-    # Match live default knobs used by the Vol RV UI.
+    # Match live default knobs used by the Vol RV UI (thr=0 on UI; basket historically 0.05).
     target_otm_delta = 0.15
     long_delta_threshold = 0.05
     hedger_mode = "eod_close"
@@ -563,6 +578,9 @@ def load_vol_rv_member_payload(
         None,
         None,
         uni,
+        None,
+        None,
+        sk,
     )
     # Prefer rows written by the main Vol RV API (ablation may be present).
     if not refresh:
@@ -586,6 +604,7 @@ def load_vol_rv_member_payload(
         target_otm_delta=target_otm_delta,
         long_delta_threshold=long_delta_threshold,
         hedger_mode=hedger_mode,
+        short_strike_mode=sk,
         run_ablation=False,
     )
     qrs.put_cached(
@@ -677,6 +696,16 @@ def load_member_payload(
             initial_nav=initial_nav,
             source_key=source_key,
             refresh=refresh,
+            short_strike_mode="atm",
+        )
+    if kind == "vrv4":
+        return load_vol_rv_member_payload(
+            a,
+            b,
+            initial_nav=initial_nav,
+            source_key=source_key,
+            refresh=refresh,
+            short_strike_mode="otm4",
         )
     return load_carry_member_payload(
         initial_nav=initial_nav,

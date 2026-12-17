@@ -53,6 +53,9 @@ _SPOT_CANDIDATES = [
 ]
 
 STRATEGY_ID = "csi300_vol_rv"
+# Catalog sibling: same engine, short_strike_mode forced to otm4 (Compare / Basket).
+STRATEGY_ID_OTM4 = "csi300_vol_rv_otm4"
+VOL_RV_STRATEGY_IDS = (STRATEGY_ID, STRATEGY_ID_OTM4)
 DEFAULT_UNIVERSE = "300"
 SHORT_MIN_DTE = 5
 N_ROLL = 1
@@ -61,6 +64,22 @@ DEFAULT_LONG_DELTA_THR = 0.0
 DEFAULT_DAILY_BUDGET_FRAC = 0.0025  # ~0.25% NAV short-premium budget per vintage
 PREMIUM_WINDOW = 252
 TARGET_PREMIUM_PCT = 0.02
+
+
+def is_vol_rv_strategy_id(strategy_id: Optional[str]) -> bool:
+    return str(strategy_id or "").strip() in VOL_RV_STRATEGY_IDS
+
+
+def vol_rv_forced_short_strike_mode(strategy_id: Optional[str]) -> Optional[str]:
+    """If catalog id pins strike mode, return it; else None (use query/UI)."""
+    if str(strategy_id or "").strip() == STRATEGY_ID_OTM4:
+        return "otm4"
+    return None
+
+
+def vol_rv_cache_strategy_id(strategy_id: Optional[str] = None) -> str:
+    """Durable cache / ledger PK — ATM id; sk_* in signal_mode separates books."""
+    return STRATEGY_ID
 
 # Back-compat aliases used by older API/cache helpers.
 PRODUCT = "IO"

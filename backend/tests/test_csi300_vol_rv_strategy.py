@@ -22,6 +22,8 @@ needs_vol_db = pytest.mark.skipif(
 
 from engine.csi300_vol_rv_strategy import (
     OTM4_CALL_DELTAS,
+    STRATEGY_ID,
+    STRATEGY_ID_OTM4,
     STYLE_PRESETS,
     VOL_RV_UNIVERSES,
     BookState,
@@ -32,6 +34,7 @@ from engine.csi300_vol_rv_strategy import (
     dynamic_leverage,
     futures_expiry_by_code,
     futures_in_roll_window,
+    is_vol_rv_strategy_id,
     normalize_book_mode,
     normalize_short_strike_mode,
     normalize_short_structure,
@@ -42,6 +45,8 @@ from engine.csi300_vol_rv_strategy import (
     select_short_expiry,
     trading_days_to_expiry,
     vol_rv_cache_sig,
+    vol_rv_cache_strategy_id,
+    vol_rv_forced_short_strike_mode,
 )
 
 
@@ -66,6 +71,17 @@ def test_normalize_tilt_and_presets():
     assert normalize_short_strike_mode("OTM4") == "otm4"
     assert normalize_short_strike_mode("v2") == "otm4"
     assert OTM4_CALL_DELTAS == (0.20, 0.25, 0.30, 0.35)
+
+
+def test_otm4_catalog_strategy_id_helpers():
+    assert is_vol_rv_strategy_id(STRATEGY_ID)
+    assert is_vol_rv_strategy_id(STRATEGY_ID_OTM4)
+    assert not is_vol_rv_strategy_id("qis_basket")
+    assert vol_rv_forced_short_strike_mode(STRATEGY_ID) is None
+    assert vol_rv_forced_short_strike_mode(STRATEGY_ID_OTM4) == "otm4"
+    # Durable cache PK stays on ATM id; sk_* separates books.
+    assert vol_rv_cache_strategy_id(STRATEGY_ID_OTM4) == STRATEGY_ID
+    assert vol_rv_cache_strategy_id(STRATEGY_ID) == STRATEGY_ID
 
 
 def test_short_expiry_rolls_when_dte_below_5():

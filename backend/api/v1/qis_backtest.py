@@ -260,6 +260,7 @@ def _ensure_vol_rv(
     ablation: bool,
     fix_tc: float = 0.0,
     use_vol_bump_tc: bool = False,
+    catalog_strategy_id: str = "csi300_vol_rv",
 ) -> Dict[str, Any]:
     from api.v1 import qis_results_store as qrs
     from engine.csi300_vol_rv_strategy import (
@@ -273,6 +274,8 @@ def _ensure_vol_rv(
         normalize_universe,
         run_csi300_vol_rv,
         vol_rv_cache_sig,
+        vol_rv_cache_strategy_id,
+        vol_rv_forced_short_strike_mode,
     )
 
     try:
@@ -280,7 +283,8 @@ def _ensure_vol_rv(
         uni = normalize_universe(universe)
         bm = normalize_book_mode(book_mode, t)
         ss = normalize_short_structure(short_structure)
-        sk = normalize_short_strike_mode(short_strike_mode)
+        forced = vol_rv_forced_short_strike_mode(catalog_strategy_id)
+        sk = normalize_short_strike_mode(forced if forced is not None else short_strike_mode)
     except ValueError as e:
         raise HTTPException(400, str(e)) from e
     cache_tenor = cache_tenor_for(uni)
@@ -301,7 +305,8 @@ def _ensure_vol_rv(
         ss,
         sk,
     )
-    strategy_id = "csi300_vol_rv"
+    # Unified durable PK so ATM / OTM4 catalog ids share cache rows (separated by sk_*).
+    strategy_id = vol_rv_cache_strategy_id(catalog_strategy_id)
     mem_key = (
         strategy_id,
         252,
@@ -343,24 +348,32 @@ def _ensure_vol_rv(
                 ) from e
             raise
         if hit is not None:
-            return _attach_vol_rv_iv_history(
-                hit, universe=uni, target_otm_delta=target_otm_delta
+            return _tag_vol_rv_catalog(
+                _attach_vol_rv_iv_history(
+                    hit, universe=uni, target_otm_delta=target_otm_delta
+                ),
+                catalog_strategy_id,
+                sk,
             )
         mem = _cache.get("vol_rv_map") or {}
         if mem_key in mem:
-            return _attach_vol_rv_iv_history(
-                qrs.attach_cache_meta(
-                    mem[mem_key],
-                    hit=True,
-                    source="memory",
-                    source_key=src,
-                    tenor_pair=cache_tenor,
-                    side_mode=CACHE_SIDE,
-                    spread_mode=CACHE_SPREAD,
-                    signal_mode=sig,
+            return _tag_vol_rv_catalog(
+                _attach_vol_rv_iv_history(
+                    qrs.attach_cache_meta(
+                        mem[mem_key],
+                        hit=True,
+                        source="memory",
+                        source_key=src,
+                        tenor_pair=cache_tenor,
+                        side_mode=CACHE_SIDE,
+                        spread_mode=CACHE_SPREAD,
+                        signal_mode=sig,
+                    ),
+                    universe=uni,
+                    target_otm_delta=target_otm_delta,
                 ),
-                universe=uni,
-                target_otm_delta=target_otm_delta,
+                catalog_strategy_id,
+                sk,
             )
     try:
         payload = run_csi300_vol_rv(
@@ -413,7 +426,7 @@ def _ensure_vol_rv(
     mem = _cache.get("vol_rv_map") or {}
     mem[mem_key] = clean
     _cache["vol_rv_map"] = mem
-    return qrs.attach_cache_meta(
+    out = qrs.attach_cache_meta(
         payload,
         hit=False,
         source="miss",
@@ -424,6 +437,26 @@ def _ensure_vol_rv(
         spread_mode=CACHE_SPREAD,
         signal_mode=sig,
     )
+    return _tag_vol_rv_catalog(out, catalog_strategy_id, sk)
+
+
+def _tag_vol_rv_catalog(
+    payload: Dict[str, Any], catalog_strategy_id: str, short_strike_mode: str
+) -> Dict[str, Any]:
+    """Expose catalog strategy id/name while durable cache stays on csi300_vol_rv."""
+    from engine.csi300_vol_rv_strategy import STRATEGY_ID_OTM4
+
+    out = dict(payload)
+    if catalog_strategy_id == STRATEGY_ID_OTM4:
+        out["strategy_id"] = STRATEGY_ID_OTM4
+        base = str(out.get("strategy_name") or "Vol RV")
+        if "OTM4" not in base:
+            out["strategy_name"] = f"{base} · OTM4 calls"
+    params = dict(out.get("params") or {})
+    params["short_strike_mode"] = short_strike_mode
+    params["catalog_strategy_id"] = catalog_strategy_id
+    out["params"] = params
+    return out
 
 
 def run_cross_calendar_carry(
@@ -701,6 +734,7 @@ def list_strategies():
         BASKET_SIGNAL_LABELS,
         CARRY_MEMBER_ID,
         METHODS,
+        vrv4_member_id,
         vrv_member_id,
     )
 
@@ -865,6 +899,53 @@ def list_strategies():
                     "l_max": STYLE_PRESETS["balanced"]["l_max"],
                 },
             },
+            {
+                "id": "csi300_vol_rv_otm4",
+                "name": "Vol RV OTM4 Calls",
+                "status": "live",
+                "blurb": (
+                    "Same Vol RV engine with near short forced to four OTM calls "
+                    "(δ=0.20/0.25/0.30/0.35, equal N/4). Use as a standalone book "
+                    "or Basket member vrv4:<universe>:<tilt>."
+                ),
+                "family": "csi300_vol_rv_otm4",
+                "tilts": list(STYLE_PRESETS.keys()),
+                "book_modes": ["both", "short_only", "long_only"],
+                "short_structures": ["strangle", "call", "put"],
+                "short_strike_modes": ["otm4"],
+                "otm4_call_deltas": [0.20, 0.25, 0.30, 0.35],
+                "style_presets": {
+                    k: {
+                        "lambda_tilt": float(v["lambda_tilt"]),
+                        "l_min": float(v["l_min"]),
+                        "l_max": float(v["l_max"]),
+                        "book_mode": str(v["book_mode"]),
+                    }
+                    for k, v in STYLE_PRESETS.items()
+                },
+                "universes": [
+                    {
+                        "key": u["key"],
+                        "label": u["label"],
+                        "product": u["product"],
+                        "fut_root": u["fut_root"],
+                    }
+                    for u in VOL_RV_UNIVERSES.values()
+                ],
+                "defaults": {
+                    "universe": "300",
+                    "tilt": "balanced",
+                    "target_otm_delta": 0.15,
+                    "long_delta_threshold": 0.0,
+                    "hedger_mode": "eod_close",
+                    "book_mode": STYLE_PRESETS["balanced"]["book_mode"],
+                    "short_structure": "strangle",
+                    "short_strike_mode": "otm4",
+                    "lambda_tilt": STYLE_PRESETS["balanced"]["lambda_tilt"],
+                    "l_min": STYLE_PRESETS["balanced"]["l_min"],
+                    "l_max": STYLE_PRESETS["balanced"]["l_max"],
+                },
+            },
             *hom_catalog,
             {
                 "id": "qis_basket",
@@ -888,6 +969,14 @@ def list_strategies():
                     }
                     for u in VOL_RV_UNIVERSES.values()
                 ],
+                "vol_rv_otm4_assets": [
+                    {
+                        "key": u["key"],
+                        "label": u["label"],
+                        "member_id": vrv4_member_id(u["key"]),
+                    }
+                    for u in VOL_RV_UNIVERSES.values()
+                ],
                 "other_strategies": [
                     {"key": "carry", "label": "Cross Calendar Carry", "member_id": CARRY_MEMBER_ID}
                 ],
@@ -900,6 +989,7 @@ def list_strategies():
                     "universe": "300",
                     "signals": [],
                     "vol_rv_assets": ["300", "50", "1000"],
+                    "vol_rv_otm4_assets": [],
                     "include_carry": False,
                 },
             },
@@ -1329,7 +1419,9 @@ def backtest(
             signal_mode=sig,
         )
 
-    if strategy_id == "csi300_vol_rv":
+    from engine.csi300_vol_rv_strategy import is_vol_rv_strategy_id as _is_vol_rv
+
+    if _is_vol_rv(strategy_id):
         return _ensure_vol_rv(
             src=src,
             refresh=bool(refresh),
@@ -1351,6 +1443,7 @@ def backtest(
             ablation=bool(ablation),
             fix_tc=fix_tc,
             use_vol_bump_tc=use_vol_bump_tc,
+            catalog_strategy_id=strategy_id,
         )
 
     if strategy_id == "cross_calendar_carry":
@@ -1879,9 +1972,12 @@ def download_ledger(
     """Position & P&L ledger for Vol RV and HOM pillars. Day view or full-sample aggregate."""
     from engine.hom import STRATEGY_IDS as _HOM_IDS
 
-    if strategy_id != "csi300_vol_rv" and strategy_id not in _HOM_IDS:
+    from engine.csi300_vol_rv_strategy import is_vol_rv_strategy_id as _is_vol_rv_led
+
+    if not _is_vol_rv_led(strategy_id) and strategy_id not in _HOM_IDS:
         raise HTTPException(
-            404, f"Ledger export only for csi300_vol_rv or HOM strategies; got {strategy_id}"
+            404,
+            f"Ledger export only for Vol RV / HOM strategies; got {strategy_id}",
         )
     if view not in ("day", "aggregate"):
         raise HTTPException(400, "view must be day or aggregate")
@@ -1936,14 +2032,18 @@ def download_ledger(
             futures_fee_pct=futures_fee_pct,
             futures_slippage_pct=futures_slippage_pct,
             ablation=True,
+            catalog_strategy_id=strategy_id,
         )
     meta = payload.get("_cache") or {}
     sig = str(meta.get("signal_mode") or "")
     tenor = str(meta.get("tenor_pair") or "")
     side = str(meta.get("side_mode") or "both")
     spread = str(meta.get("spread_mode") or "iv")
+    from engine.csi300_vol_rv_strategy import vol_rv_cache_strategy_id as _vrv_cache_sid
+
+    ledger_sid = _vrv_cache_sid(strategy_id) if _is_vol_rv_led(strategy_id) else strategy_id
     dates = qrs.ledger_dates(
-        strategy_id, 252, _INITIAL_NAV, tenor, side, spread, sig, src_key=src
+        ledger_sid, 252, _INITIAL_NAV, tenor, side, spread, sig, src_key=src
     )
     chosen = str(trade_date)[:10] if trade_date else (dates[-1] if dates else None)
     if chosen and dates and chosen not in dates:
@@ -1988,12 +2088,12 @@ def download_ledger(
 
     if view == "aggregate":
         rows = [_public_ledger_row(r) for r in qrs.ledger_aggregate(
-            strategy_id, 252, _INITIAL_NAV, tenor, side, spread, sig, src_key=src
+            ledger_sid, 252, _INITIAL_NAV, tenor, side, spread, sig, src_key=src
         )]
         last = dates[-1] if dates else None
         day_pack = (
             qrs.ledger_day(
-                strategy_id, 252, _INITIAL_NAV, tenor, side, spread, sig, last, src_key=src
+                ledger_sid, 252, _INITIAL_NAV, tenor, side, spread, sig, last, src_key=src
             )
             if last
             else {"rows": [], "blotter": []}
@@ -2013,7 +2113,7 @@ def download_ledger(
             **margin,
         }
         greeks_series = qrs.ledger_greeks_series(
-            strategy_id, 252, _INITIAL_NAV, tenor, side, spread, sig, src_key=src
+            ledger_sid, 252, _INITIAL_NAV, tenor, side, spread, sig, src_key=src
         )
         return {
             "strategy_id": strategy_id,
@@ -2029,7 +2129,7 @@ def download_ledger(
 
     pack = (
         qrs.ledger_day(
-            strategy_id, 252, _INITIAL_NAV, tenor, side, spread, sig, chosen, src_key=src
+            ledger_sid, 252, _INITIAL_NAV, tenor, side, spread, sig, chosen, src_key=src
         )
         if chosen
         else {"rows": [], "blotter": []}
@@ -2051,7 +2151,7 @@ def download_ledger(
         **margin,
     }
     greeks_series = qrs.ledger_greeks_series(
-        strategy_id, 252, _INITIAL_NAV, tenor, side, spread, sig, src_key=src
+        ledger_sid, 252, _INITIAL_NAV, tenor, side, spread, sig, src_key=src
     )
     return {
         "strategy_id": strategy_id,
@@ -2107,9 +2207,15 @@ def download_holdings(
     use_vol_bump_tc: bool = Query(False),
 ):
     """Concrete holdings ledger (date/contract/dir/qty/price) for calendar-vol or Vol RV."""
-    if strategy_id == "csi300_vol_rv":
+    from engine.csi300_vol_rv_strategy import (
+        is_vol_rv_strategy_id as _is_vol_rv_hold,
+        vol_rv_forced_short_strike_mode,
+    )
+
+    if _is_vol_rv_hold(strategy_id):
         from engine.csi300_vol_rv_strategy import Csi300VolRvEngine
 
+        forced_sk = vol_rv_forced_short_strike_mode(strategy_id)
         eng = Csi300VolRvEngine(
             initial_nav=_INITIAL_NAV,
             universe=universe,
@@ -2121,7 +2227,7 @@ def download_holdings(
             l_max=l_max,
             book_mode=book_mode,
             short_structure=short_structure,
-            short_strike_mode=short_strike_mode,
+            short_strike_mode=forced_sk if forced_sk is not None else short_strike_mode,
             hedger_mode=hedger_mode,
             option_fee_pct=option_fee_pct,
             option_slippage_pct=option_slippage_pct,

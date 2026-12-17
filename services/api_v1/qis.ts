@@ -713,7 +713,7 @@ export function fetchQisBacktest(
     if (hom.option_fee_pct != null) q.set('option_fee_pct', String(hom.option_fee_pct));
     if (hom.option_slippage_pct != null) q.set('option_slippage_pct', String(hom.option_slippage_pct));
   }
-  if (strategyId === 'csi300_vol_rv' && volRv) {
+  if ((strategyId === 'csi300_vol_rv' || strategyId === 'csi300_vol_rv_otm4') && volRv) {
     if (volRv.universe) q.set('universe', String(volRv.universe));
     if (volRv.tilt) q.set('tilt', String(volRv.tilt));
     if (volRv.book_mode) q.set('book_mode', String(volRv.book_mode));
@@ -952,7 +952,7 @@ export function qisHoldingsExcelUrl(
     q.set('max_drawdown_target', String(maxDrawdownTarget));
     q.set('rebound_ratio', String(reboundRatio));
   }
-  if (strategyId === 'csi300_vol_rv' && volRv) {
+  if ((strategyId === 'csi300_vol_rv' || strategyId === 'csi300_vol_rv_otm4') && volRv) {
     if (volRv.universe) q.set('universe', String(volRv.universe));
     if (volRv.tilt) q.set('tilt', String(volRv.tilt));
     if (volRv.book_mode) q.set('book_mode', String(volRv.book_mode));

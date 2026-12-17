@@ -21,6 +21,7 @@ from engine.qis_basket import (
     parse_members,
     scale_to_target,
     vrv_member_id,
+    vrv4_member_id,
 )
 
 
@@ -62,6 +63,16 @@ def test_parse_vrv_and_carry_members():
     assert mixed == ["cal:300:quantile", "vrv:300:balanced", CARRY_MEMBER_ID]
     assert "Vol RV" in member_label("vrv:AU:balanced")
     assert member_label(CARRY_MEMBER_ID) == "Cross Calendar Carry"
+
+
+def test_parse_vrv4_otm4_members():
+    assert vrv4_member_id("300") == "vrv4:300:balanced"
+    assert vrv4_member_id("AU", "carry") == "vrv4:AU:carry"
+    assert parse_member_id("vrv4:SC:balanced") == ("vrv4", "SC", "balanced")
+    mixed = parse_members("vrv:300:balanced,vrv4:300:balanced")
+    assert mixed == ["vrv:300:balanced", "vrv4:300:balanced"]
+    assert "OTM4" in member_label("vrv4:AU:balanced")
+    assert member_label("vrv4:AU:balanced") != member_label("vrv:AU:balanced")
 
 
 def test_inverse_vol_weights_favor_low_vol():

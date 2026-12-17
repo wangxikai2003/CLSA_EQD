@@ -148,6 +148,7 @@ type FamilyKey =
   | 'cross_calendar_carry'
   | 'calendar_vol'
   | 'csi300_vol_rv'
+  | 'csi300_vol_rv_otm4'
   | 'qis_long_skew'
   | 'qis_short_kurtosis'
   | 'qis_kurt_corr_var_rv'
@@ -296,6 +297,7 @@ const VOL_RV_CHART = {
 /** Overlay presets for multi-strategy NAV compare (same universe / fees as primary). */
 type VolRvCompareId =
   | 'balanced_both'
+  | 'balanced_otm4'
   | 'carry_short_strangle'
   | 'carry_short_call'
   | 'carry_short_put'
@@ -309,17 +311,29 @@ const VOL_RV_COMPARE_PRESETS: {
   tilt: QisVolRvTilt;
   book_mode: QisVolRvBookMode;
   short_structure: QisVolRvShortStructure;
+  short_strike_mode?: QisVolRvShortStrikeMode;
   color: string;
   kind?: 'strategy' | 'benchmark';
 }[] = [
   {
     id: 'balanced_both',
-    label: 'Balanced',
-    hint: 'Balanced · both · strangle',
+    label: 'Balanced ATM',
+    hint: 'Balanced · both · ATM strangle',
     tilt: 'balanced',
     book_mode: 'both',
     short_structure: 'strangle',
+    short_strike_mode: 'atm',
     color: '#7C3AED',
+  },
+  {
+    id: 'balanced_otm4',
+    label: 'Balanced OTM4',
+    hint: 'Balanced · both · OTM4 calls (δ=0.20–0.35, N/4)',
+    tilt: 'balanced',
+    book_mode: 'both',
+    short_structure: 'strangle',
+    short_strike_mode: 'otm4',
+    color: '#DB2777',
   },
   {
     id: 'carry_short_strangle',
@@ -328,6 +342,7 @@ const VOL_RV_COMPARE_PRESETS: {
     tilt: 'carry',
     book_mode: 'short_only',
     short_structure: 'strangle',
+    short_strike_mode: 'atm',
     color: '#0F766E',
   },
   {
@@ -337,6 +352,7 @@ const VOL_RV_COMPARE_PRESETS: {
     tilt: 'carry',
     book_mode: 'short_only',
     short_structure: 'call',
+    short_strike_mode: 'atm',
     color: '#C2410C',
   },
   {
@@ -346,6 +362,7 @@ const VOL_RV_COMPARE_PRESETS: {
     tilt: 'carry',
     book_mode: 'short_only',
     short_structure: 'put',
+    short_strike_mode: 'atm',
     color: '#2563EB',
   },
   {
@@ -355,6 +372,7 @@ const VOL_RV_COMPARE_PRESETS: {
     tilt: 'defensive',
     book_mode: 'long_only',
     short_structure: 'strangle',
+    short_strike_mode: 'atm',
     color: '#A16207',
   },
   {
@@ -364,6 +382,7 @@ const VOL_RV_COMPARE_PRESETS: {
     tilt: 'balanced',
     book_mode: 'both',
     short_structure: 'strangle',
+    short_strike_mode: 'atm',
     color: '#BE123C',
     kind: 'benchmark',
   },
@@ -374,10 +393,13 @@ function volRvPrimaryMatchesCompare(
   tilt: QisVolRvTilt,
   book: QisVolRvBookMode,
   short: QisVolRvShortStructure,
+  strike: QisVolRvShortStrikeMode,
 ): boolean {
   if (preset.kind === 'benchmark') return false;
   if (preset.tilt !== tilt || preset.book_mode !== book) return false;
-  if (book === 'short_only') return preset.short_structure === short;
+  const presetSk = preset.short_strike_mode || 'atm';
+  if (presetSk !== strike) return false;
+  if (book === 'short_only' && strike === 'atm') return preset.short_structure === short;
   return true;
 }
 
@@ -531,6 +553,8 @@ const QisView: React.FC = () => {
     '50',
     '1000',
   ]);
+  /** OTM4 Vol RV legs for Basket (`vrv4:<u>:balanced`). */
+  const [basketVrv4Assets, setBasketVrv4Assets] = useState<QisVolRvUniverse[]>([]);
   const [basketIncludeCarry, setBasketIncludeCarry] = useState(false);
   const [basketLookback, setBasketLookback] = useState(63);
   const [basketRebalance, setBasketRebalance] = useState(21);
@@ -565,6 +589,7 @@ const QisView: React.FC = () => {
   const strategyId = useMemo(() => {
     if (family === 'cross_calendar_carry') return 'cross_calendar_carry';
     if (family === 'csi300_vol_rv') return 'csi300_vol_rv';
+    if (family === 'csi300_vol_rv_otm4') return 'csi300_vol_rv_otm4';
     if (family === 'qis_basket') return 'qis_basket';
     if (family === 'autocallable_snowball') {
       return acStrategyType === 'merqube_caie'
@@ -576,6 +601,13 @@ const QisView: React.FC = () => {
     return CAL_VOL_UNIVERSES.find((u) => u.key === universe)?.id ?? 'equity_3_6_calendar_vol_300';
   }, [family, universe, acStrategyType]);
 
+  const isVolRv =
+    strategyId === 'csi300_vol_rv' || strategyId === 'csi300_vol_rv_otm4';
+  const isVolRvOtm4 = strategyId === 'csi300_vol_rv_otm4';
+  const effectiveShortStrike: QisVolRvShortStrikeMode = isVolRvOtm4
+    ? 'otm4'
+    : shortStrikeMode;
+
   const isHom = HOM_FAMILIES.includes(family);
   const homPreset = useMemo(() => {
     if (family === 'qis_short_kurtosis') return homKurtPreset;
@@ -585,12 +617,16 @@ const QisView: React.FC = () => {
   }, [family, homKurtPreset, homCorridorPreset, homTsPreset]);
 
   const basketMemberCount =
-    basketSignals.length + basketVrvAssets.length + (basketIncludeCarry ? 1 : 0);
+    basketSignals.length +
+    basketVrvAssets.length +
+    basketVrv4Assets.length +
+    (basketIncludeCarry ? 1 : 0);
 
   const buildBasketMembers = () => {
     const mems: string[] = [
       ...basketSignals.map((s) => `cal:${basketUniverse}:${s}`),
       ...basketVrvAssets.map((u) => `vrv:${u}:balanced`),
+      ...basketVrv4Assets.map((u) => `vrv4:${u}:balanced`),
     ];
     if (basketIncludeCarry) mems.push('carry:cross:na');
     return mems;
@@ -600,7 +636,12 @@ const QisView: React.FC = () => {
     setBasketSignals((prev) => {
       if (prev.includes(sig)) {
         const next = prev.filter((s) => s !== sig);
-        if (next.length + basketVrvAssets.length + (basketIncludeCarry ? 1 : 0) < 2) return prev;
+        if (
+          next.length + basketVrvAssets.length + basketVrv4Assets.length + (basketIncludeCarry ? 1 : 0) <
+          2
+        ) {
+          return prev;
+        }
         return next;
       }
       return [...prev, sig];
@@ -611,7 +652,28 @@ const QisView: React.FC = () => {
     setBasketVrvAssets((prev) => {
       if (prev.includes(uni)) {
         const next = prev.filter((u) => u !== uni);
-        if (basketSignals.length + next.length + (basketIncludeCarry ? 1 : 0) < 2) return prev;
+        if (
+          basketSignals.length + next.length + basketVrv4Assets.length + (basketIncludeCarry ? 1 : 0) <
+          2
+        ) {
+          return prev;
+        }
+        return next;
+      }
+      return [...prev, uni];
+    });
+  };
+
+  const toggleBasketVrv4 = (uni: QisVolRvUniverse) => {
+    setBasketVrv4Assets((prev) => {
+      if (prev.includes(uni)) {
+        const next = prev.filter((u) => u !== uni);
+        if (
+          basketSignals.length + basketVrvAssets.length + next.length + (basketIncludeCarry ? 1 : 0) <
+          2
+        ) {
+          return prev;
+        }
         return next;
       }
       return [...prev, uni];
@@ -645,6 +707,7 @@ const QisView: React.FC = () => {
         basketUniverse,
         basketSignals: [...basketSignals].sort(),
         basketVrvAssets: [...basketVrvAssets].sort(),
+        basketVrv4Assets: [...basketVrv4Assets].sort(),
         basketIncludeCarry,
         carryOpenEveryN,
         homUniverse,
@@ -681,6 +744,7 @@ const QisView: React.FC = () => {
       basketUniverse,
       basketSignals,
       basketVrvAssets,
+      basketVrv4Assets,
       basketIncludeCarry,
       carryOpenEveryN,
       homUniverse,
@@ -789,8 +853,10 @@ const QisView: React.FC = () => {
     setLoadStatus(
       refresh
         ? '强制重算并覆盖缓存（可能需数分钟）…'
-        : family === 'csi300_vol_rv'
-          ? '加载 Vol RV（未命中缓存时首次可能需数分钟；请勿重复刷新）…'
+        : isVolRv
+          ? isVolRvOtm4
+            ? '加载 Vol RV OTM4（未命中缓存时首次可能需数分钟；请勿重复刷新）…'
+            : '加载 Vol RV（未命中缓存时首次可能需数分钟；请勿重复刷新）…'
           : '加载回测（优先读库；未命中缓存时首次会较慢）…',
     );
     const onLoaded = (d: QisBacktestResponse) => {
@@ -862,13 +928,13 @@ const QisView: React.FC = () => {
             stopOn,
             maxDdPct / 100,
             reboundRatio,
-            family === 'csi300_vol_rv'
+            isVolRv
               ? {
                   universe: volUniverse,
                   tilt: volTilt,
                   book_mode: bookMode,
                   short_structure: shortStructure,
-                  short_strike_mode: shortStrikeMode,
+                  short_strike_mode: effectiveShortStrike,
                   target_otm_delta: targetOtmDelta,
                   long_delta_threshold: longDeltaThr,
                   lambda_tilt: lambdaTilt,
@@ -997,7 +1063,7 @@ const QisView: React.FC = () => {
   // Vol RV Compare overlays: separate from primary load so toggling chips does not
   // abort/refetch the main curve, and each preset uses its own STYLE λ/L (cache hit).
   useEffect(() => {
-    if (family !== 'csi300_vol_rv') {
+    if (!isVolRv) {
       setVolRvOverlayNav({});
       setVolRvCompareStatus('');
       return;
@@ -1005,7 +1071,7 @@ const QisView: React.FC = () => {
     const presets = VOL_RV_COMPARE_PRESETS.filter(
       (p) =>
         volRvCompareIds.includes(p.id) &&
-        !volRvPrimaryMatchesCompare(p, volTilt, bookMode, shortStructure),
+        !volRvPrimaryMatchesCompare(p, volTilt, bookMode, shortStructure, effectiveShortStrike),
     );
     // Drop deselected series immediately; keep already-fetched ones while refetching.
     setVolRvOverlayNav((prev) => {
@@ -1051,8 +1117,9 @@ const QisView: React.FC = () => {
             return { id: p.id, nav, cacheLabel: 'BENCH' } as const;
           }
           const style = VOL_RV_STYLE_PRESETS[p.tilt];
+          const cmpStrike = p.short_strike_mode || 'atm';
           const d = await fetchQisBacktest(
-            'csi300_vol_rv',
+            cmpStrike === 'otm4' ? 'csi300_vol_rv_otm4' : 'csi300_vol_rv',
             false,
             {
               signal: ac.signal,
@@ -1075,6 +1142,7 @@ const QisView: React.FC = () => {
               tilt: p.tilt,
               book_mode: p.book_mode,
               short_structure: p.short_structure,
+              short_strike_mode: cmpStrike,
               // Canonical style knobs — match what Tilt buttons persist into cache.
               lambda_tilt: style.lambda_tilt,
               l_min: style.l_min,
@@ -1138,11 +1206,14 @@ const QisView: React.FC = () => {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [
     family,
+    isVolRv,
+    effectiveShortStrike,
     volRvCompareIds,
     volUniverse,
     volTilt,
     bookMode,
     shortStructure,
+    shortStrikeMode,
     targetOtmDelta,
     longDeltaThr,
     hedgerMode,
@@ -1161,7 +1232,7 @@ const QisView: React.FC = () => {
 
   // Preload CSVC300C metrics aligned to primary Vol RV window (for 绩效指标 toggle).
   useEffect(() => {
-    if (family !== 'csi300_vol_rv') {
+    if (!isVolRv) {
       setCsvcBench(null);
       setCsvcMetricsStatus('');
       setMetricsSource('primary');
@@ -1461,9 +1532,9 @@ const QisView: React.FC = () => {
   const volRvCompareKeys = useMemo(
     () =>
       volRvActiveCompare
-        .filter((p) => !volRvPrimaryMatchesCompare(p, volTilt, bookMode, shortStructure))
+        .filter((p) => !volRvPrimaryMatchesCompare(p, volTilt, bookMode, shortStructure, effectiveShortStrike))
         .map((p) => `cmp_${p.id}`),
-    [volRvActiveCompare, volTilt, bookMode, shortStructure],
+    [volRvActiveCompare, volTilt, bookMode, shortStructure, effectiveShortStrike],
   );
 
   const navChart = useMemo(() => {
@@ -1474,7 +1545,7 @@ const QisView: React.FC = () => {
     const day = (v: unknown) => String(v ?? '').slice(0, 10);
     const overlayMaps = new Map<VolRvCompareId, Map<string, number>>();
     for (const p of volRvActiveCompare) {
-      if (volRvPrimaryMatchesCompare(p, volTilt, bookMode, shortStructure)) continue;
+      if (volRvPrimaryMatchesCompare(p, volTilt, bookMode, shortStructure, effectiveShortStrike)) continue;
       const series = volRvOverlayNav[p.id];
       if (!series?.length) continue;
       overlayMaps.set(
@@ -1575,7 +1646,6 @@ const QisView: React.FC = () => {
   }, [data]);
 
   const isCalVol = strategyId.startsWith('equity_3_6_calendar_vol_');
-  const isVolRv = strategyId === 'csi300_vol_rv';
   const isHomFamily = isHom || isHomStrategyId(strategyId);
   const isBasket = strategyId === 'qis_basket';
   const isAutocall = family === 'autocallable_snowball';
@@ -1636,7 +1706,7 @@ const QisView: React.FC = () => {
       vol_tilt: isVolRv ? volTilt : null,
       vol_book_mode: isVolRv ? bookMode : null,
       vol_short_structure: isVolRv ? shortStructure : null,
-      vol_short_strike_mode: isVolRv ? shortStrikeMode : null,
+      vol_short_strike_mode: isVolRv ? effectiveShortStrike : null,
       // Explicit: QIS has no exchange margin engine in this app
       margin_model: 'none_in_repo',
     },
@@ -1865,6 +1935,7 @@ const QisView: React.FC = () => {
               <option value="cross_calendar_carry">Cross Calendar Carry</option>
               <option value="calendar_vol">Equity Calendar Vol</option>
               <option value="csi300_vol_rv">Vol RV</option>
+              <option value="csi300_vol_rv_otm4">Vol RV OTM4 Calls</option>
               <option value="qis_long_skew">Long Skew</option>
               <option value="qis_short_kurtosis">Short Kurtosis</option>
               <option value="qis_kurt_corr_var_rv">Kurtosis–Corridor Var RV</option>
@@ -1889,7 +1960,7 @@ const QisView: React.FC = () => {
               <RefreshCw size={12} className={loading ? 'animate-spin' : undefined} />{' '}
               {paramsDirty ? 'Refresh 应用细调' : 'Refresh'}
             </button>
-            {(isCalVol || family === 'csi300_vol_rv') && (
+            {(isCalVol || isVolRv) && (
               <a
                 href={qisHoldingsExcelUrl(
                   strategyId,
@@ -1901,13 +1972,13 @@ const QisView: React.FC = () => {
                   stopOn,
                   maxDdPct / 100,
                   reboundRatio,
-                  family === 'csi300_vol_rv'
+                  isVolRv
                     ? {
                         universe: volUniverse,
                         tilt: volTilt,
                         book_mode: bookMode,
                         short_structure: shortStructure,
-                        short_strike_mode: shortStrikeMode,
+                        short_strike_mode: effectiveShortStrike,
                         target_otm_delta: targetOtmDelta,
                         long_delta_threshold: longDeltaThr,
                         lambda_tilt: lambdaTilt,
@@ -2055,7 +2126,7 @@ const QisView: React.FC = () => {
               </div>
               <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5 justify-end">
                 <div className="flex items-center gap-1.5">
-                  <span className="text-[9px] font-bold uppercase tracking-wide text-slate-400">Vol RV</span>
+                  <span className="text-[9px] font-bold uppercase tracking-wide text-slate-400">Vol RV ATM</span>
                   <div className="flex rounded-md border border-slate-200 overflow-hidden">
                     {BASKET_VRV_ASSETS.map((u) => (
                       <button
@@ -2065,12 +2136,33 @@ const QisView: React.FC = () => {
                         title={
                           basketMemberCount <= 2 && basketVrvAssets.includes(u.key)
                             ? '至少保留两个成分'
-                            : '每个资产作为一个 sub-index；可不选 Cal Vol'
+                            : 'ATM Vol RV sub-index；可不选 Cal Vol'
                         }
                         onClick={() => toggleBasketVrv(u.key)}
                         className={segBtnClass(basketVrvAssets.includes(u.key), loading)}
                       >
                         {u.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+                <div className="flex items-center gap-1.5">
+                  <span className="text-[9px] font-bold uppercase tracking-wide text-slate-400">Vol RV OTM4</span>
+                  <div className="flex rounded-md border border-slate-200 overflow-hidden">
+                    {BASKET_VRV_ASSETS.map((u) => (
+                      <button
+                        key={`vrv4-${u.key}`}
+                        type="button"
+                        disabled={loading}
+                        title={
+                          basketMemberCount <= 2 && basketVrv4Assets.includes(u.key)
+                            ? '至少保留两个成分'
+                            : 'OTM4 Calls Vol RV sub-index（vrv4）'
+                        }
+                        onClick={() => toggleBasketVrv4(u.key)}
+                        className={segBtnClass(basketVrv4Assets.includes(u.key), loading)}
+                      >
+                        {u.label.replace('VRV ', 'VRV4 ')}
                       </button>
                     ))}
                   </div>
@@ -2436,7 +2528,7 @@ const QisView: React.FC = () => {
               )}
             </div>
           )}
-          {family === 'csi300_vol_rv' && (
+          {isVolRv && (
             <div className="flex flex-col gap-1.5 w-full max-w-3xl">
               <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5 justify-end">
                 <div className="flex items-center gap-1.5">
@@ -2495,7 +2587,7 @@ const QisView: React.FC = () => {
                     ))}
                   </div>
                 </div>
-                {bookMode !== 'long_only' && (
+                {bookMode !== 'long_only' && !isVolRvOtm4 && (
                   <div className="flex items-center gap-1.5">
                     <span className="text-[9px] font-bold uppercase tracking-wide text-slate-400">
                       Strike
@@ -2521,7 +2613,20 @@ const QisView: React.FC = () => {
                     </div>
                   </div>
                 )}
-                {bookMode === 'short_only' && shortStrikeMode === 'atm' && (
+                {isVolRvOtm4 && bookMode !== 'long_only' && (
+                  <div className="flex items-center gap-1.5">
+                    <span className="text-[9px] font-bold uppercase tracking-wide text-slate-400">
+                      Strike
+                    </span>
+                    <span
+                      className="px-2 py-0.5 text-[10px] font-bold rounded-md border border-pink-200 bg-pink-50 text-pink-700"
+                      title="Standalone OTM4 Calls strategy — short_strike_mode fixed to otm4"
+                    >
+                      OTM4 Calls
+                    </span>
+                  </div>
+                )}
+                {bookMode === 'short_only' && effectiveShortStrike === 'atm' && (
                   <div className="flex items-center gap-1.5">
                     <span className="text-[9px] font-bold uppercase tracking-wide text-slate-400">
                       Short
@@ -2549,12 +2654,7 @@ const QisView: React.FC = () => {
                   <div className="flex flex-wrap rounded-md border border-slate-200 overflow-hidden">
                     {VOL_RV_COMPARE_PRESETS.map((p) => {
                       const selected = volRvCompareIds.includes(p.id);
-                      const isPrimary = volRvPrimaryMatchesCompare(
-                        p,
-                        volTilt,
-                        bookMode,
-                        shortStructure,
-                      );
+                      const isPrimary = volRvPrimaryMatchesCompare(p, volTilt, bookMode, shortStructure, effectiveShortStrike);
                       return (
                         <button
                           key={p.id}
@@ -3242,7 +3342,7 @@ const QisView: React.FC = () => {
                   ? ` · tenor=${tenorLabel} · side=${sideLabel} · spread=${spreadLabel} · signal=${signalLabel}`
                   : ''}
                 {isVolRv
-                  ? ` · u=${String(data.params.universe ?? volUniverse)} · tilt=${String(data.params.tilt ?? volTilt)} · book=${String(data.params.book_mode ?? bookMode)} · sk=${String(data.params.short_strike_mode ?? shortStrikeMode)}${(data.params.book_mode ?? bookMode) === 'short_only' && (data.params.short_strike_mode ?? shortStrikeMode) === 'atm' ? ` · short=${String(data.params.short_structure ?? shortStructure)}` : ''} · δ=${String(data.params.target_otm_delta ?? targetOtmDelta)} · thr=${String(data.params.long_delta_threshold ?? longDeltaThr)} · λ=${String(data.params.lambda_tilt ?? lambdaTilt)}`
+                  ? ` · u=${String(data.params.universe ?? volUniverse)} · tilt=${String(data.params.tilt ?? volTilt)} · book=${String(data.params.book_mode ?? bookMode)} · sk=${String(data.params.short_strike_mode ?? effectiveShortStrike)}${(data.params.book_mode ?? bookMode) === 'short_only' && (data.params.short_strike_mode ?? effectiveShortStrike) === 'atm' ? ` · short=${String(data.params.short_structure ?? shortStructure)}` : ''} · δ=${String(data.params.target_otm_delta ?? targetOtmDelta)} · thr=${String(data.params.long_delta_threshold ?? longDeltaThr)} · λ=${String(data.params.lambda_tilt ?? lambdaTilt)}`
                   : ''}
                 {isBasket
                   ? ` · ${String(data.params.method ?? basketMethod)} · tv=${(
@@ -3499,8 +3599,8 @@ const QisView: React.FC = () => {
                       name={
                         isVolRv
                           ? volRvCompareKeys.length
-                            ? `主 · ${volTilt}/${bookMode}/${shortStrikeMode}${
-                                bookMode === 'short_only' && shortStrikeMode === 'atm'
+                            ? `主 · ${volTilt}/${bookMode}/${effectiveShortStrike}${
+                                bookMode === 'short_only' && effectiveShortStrike === 'atm'
                                   ? `/${shortStructure}`
                                   : ''
                               }`
@@ -3519,7 +3619,7 @@ const QisView: React.FC = () => {
                     />
                     {isVolRv &&
                       volRvActiveCompare.map((p) => {
-                        if (volRvPrimaryMatchesCompare(p, volTilt, bookMode, shortStructure)) {
+                        if (volRvPrimaryMatchesCompare(p, volTilt, bookMode, shortStructure, effectiveShortStrike)) {
                           return null;
                         }
                         if (!volRvOverlayNav[p.id]?.length) return null;
@@ -3613,12 +3713,12 @@ const QisView: React.FC = () => {
             <QisLedgerPanel
               chartDate={ledgerChartDate}
               params={{
-                strategy_id: 'csi300_vol_rv',
+                strategy_id: strategyId,
                 universe: volUniverse,
                 tilt: volTilt,
                 book_mode: bookMode,
                 short_structure: shortStructure,
-                short_strike_mode: shortStrikeMode,
+                short_strike_mode: effectiveShortStrike,
                 target_otm_delta: targetOtmDelta,
                 long_delta_threshold: longDeltaThr,
                 lambda_tilt: lambdaTilt,
