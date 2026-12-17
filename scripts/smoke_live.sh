@@ -9,7 +9,7 @@ BASE="${BASE%/}"
 curl_ok() {
   local path="$1"
   local url="${BASE}${path}"
-  local code body
+  local code
   local attempt
   for attempt in 1 2 3 4 5 6; do
     # Vol RV / calendar cold starts often need >120s on a fresh revision.
@@ -18,12 +18,18 @@ curl_ok() {
       */qis/backtest/*) max_t=300 ;;
     esac
     # Prefer HTTP/1.1: Cloud Run + long QIS responses occasionally trip curl HTTP/2 framing errors.
-    code="$(curl -sS --http1.1 -o /tmp/clsa_smoke_body -w '%{http_code}' --max-time "$max_t" "$url" || true)"
+    # Discard partial bodies (curl 18) so JSON checks never see truncated 200s.
+    : > /tmp/clsa_smoke_body
+    code="$(curl -sS --http1.1 --fail-with-body -o /tmp/clsa_smoke_body -w '%{http_code}' --max-time "$max_t" "$url" || true)"
     if [[ "$code" == "200" ]]; then
-      echo "OK  $path"
-      return 0
+      if python3 -c 'import json; json.load(open("/tmp/clsa_smoke_body"))' 2>/dev/null; then
+        echo "OK  $path"
+        return 0
+      fi
+      echo "WAIT $path -> 200 but truncated/invalid JSON (attempt $attempt)"
+    else
+      echo "WAIT $path -> ${code:-curl-fail} (attempt $attempt, max-time=${max_t}s)"
     fi
-    echo "WAIT $path -> ${code:-curl-fail} (attempt $attempt, max-time=${max_t}s)"
     sleep $((attempt * 3))
   done
   echo "FAIL $path -> ${code:-curl-fail}"
@@ -107,7 +113,9 @@ data = json.loads(open("/tmp/clsa_smoke_body").read())
 ids = {s.get("id") for s in data.get("strategies") or []}
 if "qis_basket" not in ids:
     sys.exit(f"qis_basket missing from strategies: {sorted(ids)}")
-print("OK  qis_basket catalog")
+if "csi300_vol_rv_otm4" not in ids:
+    sys.exit(f"csi300_vol_rv_otm4 missing from strategies: {sorted(ids)}")
+print("OK  qis_basket + csi300_vol_rv_otm4 catalog")
 PY
 # US equity options (GCS research OPRA; presence check only — no EOD download).
 curl_ok "/api/v1/us-options/universes"
