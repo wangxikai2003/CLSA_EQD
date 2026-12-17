@@ -484,6 +484,14 @@ def vol_rv_cache_sig(
     book_mode: Optional[str] = None,
     short_structure: Optional[str] = None,
     short_strike_mode: Optional[str] = None,
+    *,
+    ablation: bool = True,
+    option_fee_pct: float = 0.0,
+    option_slippage_pct: float = 0.0,
+    futures_fee_pct: float = 0.0,
+    futures_slippage_pct: float = 0.0,
+    fix_tc: float = 0.0,
+    use_vol_bump_tc: bool = False,
 ) -> str:
     """Fingerprint stored in qis_results_store.signal_mode column."""
     t = normalize_tilt(tilt)
@@ -500,16 +508,24 @@ def vol_rv_cache_sig(
     d = int(round(float(target_otm_delta) * 100))
     th = int(round(float(long_delta_threshold) * 100))
     hm = str(hedger_mode or "eod_close").strip().lower().replace(" ", "")
+    ab = 1 if ablation else 0
+    of = round(float(option_fee_pct), 6)
+    os_ = round(float(option_slippage_pct), 6)
+    ff = round(float(futures_fee_pct), 6)
+    fs = round(float(futures_slippage_pct), 6)
+    ft = round(float(fix_tc), 6)
+    vb = 1 if use_vol_bump_tc else 0
     # Universe also encoded in tenor_pair PK; keep here for tilt fingerprint clarity.
     # fr1: dated futures leave the hedge the session before expiry, same n_roll as options.
     # bm: both | short_only | long_only book composition.
     # ss: short_only ATM shape strangle|call|put.
     # sk: atm | otm4 short strike book (V1 / V2).
     # rg4: dual-track Δ (hedge-pt + cash-1% basis); pure cash Γ=γ·F²·0.01; ν=1vol; Θ=1D.
-    # tc0: default option TC off (fix_tc=0, use_vol_bump_tc=false); VST-167.
+    # tc1: durable ablation + fee/TC knobs (was tc0 placeholder); aligns L0 mem_key with L2.
     return (
         f"u{u}|tilt_{t}|bm_{bm}|ss_{ss}|sk_{sk}|d{d}|th{th}|{hm}|"
-        f"L{lam:.2f}_{lo:.2f}_{hi:.2f}|led1|fr1|rg4|tc0"
+        f"L{lam:.2f}_{lo:.2f}_{hi:.2f}|led1|fr1|rg4|tc1|"
+        f"ab{ab}|of{of:g}|os{os_:g}|ff{ff:g}|fs{fs:g}|ft{ft:g}|vb{vb}"
     )
 
 
@@ -3064,6 +3080,13 @@ class Csi300VolRvEngine:
                     self.book_mode,
                     self.short_structure,
                     self.short_strike_mode,
+                    ablation=bool(self.run_ablation),
+                    option_fee_pct=float(self.option_fee_pct),
+                    option_slippage_pct=float(self.option_slippage_pct),
+                    futures_fee_pct=float(self.futures_fee_pct),
+                    futures_slippage_pct=float(self.futures_slippage_pct),
+                    fix_tc=float(self.fix_tc),
+                    use_vol_bump_tc=bool(self.use_vol_bump_tc),
                 ),
                 "m_opt": self.m_opt,
                 "m_fut": self.m_fut,

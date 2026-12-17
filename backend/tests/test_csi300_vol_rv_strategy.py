@@ -136,8 +136,24 @@ def test_cache_sig_stable():
         and "ss_strangle|" in a
         and "sk_atm|" in a
         and a.startswith("u300|")
-        and a.endswith("|fr1|rg4|tc0")
+        and "|tc1|" in a
+        and "|ab1|" in a
     )
+    assert vol_rv_cache_sig(
+        "balanced", 0.15, 0.05, "eod_close", universe="300", ablation=False
+    ) != a
+    assert "ab0|" in vol_rv_cache_sig(
+        "balanced", 0.15, 0.05, "eod_close", universe="300", ablation=False
+    )
+    fee = vol_rv_cache_sig(
+        "balanced",
+        0.15,
+        0.05,
+        "eod_close",
+        universe="300",
+        option_fee_pct=0.0001,
+    )
+    assert fee != a
     assert vol_rv_cache_sig("balanced", 0.15, 0.05, "eod_close", universe="AU").startswith("uAU|")
     carry = vol_rv_cache_sig("carry", 0.15, 0.05, "eod_close", universe="300")
     assert "bm_short_only|" in carry

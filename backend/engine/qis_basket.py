@@ -569,6 +569,7 @@ def load_vol_rv_member_payload(
     target_otm_delta = 0.15
     long_delta_threshold = 0.05
     hedger_mode = "eod_close"
+    # Match Vol RV UI defaults: ablation on, fees/TC off.
     sig = vol_rv_cache_sig(
         t,
         target_otm_delta,
@@ -581,6 +582,13 @@ def load_vol_rv_member_payload(
         None,
         None,
         sk,
+        ablation=True,
+        option_fee_pct=0.0,
+        option_slippage_pct=0.0,
+        futures_fee_pct=0.0,
+        futures_slippage_pct=0.0,
+        fix_tc=0.0,
+        use_vol_bump_tc=False,
     )
     # Prefer rows written by the main Vol RV API (ablation may be present).
     if not refresh:

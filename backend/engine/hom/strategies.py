@@ -159,6 +159,8 @@ def hom_cache_sig(
     deferred_tenor: str = "2M",
     n_roll: int = 1,
     vintage_frac: Optional[float] = None,
+    option_fee_pct: float = 0.0,
+    option_slippage_pct: float = 0.0,
 ) -> str:
     u = normalize_universe(universe)
     rb = normalize_rebalance(rebalance)
@@ -167,11 +169,14 @@ def hom_cache_sig(
     if sp > 1.0:
         sp /= 100.0
     vf = "auto" if vintage_frac is None else f"{float(vintage_frac):.4f}"
+    of = round(float(option_fee_pct), 6)
+    os_ = round(float(option_slippage_pct), 6)
     return (
         f"hom|{strategy_id}|u{u}|rb{rb}|p{preset}|"
         f"m{min_moneyness:.2f}-{max_moneyness:.2f}|"
         f"L{put_lev_cap:.1f}|S{stress_cap:.1f}|sh{sp:.2f}|"
-        f"inv{inv}|def{deferred_tenor}|nr{int(n_roll)}|vf{vf}"
+        f"inv{inv}|def{deferred_tenor}|nr{int(n_roll)}|vf{vf}|"
+        f"of{of:g}|os{os_:g}"
     )
 
 

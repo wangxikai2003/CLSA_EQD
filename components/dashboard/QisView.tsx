@@ -864,16 +864,18 @@ const QisView: React.FC = () => {
     const manualAtRequest = manualParamKey;
     setLoading(true);
     setErr(null);
-    // Drop previous payload so ledger/compare do not fire parallel ensures
-    // for a new fingerprint (e.g. ATM → OTM4) while the cold run is in flight.
-    setData(null);
+    // Soft reload keeps the previous chart frame; only clear on forced refresh so
+    // the tab does not flash blank while waiting on a cache hit / cold start.
+    if (refresh) {
+      setData(null);
+    }
     setLoadStatus(
       refresh
         ? '强制重算并覆盖缓存（可能需数分钟）…'
         : isVolRv
           ? isVolRvOtm4
-            ? '加载 Vol RV OTM4（未命中缓存时首次可能需数分钟；请勿重复刷新）…'
-            : '加载 Vol RV（未命中缓存时首次可能需数分钟；请勿重复刷新）…'
+            ? '加载 Vol RV OTM4（优先读库；未命中时首次可能需数分钟）…'
+            : '加载 Vol RV（优先读库；未命中时首次可能需数分钟）…'
           : '加载回测（优先读库；未命中缓存时首次会较慢）…',
     );
     const onLoaded = (d: QisBacktestResponse) => {

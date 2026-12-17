@@ -59,6 +59,10 @@ def test_data_watermark_prefers_trade_date(cache_key_mod):
     wm = cache_key_mod["compute_data_watermark"]
     assert wm(latest_trade_date="2024-12-31", fallback_source_key="db:999") == "2024-12-31"
     assert wm(fallback_source_key="db:123|spot:456").startswith("db:")
+    # Same calendar date wins over differing mtime fallbacks (LIVE re-download).
+    assert wm(latest_trade_date="2026-12-15", fallback_source_key="db:1") == wm(
+        latest_trade_date="2026-12-15", fallback_source_key="db:999999"
+    )
 
 
 def test_offline_local_fallback_sqlite(monkeypatch, tmp_path: Path):

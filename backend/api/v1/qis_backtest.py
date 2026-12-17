@@ -22,15 +22,35 @@ _cache: Dict[str, Any] = {"key": None, "payload": None}
 
 
 def _data_source_key():
-    """Watermark must match engine inputs: LIVE → bundled → GCS via data_paths."""
+    """Stable watermark: prefer max(option_iv.trade_date); mtime only as fallback.
+
+    LIVE/GCS downloads change file mtime on every cold instance and would otherwise
+    invalidate the whole QIS READY pool.
+    """
     from api.v1 import qis_results_store as qrs
     from data_paths import index_spot
+    from storage.cache_key import compute_data_watermark
 
     db = st._equity_db()
+    latest: Optional[str] = None
+    try:
+        import sqlite3
+
+        con = sqlite3.connect(f"file:{db}?mode=ro", uri=True)
+        try:
+            row = con.execute("SELECT MAX(trade_date) FROM option_iv").fetchone()
+            if row and row[0]:
+                latest = str(row[0])[:10]
+        finally:
+            con.close()
+    except Exception:
+        latest = None
+    if latest:
+        return compute_data_watermark(latest_trade_date=latest)
     spot = index_spot()
     if spot is None or not spot.exists():
         spot = next((p for p in st._SPOT_CANDIDATES if p.exists()), None)
-    return qrs.source_key(db, spot)
+    return compute_data_watermark(fallback_source_key=qrs.source_key(db, spot))
 
 
 def _ensure_hom(
@@ -105,6 +125,8 @@ def _ensure_hom(
         inventory_mode=inv,
         deferred_tenor=str(def_tenor),
         n_roll=int(n_roll),
+        option_fee_pct=float(option_fee_pct),
+        option_slippage_pct=float(option_slippage_pct),
     )
     mem_key = (
         strategy_id,
@@ -115,8 +137,6 @@ def _ensure_hom(
         CACHE_SIDE,
         CACHE_SPREAD,
         sig,
-        round(float(option_fee_pct), 6),
-        round(float(option_slippage_pct), 6),
     )
     if not refresh:
         hit = qrs.get_cached(
@@ -304,6 +324,13 @@ def _ensure_vol_rv(
         bm,
         ss,
         sk,
+        ablation=bool(ablation),
+        option_fee_pct=float(option_fee_pct),
+        option_slippage_pct=float(option_slippage_pct),
+        futures_fee_pct=float(futures_fee_pct),
+        futures_slippage_pct=float(futures_slippage_pct),
+        fix_tc=float(fix_tc),
+        use_vol_bump_tc=bool(use_vol_bump_tc),
     )
     # Unified durable PK so ATM / OTM4 catalog ids share cache rows (separated by sk_*).
     strategy_id = vol_rv_cache_strategy_id(catalog_strategy_id)
@@ -316,13 +343,6 @@ def _ensure_vol_rv(
         CACHE_SIDE,
         CACHE_SPREAD,
         sig,
-        bool(ablation),
-        round(float(option_fee_pct), 6),
-        round(float(option_slippage_pct), 6),
-        round(float(futures_fee_pct), 6),
-        round(float(futures_slippage_pct), 6),
-        round(float(fix_tc), 6),
-        bool(use_vol_bump_tc),
     )
     if not refresh:
         try:

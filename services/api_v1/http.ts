@@ -68,7 +68,8 @@ export function _asRetryOpts(opts?: AbortSignal | FetchRetryOpts): FetchRetryOpt
 }
 
 function _isTransientStatus(status: number): boolean {
-  return status === 408 || status === 425 || status === 429 || status === 500 || status === 502 || status === 503 || status === 504;
+  // Retry gateway / capacity only — not generic 500 (often a real engine bug).
+  return status === 408 || status === 425 || status === 429 || status === 502 || status === 503 || status === 504;
 }
 
 function _sleep(ms: number, signal?: AbortSignal): Promise<void> {

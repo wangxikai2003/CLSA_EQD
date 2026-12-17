@@ -781,9 +781,10 @@ export function fetchQisBacktest(
     `/api/v1/qis/backtest/${strategyId}?${qs}`,
     {
       ...retry,
-      maxAttempts: retry.maxAttempts ?? 6,
-      baseDelayMs: retry.baseDelayMs ?? 2000,
-      maxDelayMs: retry.maxDelayMs ?? 20000,
+      // Fewer retries: long engines already hold the connection; spam looks like cold-start loops.
+      maxAttempts: retry.maxAttempts ?? 4,
+      baseDelayMs: retry.baseDelayMs ?? 3000,
+      maxDelayMs: retry.maxDelayMs ?? 25000,
     }
   );
 }

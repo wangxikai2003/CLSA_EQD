@@ -9,6 +9,7 @@ import math
 import os
 import sqlite3
 import sys
+import threading
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
@@ -82,10 +83,13 @@ def _warmup_synth_tenors_cache() -> None:
 
 @asynccontextmanager
 async def _lifespan(_app: FastAPI):
+    # Do not block first requests on GCS market sync — run in background.
     try:
         from storage.live_sync import maybe_sync_on_start
 
-        maybe_sync_on_start()
+        threading.Thread(
+            target=maybe_sync_on_start, name="sync-live-on-start", daemon=True
+        ).start()
     except Exception:
         pass
     global DB_PATH
