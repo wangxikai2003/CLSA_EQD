@@ -47,7 +47,8 @@ const CarryView: React.FC = () => {
   const [tenorFocus, setTenorFocus] = useState('F2');
   const [spreadSign, setSpreadSign] = useState<'realised_minus_implied' | 'implied_minus_realised'>('realised_minus_implied');
   const [unit, setUnit] = useState<'ann' | 'basis'>('ann');
-  const [histView, setHistView] = useState<'chart' | 'table'>('chart');
+  const [histView, setHistView] = useState<'chart' | 'heatmap' | 'table'>('chart');
+  const [heatMetric, setHeatMetric] = useState<'implied' | 'realised' | 'spread'>('implied');
   const [sortKey, setSortKey] = useState<keyof CarryPoint>('rank');
   const [sortDir, setSortDir] = useState<'asc' | 'desc'>('asc');
 
@@ -206,9 +207,72 @@ const CarryView: React.FC = () => {
   );
 
   const histTableRows = useMemo(() => {
-    const rows = panel?.spread_panel || [];
-    return rows.slice(-500);
+    const byKey = new Map<string, any>();
+    for (const r of panel?.implied_panel || []) {
+      byKey.set(`${r.d}|${r.tenor}`, {
+        d: r.d,
+        tenor: r.tenor,
+        contract: r.contract,
+        implied: r.v,
+        realised: null as number | null,
+        spread: null as number | null,
+        incomplete_forward: !!r.incomplete_forward,
+        flags: r.flags || [],
+      });
+    }
+    for (const r of panel?.realised_panel || []) {
+      const row = byKey.get(`${r.d}|${r.tenor}`) || {
+        d: r.d, tenor: r.tenor, contract: r.contract, implied: null, realised: null, spread: null, incomplete_forward: false, flags: [],
+      };
+      row.realised = r.v;
+      row.incomplete_forward = row.incomplete_forward || !!r.incomplete_forward;
+      byKey.set(`${r.d}|${r.tenor}`, row);
+    }
+    for (const r of panel?.spread_panel || []) {
+      const row = byKey.get(`${r.d}|${r.tenor}`) || {
+        d: r.d, tenor: r.tenor, contract: r.contract, implied: null, realised: null, spread: null, incomplete_forward: false, flags: [],
+      };
+      row.spread = r.v;
+      row.incomplete_forward = row.incomplete_forward || !!r.incomplete_forward;
+      byKey.set(`${r.d}|${r.tenor}`, row);
+    }
+    return Array.from(byKey.values()).sort((a, b) => (a.d < b.d ? 1 : a.d > b.d ? -1 : 0)).slice(0, 800);
   }, [panel]);
+
+  const heatMatrix = useMemo(() => {
+    const src =
+      heatMetric === 'implied'
+        ? panel?.implied_panel
+        : heatMetric === 'realised'
+          ? panel?.realised_panel
+          : panel?.spread_panel;
+    const rows = src || [];
+    const dates = Array.from(new Set(rows.map((r) => r.d))).slice(-60);
+    const tenors = Array.from(new Set(rows.map((r) => r.tenor))).sort((a, b) => {
+      const na = Number(String(a).replace(/\D/g, '')) || 0;
+      const nb = Number(String(b).replace(/\D/g, '')) || 0;
+      return na - nb;
+    });
+    const map = new Map<string, { v: number | null; incomplete?: boolean }>();
+    for (const r of rows) {
+      map.set(`${r.d}|${r.tenor}`, { v: r.v, incomplete: r.incomplete_forward });
+    }
+    const vals = rows.map((r) => r.v).filter((v): v is number => v != null && Number.isFinite(v));
+    const absMax = vals.length ? Math.max(...vals.map((v) => Math.abs(v))) : 0.01;
+    return { dates, tenors, map, absMax };
+  }, [panel, heatMetric]);
+
+  const heatColor = (v: number | null | undefined, absMax: number) => {
+    if (v == null || !Number.isFinite(v) || absMax <= 0) return '#f1f5f9';
+    const t = Math.max(-1, Math.min(1, v / absMax));
+    if (t >= 0) {
+      const a = Math.round(40 + 180 * t);
+      return `rgba(22, 163, 74, ${0.15 + 0.7 * t})`;
+    }
+    const a = Math.abs(t);
+    return `rgba(226, 0, 0, ${0.15 + 0.7 * a})`;
+  };
+
 
   const instMeta = useMemo(() => {
     const m = new Map(universe.map((u) => [u.id, u]));
@@ -525,21 +589,24 @@ const CarryView: React.FC = () => {
               <h3 className="text-xs font-bold text-[#000066]">
                 Implied vs Realised over time · focus {tenorFocus}
               </h3>
-              <div className="flex gap-1">
-                <button
-                  type="button"
-                  className={`text-[10px] px-2 py-0.5 border rounded ${histView === 'chart' ? 'bg-[#000066] text-white' : 'bg-white'}`}
-                  onClick={() => setHistView('chart')}
-                >
-                  Chart
-                </button>
-                <button
-                  type="button"
-                  className={`text-[10px] px-2 py-0.5 border rounded ${histView === 'table' ? 'bg-[#000066] text-white' : 'bg-white'}`}
-                  onClick={() => setHistView('table')}
-                >
-                  Panel table
-                </button>
+              <div className="flex flex-wrap gap-1 items-center">
+                {(['chart', 'heatmap', 'table'] as const).map((v) => (
+                  <button
+                    key={v}
+                    type="button"
+                    className={`text-[10px] px-2 py-0.5 border rounded ${histView === v ? 'bg-[#000066] text-white' : 'bg-white'}`}
+                    onClick={() => setHistView(v)}
+                  >
+                    {v === 'chart' ? 'Chart' : v === 'heatmap' ? 'Heatmap' : 'Panel table'}
+                  </button>
+                ))}
+                {histView === 'heatmap' && (
+                  <select className={selectClass} value={heatMetric} onChange={(e) => setHeatMetric(e.target.value as any)}>
+                    <option value="implied">Implied</option>
+                    <option value="realised">Realised</option>
+                    <option value="spread">Spread</option>
+                  </select>
+                )}
               </div>
             </div>
 
@@ -577,6 +644,49 @@ const CarryView: React.FC = () => {
                   </ResponsiveContainer>
                 )}
               </ChartZoomFrame>
+            ) : histView === 'heatmap' ? (
+              <div className="overflow-auto max-h-96 border border-slate-100 rounded">
+                <table className="text-[9px] border-collapse">
+                  <thead className="sticky top-0 bg-white z-10">
+                    <tr>
+                      <th className="px-1 py-1 text-left text-slate-500">Date \\ Tenor</th>
+                      {heatMatrix.tenors.map((tn) => (
+                        <th key={tn} className="px-1 py-1 text-center text-slate-500 font-mono">{tn}</th>
+                      ))}
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {[...heatMatrix.dates].reverse().map((d) => (
+                      <tr key={d}>
+                        <td className="px-1 py-0.5 font-mono text-slate-500 sticky left-0 bg-white">{d.slice(5)}</td>
+                        {heatMatrix.tenors.map((tn) => {
+                          const cell = heatMatrix.map.get(`${d}|${tn}`);
+                          const v = cell?.v;
+                          return (
+                            <td
+                              key={tn}
+                              title={`${d} ${tn}: ${pct(v)}${cell?.incomplete ? ' [incomplete_forward]' : ''}`}
+                              className="px-1 py-0.5 text-center font-mono relative"
+                              style={{ background: heatColor(v, heatMatrix.absMax), minWidth: 36 }}
+                            >
+                              {v == null ? '·' : (v * 100).toFixed(1)}
+                              {cell?.incomplete ? (
+                                <span className="absolute top-0 right-0 w-1.5 h-1.5 bg-amber-500 rounded-full" />
+                              ) : null}
+                            </td>
+                          );
+                        })}
+                      </tr>
+                    ))}
+                    {!heatMatrix.dates.length && (
+                      <tr><td className="px-2 py-4 text-slate-400" colSpan={99}>No heatmap rows</td></tr>
+                    )}
+                  </tbody>
+                </table>
+                <p className="text-[9px] text-slate-400 mt-1 px-1">
+                  Amber dot = incomplete_forward · green/red = +/- {heatMetric} (annualized %)
+                </p>
+              </div>
             ) : (
               <div className="overflow-auto max-h-80">
                 <table className="min-w-full text-[10px]">
@@ -585,29 +695,30 @@ const CarryView: React.FC = () => {
                       <th className="px-2 py-1 text-left">Date</th>
                       <th className="px-2 py-1 text-left">Tenor</th>
                       <th className="px-2 py-1 text-left">Contract</th>
+                      <th className="px-2 py-1 text-left">Implied</th>
+                      <th className="px-2 py-1 text-left">Realised</th>
                       <th className="px-2 py-1 text-left">Spread</th>
                       <th className="px-2 py-1 text-left">Flags</th>
                     </tr>
                   </thead>
                   <tbody>
-                    {histTableRows.map((r, i) => (
+                    {histTableRows.map((r: any, i: number) => (
                       <tr key={`${r.d}-${r.tenor}-${i}`} className="border-t border-slate-100">
                         <td className="px-2 py-1 font-mono">{r.d}</td>
                         <td className="px-2 py-1">{r.tenor}</td>
                         <td className="px-2 py-1 font-mono">{r.contract}</td>
-                        <td className="px-2 py-1">{pct(r.v)}</td>
+                        <td className="px-2 py-1">{pct(r.implied)}</td>
+                        <td className="px-2 py-1">{pct(r.realised)}</td>
+                        <td className="px-2 py-1">{pct(r.spread)}</td>
                         <td className="px-2 py-1">
                           {r.incomplete_forward && (
                             <span className="bg-amber-100 text-amber-800 px-1 rounded">incomplete_forward</span>
                           )}
-                          {(r.flags || []).filter((f) => f !== 'incomplete_forward').map((f) => (
-                            <span key={f} className="bg-slate-100 text-slate-600 px-1 rounded mr-1">{f}</span>
-                          ))}
                         </td>
                       </tr>
                     ))}
                     {!histTableRows.length && (
-                      <tr><td colSpan={5} className="px-2 py-4 text-center text-slate-400">No panel rows</td></tr>
+                      <tr><td colSpan={7} className="px-2 py-4 text-center text-slate-400">No panel rows</td></tr>
                     )}
                   </tbody>
                 </table>

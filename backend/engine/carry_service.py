@@ -381,6 +381,8 @@ def realised_for_pair(
     else:
         target_exit = (pd.Timestamp(entry_date) + pd.Timedelta(days=int(h_days))).strftime("%Y-%m-%d")
 
+    # Last trading session on/before target_exit in this instrument calendar.
+    calendar_end: Optional[str] = None
     exit_date: Optional[str] = None
     for d in dates:
         if d <= entry_date:
@@ -389,6 +391,7 @@ def realised_for_pair(
             break
         if d >= str(ref_expiry) or d >= str(tgt_expiry):
             break
+        calendar_end = d
         px = by_date_code.get(d, {})
         if ref_code in px and tgt_code in px:
             exit_date = d
@@ -406,7 +409,15 @@ def realised_for_pair(
         return None, True, exit_date
     r = math.log(f_ref1 / f_ref0) - math.log(f_tgt1 / f_tgt0)
     realised = float(r) if unit == "basis" else float(r / hold_y)
-    incomplete = bool(h_days is not None and exit_date < target_exit)
+    # Incomplete only if we never reached the last trading day in the horizon
+    # window (weekend/holiday gaps alone do not count as incomplete).
+    incomplete = bool(calendar_end is not None and exit_date < calendar_end)
+    # Also incomplete when the tape itself ends before the requested horizon:
+    # i.e. no trading day exists near target_exit because sample ends early.
+    if h_days is not None and dates:
+        last_tape = dates[-1]
+        if last_tape < target_exit and exit_date >= last_tape:
+            incomplete = True
     return realised, incomplete, exit_date
 
 

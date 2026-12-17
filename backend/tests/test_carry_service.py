@@ -189,3 +189,75 @@ def test_maturity_gap_duplicate_expiry():
     pts = _implied_on_day(day, carry_mode="consecutive", anchor="F1", min_dte=0, unit="ann")
     assert pts[0]["implied_carry"] is None
     assert pts[1]["implied_carry"] is not None
+
+
+def test_consecutive_mid_sample_has_complete_realised(monkeypatch, tmp_path):
+    """Mid-sample as_of should produce realised + spread without incomplete_forward."""
+    df = _synth_curve_df()
+    fake_db = tmp_path / "fake.sqlite"
+
+    def _fake_load(instrument_id: str):
+        return df.copy(), fake_db
+
+    monkeypatch.setattr("engine.carry_service.load_listed_futures", _fake_load)
+    dates = sorted(df["trade_date"].unique())
+    # leave >= 40 calendar days of forward tape
+    as_of = dates[len(dates) // 3]
+    out = build_curve(
+        "IF",
+        as_of,
+        carry_mode="consecutive",
+        horizon="1M",
+        unit="ann",
+        spread_sign="realised_minus_implied",
+        momentum_lookback=5,
+    )
+    pts = [p for p in out["points"] if p.get("implied_carry") is not None]
+    assert pts
+    complete = [p for p in pts if p.get("realised_carry") is not None and not p.get("incomplete_forward")]
+    assert complete, f"expected complete realised window at {as_of}"
+    for p in complete:
+        assert p["spread"] is not None
+        assert abs(p["spread"] - (p["realised_carry"] - p["implied_carry"])) < 1e-9
+
+
+def test_tail_as_of_flags_incomplete_forward(monkeypatch, tmp_path):
+    df = _synth_curve_df()
+    fake_db = tmp_path / "fake.sqlite"
+    monkeypatch.setattr(
+        "engine.carry_service.load_listed_futures",
+        lambda instrument_id: (df.copy(), fake_db),
+    )
+    dates = sorted(df["trade_date"].unique())
+    as_of = dates[-3]  # near end — 1M window cannot complete
+    out = build_curve("IF", as_of, carry_mode="consecutive", horizon="1M")
+    flagged = [
+        p for p in out["points"]
+        if p.get("implied_carry") is not None and p.get("incomplete_forward")
+    ]
+    assert flagged, "tail observations must flag incomplete_forward"
+
+
+def test_build_panel_aligns_modes(monkeypatch, tmp_path):
+    df = _synth_curve_df()
+    fake_db = tmp_path / "fake.sqlite"
+    monkeypatch.setattr(
+        "engine.carry_service.load_listed_futures",
+        lambda instrument_id: (df.copy(), fake_db),
+    )
+    from engine.carry_service import build_panel
+    dates = sorted(df["trade_date"].unique())
+    panel = build_panel(
+        "IF",
+        dates[5],
+        dates[40],
+        carry_mode="vs_anchor",
+        horizon="1M",
+        tenor_focus="F2",
+        max_dates=50,
+    )
+    assert panel["status"] == "ok"
+    assert panel["implied_panel"]
+    assert panel["realised_panel"]
+    assert panel["spread_series"]
+    assert "avg_implied" in panel["kpis"]
