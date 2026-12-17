@@ -8,6 +8,7 @@ import VolatilitySurfaceChart from './components/VolatilitySurface';
 import BoosterResearch from './components/BoosterResearch';
 import DashboardLayout from './components/dashboard/DashboardLayout';
 import SpreadView from './components/dashboard/SpreadView';
+import CarryView from './components/dashboard/CarryView';
 import QisView from './components/dashboard/QisView';
 import EventDrivenStudyView from './components/dashboard/EventDrivenStudyView';
 import { PayoffChart, GreeksChart } from './components/Charts';
@@ -19,7 +20,7 @@ import JwParamPanel from './components/JwParamPanel';
 import { StrikeAxisMode } from './utils/strikeAxis';
 import QuantCopilotDrawer from './components/agent/QuantCopilotDrawer';
 import { replaceAgentContext, setAgentContext, setCopilotDrawerOpen } from './store/agentContextStore';
-import { Activity, BarChart2, TrendingUp, Settings, Zap, ChevronDown, Anchor, Shield, TrendingDown, ZoomIn, Maximize2, MoveHorizontal, MoveVertical, Layers, Grid, BarChart3, Microscope, Split, RefreshCw, Calculator, Copy, Link2, Database, Globe, Server, LineChart, SplitSquareHorizontal, CalendarClock, Sparkles } from 'lucide-react';
+import { Activity, BarChart2, TrendingUp, Settings, Zap, ChevronDown, Anchor, Shield, TrendingDown, ZoomIn, Maximize2, MoveHorizontal, MoveVertical, Layers, Grid, BarChart3, Microscope, Split, RefreshCw, Calculator, Copy, Link2, Database, Globe, Server, LineChart, SplitSquareHorizontal, ArrowLeftRight, CalendarClock, Sparkles } from 'lucide-react';
 
 // Tabs Enum
 enum ActiveTab {
@@ -29,6 +30,7 @@ enum ActiveTab {
     VOL_SURFACE = 'Vol Surface',
     MARKET = 'Market Data',
     SPREAD = 'Spread',
+    CARRY = 'Carry',
     QIS = 'QIS',
     EVENT_DRIVEN = 'Event',
 }
@@ -86,7 +88,9 @@ const App: React.FC = () => {
           ? 'vol_surface'
           : activeTab === ActiveTab.SPREAD
             ? 'vol_spread'
-            : activeTab === ActiveTab.EVENT_DRIVEN
+            : activeTab === ActiveTab.CARRY
+              ? 'general'
+              : activeTab === ActiveTab.EVENT_DRIVEN
               ? 'event_driven'
               : activeTab === ActiveTab.MARKET
                 ? 'correlation'
@@ -406,7 +410,7 @@ const App: React.FC = () => {
              </div>
           </div>
           <div className="flex flex-wrap bg-[#000044] rounded p-1 gap-1 max-w-[70%]">
-             {[ActiveTab.VANILLA, ActiveTab.EXOTIC, ActiveTab.QIS, ActiveTab.RESEARCH, ActiveTab.VOL_SURFACE, ActiveTab.MARKET, ActiveTab.SPREAD, ActiveTab.EVENT_DRIVEN].map(tab => (
+             {[ActiveTab.VANILLA, ActiveTab.EXOTIC, ActiveTab.QIS, ActiveTab.RESEARCH, ActiveTab.VOL_SURFACE, ActiveTab.MARKET, ActiveTab.SPREAD, ActiveTab.CARRY, ActiveTab.EVENT_DRIVEN].map(tab => (
                  <button 
                     key={tab}
                     onClick={() => setActiveTab(tab)}
@@ -419,6 +423,7 @@ const App: React.FC = () => {
                     {tab === ActiveTab.VOL_SURFACE && <Grid size={14} />}
                     {tab === ActiveTab.MARKET && <LineChart size={14} />}
                     {tab === ActiveTab.SPREAD && <SplitSquareHorizontal size={14} />}
+                    {tab === ActiveTab.CARRY && <ArrowLeftRight size={14} />}
                     {tab === ActiveTab.EVENT_DRIVEN && <CalendarClock size={14} />}
                     {tab}
                  </button>
@@ -1212,6 +1217,8 @@ const App: React.FC = () => {
         )}
 
         {activeTab === ActiveTab.SPREAD && <SpreadView />}
+
+        {activeTab === ActiveTab.CARRY && <CarryView />}
 
         {activeTab === ActiveTab.QIS && <QisView />}
 
