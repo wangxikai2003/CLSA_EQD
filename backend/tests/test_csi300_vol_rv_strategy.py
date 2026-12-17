@@ -30,6 +30,7 @@ from engine.csi300_vol_rv_strategy import (
     Csi300VolRvEngine,
     LegPos,
     Vintage,
+    cashflow_metrics_from_legs,
     causal_premium_ref,
     dynamic_leverage,
     futures_expiry_by_code,
@@ -220,6 +221,7 @@ def test_premium_history_chart_modes():
     )
     assert ph["meta"]["chart_mode"] == "receive_only"
     assert ph["premium_receive"][0] == pytest.approx(0.012)
+    assert ph["unit_receive"][0] == pytest.approx(0.012)
     assert ph["premium_pay"][0] is None
 
     eng_long = Csi300VolRvEngine(tilt="defensive", book_mode="long_only")
@@ -227,18 +229,79 @@ def test_premium_history_chart_modes():
 
     eng_both = Csi300VolRvEngine(tilt="balanced", book_mode="both")
     ph2 = eng_both._build_premium_history(
-        [{"d": "2023-04-14", "premium_receive_pct": 0.02, "premium_pay_pct": 0.005}]
+        [
+            {
+                "d": "2023-04-14",
+                "premium_receive_pct": 0.02,
+                "premium_pay_pct": 0.005,
+                "actual_short_unit": 0.018,
+                "total_receive": 200_000.0,
+                "total_pay": 80_000.0,
+                "cashflow_ratio": 2.5,
+            }
+        ]
     )
     assert ph2["meta"]["chart_mode"] == "ratio"
-    assert ph2["meta"]["ratio_def"] == "premium_receive / premium_pay"
+    assert ph2["meta"]["ratio_def"] == "unit_receive / unit_pay"
+    assert ph2["meta"]["cashflow_ratio_def"] == "total_receive / total_pay"
     assert ph2["premium_pay"][0] == pytest.approx(0.005)
+    assert ph2["unit_pay"][0] == pytest.approx(0.005)
     assert ph2["premium_ratio"][0] == pytest.approx(4.0)
+    assert ph2["unit_ratio"][0] == pytest.approx(4.0)
+    assert ph2["actual_short_unit"][0] == pytest.approx(0.018)
+    assert ph2["total_receive"][0] == pytest.approx(200_000.0)
+    assert ph2["total_pay"][0] == pytest.approx(80_000.0)
+    assert ph2["cashflow_ratio"][0] == pytest.approx(2.5)
     assert ph2["meta"]["short_strike_mode"] == "atm"
 
     eng_otm4 = Csi300VolRvEngine(
         tilt="carry", book_mode="short_only", short_strike_mode="otm4"
     )
     assert eng_otm4._build_premium_history([])["meta"]["short_strike_mode"] == "otm4"
+
+
+def test_cashflow_metrics_from_legs_includes_leverage():
+    F = 4000.0
+    short = LegPos(
+        wind_code="IO-C",
+        expiry="2024-03-15",
+        strike=4100.0,
+        cp="C",
+        n=-10.0,
+        mid=40.0,
+        iv=0.2,
+        ttm=0.1,
+        forward=F,
+        r=0.02,
+        delta=0.25,
+        gamma=0.0,
+        vega=0.0,
+        theta=0.0,
+        leg="short",
+    )
+    long = LegPos(
+        wind_code="IO-P",
+        expiry="2024-06-21",
+        strike=3600.0,
+        cp="P",
+        n=4.0,  # n_short * L = 10 * 0.4
+        mid=20.0,
+        iv=0.2,
+        ttm=0.3,
+        forward=F,
+        r=0.02,
+        delta=-0.15,
+        gamma=0.0,
+        vega=0.0,
+        theta=0.0,
+        leg="long",
+    )
+    cf = cashflow_metrics_from_legs([short, long], m_opt=100.0)
+    # total_recv = 10*40*100 = 40_000; total_pay = 4*20*100 = 8_000 → ratio 5
+    assert cf["total_receive"] == pytest.approx(40_000.0)
+    assert cf["total_pay"] == pytest.approx(8_000.0)
+    assert cf["cashflow_ratio"] == pytest.approx(5.0)
+    assert cf["actual_short_unit"] == pytest.approx(40.0 / F)
 
 
 def test_otm4_short_calls_equal_n_and_merge():

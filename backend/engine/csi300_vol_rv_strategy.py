@@ -964,8 +964,63 @@ class Vintage:
     leverage: float = 1.0
     premium_pct: float = float("nan")
     # Unit premium / forward (same day open). Receive = short ATM; pay = long OTM.
+    # Not scaled by lots or L — chart unit_* series.
     premium_receive_pct: float = float("nan")
     premium_pay_pct: float = float("nan")
+
+
+def cashflow_metrics_from_legs(
+    legs: Sequence[LegPos],
+    m_opt: float,
+) -> Dict[str, Optional[float]]:
+    """Notional premium cashflows after lot sizing (and L on long legs).
+
+    actual_short_unit = lot-weighted short mid / F (comparable to unit receive).
+    total_receive / total_pay = Σ |n|·mid·m_opt on short / long (CNY).
+    cashflow_ratio = total_receive / total_pay (includes L; unit_ratio does not).
+    """
+    short = [p for p in legs if p.leg == "short"]
+    long = [p for p in legs if p.leg == "long"]
+    m = float(m_opt) if math.isfinite(float(m_opt)) and float(m_opt) > 0 else float("nan")
+
+    n_short = sum(abs(float(p.n)) for p in short)
+    recv_mid_lots = sum(abs(float(p.n)) * abs(float(p.mid)) for p in short)
+    total_recv = recv_mid_lots * m if math.isfinite(m) else float("nan")
+
+    actual_short_unit: Optional[float] = None
+    if short and n_short > 1e-12:
+        # Prefer per-leg forward; fall back to first finite F.
+        F_s = float("nan")
+        for p in short:
+            if math.isfinite(float(p.forward)) and float(p.forward) > 0:
+                F_s = float(p.forward)
+                break
+        if math.isfinite(F_s) and F_s > 0:
+            actual_short_unit = float(recv_mid_lots / (n_short * F_s))
+
+    n_long = sum(abs(float(p.n)) for p in long)
+    pay_mid_lots = sum(abs(float(p.n)) * abs(float(p.mid)) for p in long)
+    total_pay = pay_mid_lots * m if math.isfinite(m) else float("nan")
+
+    cf_ratio: Optional[float] = None
+    if (
+        math.isfinite(total_recv)
+        and math.isfinite(total_pay)
+        and abs(total_pay) > 1e-12
+    ):
+        cf_ratio = float(total_recv / total_pay)
+
+    def _opt(x: float) -> Optional[float]:
+        return float(x) if math.isfinite(x) else None
+
+    return {
+        "actual_short_unit": actual_short_unit,
+        "total_receive": _opt(total_recv) if short else None,
+        "total_pay": _opt(total_pay) if long else None,
+        "cashflow_ratio": cf_ratio,
+        "n_short": float(n_short) if short else None,
+        "n_long": float(n_long) if long else None,
+    }
 
 
 @dataclass
@@ -2497,13 +2552,21 @@ class Csi300VolRvEngine:
             avg_L = float(np.mean([v.leverage for v in book.vintages])) if book.vintages else float("nan")
 
             # Premium of the vintage opened today (unit mid / F); null if no open.
+            # Cashflow fields use post-L notionals (lots × mid × m_opt).
             prem_recv: Optional[float] = None
             prem_pay: Optional[float] = None
+            cf: Dict[str, Optional[float]] = {
+                "actual_short_unit": None,
+                "total_receive": None,
+                "total_pay": None,
+                "cashflow_ratio": None,
+            }
             if vin is not None:
                 if math.isfinite(vin.premium_receive_pct):
                     prem_recv = float(vin.premium_receive_pct)
                 if math.isfinite(vin.premium_pay_pct):
                     prem_pay = float(vin.premium_pay_pct)
+                cf = cashflow_metrics_from_legs(vin.legs, self.m_opt)
 
             rows.append(
                 {
@@ -2531,6 +2594,15 @@ class Csi300VolRvEngine:
                     "hedge_reason": dec.hedge_reason,
                     "premium_receive_pct": prem_recv,
                     "premium_pay_pct": prem_pay,
+                    "actual_short_unit": cf.get("actual_short_unit"),
+                    "total_receive": cf.get("total_receive"),
+                    "total_pay": cf.get("total_pay"),
+                    "cashflow_ratio": cf.get("cashflow_ratio"),
+                    "open_leverage": (
+                        float(vin.leverage)
+                        if vin is not None and math.isfinite(float(vin.leverage))
+                        else None
+                    ),
                     "vega_pnl": g_vega,
                     "theta_pnl": g_theta,
                     "gamma_pnl": g_gamma,
@@ -2615,35 +2687,60 @@ class Csi300VolRvEngine:
         return self._pack(ablations, iv_history=iv_history)
 
     def _build_premium_history(self, rows: Sequence[Dict[str, Any]]) -> Dict[str, Any]:
-        """Daily open-day unit premiums (mid/F): receive=short ATM, pay=long OTM.
+        """Daily open-day premiums for the Premium chart.
 
-        When both legs exist (book_mode=both), the chart series is their ratio
-        receive/pay — not the two premiums side by side.
+        Unit series (mid/F, no lots / no L):
+          unit_receive = prem_ref / F_near  (ATM C+P mid, or ATM C only under otm4)
+          unit_pay     = long OTM mid sum / F_far
+          unit_ratio   = unit_receive / unit_pay
+
+        Cashflow series (after n_short and dynamic L on long):
+          actual_short_unit = lot-weighted short mid / F
+          total_receive / total_pay = Σ|n|·mid·m_opt (CNY)
+          cashflow_ratio = total_receive / total_pay
+
+        Legacy keys premium_receive / premium_pay / premium_ratio alias unit_*.
         """
         dates_o: List[str] = []
         recv: List[Optional[float]] = []
         pay: List[Optional[float]] = []
         ratio: List[Optional[float]] = []
+        actual_short: List[Optional[float]] = []
+        tot_recv: List[Optional[float]] = []
+        tot_pay: List[Optional[float]] = []
+        cf_ratio: List[Optional[float]] = []
+
+        def _finite_opt(v: Any) -> Optional[float]:
+            if v is None:
+                return None
+            try:
+                x = float(v)
+            except (TypeError, ValueError):
+                return None
+            return float(x) if math.isfinite(x) else None
+
         for r in rows:
             dates_o.append(str(r.get("d") or "")[:10])
-            pr = r.get("premium_receive_pct")
-            pp = r.get("premium_pay_pct")
-            pr_f = (
-                None
-                if pr is None or not math.isfinite(float(pr))
-                else float(pr)
-            )
-            pp_f = (
-                None
-                if pp is None or not math.isfinite(float(pp))
-                else float(pp)
-            )
+            pr_f = _finite_opt(r.get("premium_receive_pct"))
+            pp_f = _finite_opt(r.get("premium_pay_pct"))
             recv.append(pr_f)
             pay.append(pp_f)
             if pr_f is not None and pp_f is not None and abs(pp_f) > 1e-12:
                 ratio.append(float(pr_f / pp_f))
             else:
                 ratio.append(None)
+
+            actual_short.append(_finite_opt(r.get("actual_short_unit")))
+            tot_recv.append(_finite_opt(r.get("total_receive")))
+            tot_pay.append(_finite_opt(r.get("total_pay")))
+            # Prefer engine-computed cashflow_ratio; else derive from totals.
+            cr = _finite_opt(r.get("cashflow_ratio"))
+            if cr is None:
+                tr, tp = tot_recv[-1], tot_pay[-1]
+                if tr is not None and tp is not None and abs(tp) > 1e-12:
+                    cr = float(tr / tp)
+            cf_ratio.append(cr)
+
         mode = self.book_mode
         if mode == "short_only":
             chart_mode = "receive_only"
@@ -2656,16 +2753,26 @@ class Csi300VolRvEngine:
             unit = "receive_over_pay"
         return {
             "dates": dates_o,
+            # Canonical unit_* names + legacy aliases (Compare continuity).
+            "unit_receive": recv,
+            "unit_pay": pay,
+            "unit_ratio": ratio,
             "premium_receive": recv,
             "premium_pay": pay,
             "premium_ratio": ratio,
+            "actual_short_unit": actual_short,
+            "total_receive": tot_recv,
+            "total_pay": tot_pay,
+            "cashflow_ratio": cf_ratio,
             "meta": {
                 "book_mode": mode,
                 "short_structure": self.short_structure,
                 "short_strike_mode": self.short_strike_mode,
                 "chart_mode": chart_mode,
                 "unit": unit,
-                "ratio_def": "premium_receive / premium_pay",
+                "ratio_def": "unit_receive / unit_pay",
+                "cashflow_ratio_def": "total_receive / total_pay",
+                "actual_short_unit_def": "lot_weighted_short_mid / F",
                 "universe": self.universe,
                 "product": self.product,
             },

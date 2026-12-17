@@ -17,6 +17,11 @@ function toPct(v: number | null | undefined): number | null {
   return Number(v) * 100;
 }
 
+function finiteOrNull(v: number | null | undefined): number | null {
+  if (v == null || !Number.isFinite(Number(v))) return null;
+  return Number(v);
+}
+
 export default function QisVolRvPremiumChart({
   history,
 }: {
@@ -30,19 +35,27 @@ export default function QisVolRvPremiumChart({
   const chartData = useMemo(() => {
     if (!history?.dates?.length) return [];
     const n = history.dates.length;
+    const unitRecv = history.unit_receive ?? history.premium_receive;
+    const unitPay = history.unit_pay ?? history.premium_pay;
+    const unitRatio = history.unit_ratio ?? history.premium_ratio;
     const rows: Record<string, string | number | null>[] = [];
     for (let i = 0; i < n; i += 1) {
       const row: Record<string, string | number | null> = {
         d: String(history.dates[i]).slice(0, 10),
       };
       if (mode === 'ratio') {
-        const r = history.premium_ratio?.[i];
-        row['Premium receive/pay'] =
-          r == null || !Number.isFinite(Number(r)) ? null : Number(r);
+        row['Unit receive/pay'] = finiteOrNull(unitRatio?.[i]);
+        row['Cashflow receive/pay'] = finiteOrNull(history.cashflow_ratio?.[i]);
       } else if (mode === 'pay_only') {
-        row.Premium = toPct(history.premium_pay?.[i]);
+        row.Premium = toPct(unitPay?.[i]);
       } else {
-        row.Premium = toPct(history.premium_receive?.[i]);
+        // receive_only: prefer actual short unit when present (OTM4 real mid/F).
+        const actual = history.actual_short_unit?.[i];
+        const unit = unitRecv?.[i];
+        row.Premium = toPct(actual != null ? actual : unit);
+        if (actual != null && unit != null) {
+          row['Unit (prem_ref)'] = toPct(unit);
+        }
       }
       rows.push(row);
     }
@@ -50,9 +63,12 @@ export default function QisVolRvPremiumChart({
   }, [history, mode]);
 
   const yKeys = useMemo(() => {
-    if (mode === 'ratio') return ['Premium receive/pay'];
+    if (mode === 'ratio') return ['Cashflow receive/pay', 'Unit receive/pay'];
+    if (mode === 'receive_only' && chartData.some((r) => r['Unit (prem_ref)'] != null)) {
+      return ['Premium', 'Unit (prem_ref)'];
+    }
     return ['Premium'];
-  }, [mode]);
+  }, [mode, chartData]);
 
   if (!history?.dates?.length) {
     return (
@@ -70,7 +86,7 @@ export default function QisVolRvPremiumChart({
       ? 'Premium（卖出收取）'
       : mode === 'pay_only'
         ? 'Premium（买入支付）'
-        : 'Premium receive / pay';
+        : 'Premium cashflow / unit ratio';
 
   const shortLabel =
     strikeMode === 'otm4'
@@ -81,7 +97,7 @@ export default function QisVolRvPremiumChart({
       ? `short_only · ${shortLabel} 开仓单位权利金 / F`
       : mode === 'pay_only'
         ? 'long_only · 远端 OTM 开仓单位权利金 / F'
-        : `both · ${strikeMode === 'otm4' ? 'OTM4 ' : ''}短腿收取 / 长腿支付（receive÷pay）`;
+        : `both · ${strikeMode === 'otm4' ? 'OTM4 ' : ''}cashflow=Σ|n|·mid（含 L）· unit=mid/F（不含 L）`;
 
   const isRatio = mode === 'ratio';
 
@@ -121,27 +137,55 @@ export default function QisVolRvPremiumChart({
               />
               <Legend wrapperStyle={{ fontSize: 10 }} />
               {isRatio ? (
-                <Line
-                  type="monotone"
-                  dataKey="Premium receive/pay"
-                  name="receive / pay"
-                  stroke="#0369a1"
-                  strokeWidth={1.5}
-                  dot={false}
-                  connectNulls
-                  isAnimationActive={false}
-                />
+                <>
+                  <Line
+                    type="monotone"
+                    dataKey="Cashflow receive/pay"
+                    name="cashflow ratio"
+                    stroke="#0F766E"
+                    strokeWidth={1.5}
+                    dot={false}
+                    connectNulls
+                    isAnimationActive={false}
+                  />
+                  <Line
+                    type="monotone"
+                    dataKey="Unit receive/pay"
+                    name="unit ratio"
+                    stroke="#94a3b8"
+                    strokeWidth={1.2}
+                    strokeDasharray="4 3"
+                    dot={false}
+                    connectNulls
+                    isAnimationActive={false}
+                  />
+                </>
               ) : (
-                <Line
-                  type="monotone"
-                  dataKey="Premium"
-                  name="Premium"
-                  stroke={mode === 'pay_only' ? '#C2410C' : '#0F766E'}
-                  strokeWidth={1.5}
-                  dot={false}
-                  connectNulls
-                  isAnimationActive={false}
-                />
+                <>
+                  <Line
+                    type="monotone"
+                    dataKey="Premium"
+                    name={mode === 'receive_only' ? 'actual / F' : 'Premium'}
+                    stroke={mode === 'pay_only' ? '#C2410C' : '#0F766E'}
+                    strokeWidth={1.5}
+                    dot={false}
+                    connectNulls
+                    isAnimationActive={false}
+                  />
+                  {yKeys.includes('Unit (prem_ref)') ? (
+                    <Line
+                      type="monotone"
+                      dataKey="Unit (prem_ref)"
+                      name="prem_ref / F"
+                      stroke="#94a3b8"
+                      strokeWidth={1.2}
+                      strokeDasharray="4 3"
+                      dot={false}
+                      connectNulls
+                      isAnimationActive={false}
+                    />
+                  ) : null}
+                </>
               )}
             </LineChart>
           </ResponsiveContainer>
@@ -149,7 +193,7 @@ export default function QisVolRvPremiumChart({
       </ChartZoomFrame>
       <p className="text-[9px] text-slate-400 mt-1">
         {isRatio
-          ? '纵轴为开仓日 premium_receive ÷ premium_pay（无量纲）。无开仓或缺腿为空点。'
+          ? '实线 cashflow_ratio = total_receive÷total_pay（含手数与 L）；虚线 unit_ratio = mid/F（不含 L）。无开仓或缺腿为空点。'
           : '纵轴为开仓日单位权利金 / forward（%）。无开仓日为空点。'}
       </p>
     </div>

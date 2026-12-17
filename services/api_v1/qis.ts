@@ -523,10 +523,21 @@ export interface QisVolRvIvHistory {
 
 export interface QisVolRvPremiumHistory {
   dates: string[];
+  /** Unit mid/F (no lots, no L). Aliases of unit_*. */
   premium_receive: (number | null)[];
   premium_pay: (number | null)[];
-  /** receive/pay when both legs open; null otherwise. */
+  /** unit_receive / unit_pay when both legs open; null otherwise. */
   premium_ratio?: (number | null)[];
+  /** Canonical unit names (same arrays as premium_*). */
+  unit_receive?: (number | null)[];
+  unit_pay?: (number | null)[];
+  unit_ratio?: (number | null)[];
+  /** Lot-weighted short mid / F (OTM4 actual collect vs prem_ref). */
+  actual_short_unit?: (number | null)[];
+  /** Σ |n|·mid·m_opt on short / long (CNY); cashflow_ratio includes L. */
+  total_receive?: (number | null)[];
+  total_pay?: (number | null)[];
+  cashflow_ratio?: (number | null)[];
   meta?: {
     book_mode?: string;
     short_structure?: string;
@@ -534,6 +545,8 @@ export interface QisVolRvPremiumHistory {
     chart_mode?: 'ratio' | 'receive_only' | 'pay_only' | string;
     unit?: string;
     ratio_def?: string;
+    cashflow_ratio_def?: string;
+    actual_short_unit_def?: string;
     universe?: string;
     product?: string;
   };
