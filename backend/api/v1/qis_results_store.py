@@ -391,18 +391,21 @@ def get_cached(
     signal_mode: str = _DEFAULT_SIGNAL,
 ) -> Optional[Dict[str, Any]]:
     if _postgres_enabled():
-        from storage.qis_hot_cache import pg_get_cached
+        from storage.qis_hot_cache import QisCacheStillRunning, pg_get_cached
 
-        data = pg_get_cached(
-            strategy_id=strategy_id,
-            z_window=int(z_window),
-            initial_nav=float(initial_nav),
-            src_key=src_key,
-            tenor_pair=str(tenor_pair),
-            side_mode=str(side_mode),
-            spread_mode=str(spread_mode),
-            signal_mode=str(signal_mode),
-        )
+        try:
+            data = pg_get_cached(
+                strategy_id=strategy_id,
+                z_window=int(z_window),
+                initial_nav=float(initial_nav),
+                src_key=src_key,
+                tenor_pair=str(tenor_pair),
+                side_mode=str(side_mode),
+                spread_mode=str(spread_mode),
+                signal_mode=str(signal_mode),
+            )
+        except QisCacheStillRunning:
+            raise
         if data is None:
             return None
         pg_meta = data.get("_pg_meta") or {}

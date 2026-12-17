@@ -24,8 +24,23 @@ from storage.gcs_client import get_gcs_manager, reset_gcs_manager
 _L1: TTLCache = TTLCache(maxsize=100, ttl=900)
 _LEDGER_L1: TTLCache = TTLCache(maxsize=32, ttl=300)
 
-_POLL_INTERVAL_S = 0.05
-_POLL_TIMEOUT_S = 30.0
+_POLL_INTERVAL_S = 0.25
+# Wait nearly the Cloud Run request budget so followers share one compute
+# instead of stampeding (Vol RV OTM4 cold start can exceed several minutes).
+_POLL_TIMEOUT_S = 540.0
+# Only reclaim a RUNNING claim if the writer is almost certainly dead.
+_STALE_RUNNING_S = 900.0
+
+
+class QisCacheStillRunning(Exception):
+    """Another worker holds RUNNING for this cache_key; caller should 503+retry."""
+
+    def __init__(self, cache_key: str, waited_s: float) -> None:
+        self.cache_key = cache_key
+        self.waited_s = waited_s
+        super().__init__(
+            f"QIS cache still RUNNING for {cache_key[:16]}… after {waited_s:.0f}s"
+        )
 
 
 def reset_l1_caches() -> None:
@@ -252,7 +267,8 @@ def _poll_ready(cache_key: str, timeout_s: float = _POLL_TIMEOUT_S) -> Optional[
     from db.session import get_sync_engine
 
     engine = get_sync_engine()
-    deadline = time.monotonic() + timeout_s
+    t0 = time.monotonic()
+    deadline = t0 + timeout_s
     while time.monotonic() < deadline:
         with engine.begin() as conn:
             row = _fetch_ready(conn, cache_key)
@@ -272,20 +288,37 @@ def _poll_ready(cache_key: str, timeout_s: float = _POLL_TIMEOUT_S) -> Optional[
             if st == "FAILED" or st is None:
                 return None
         time.sleep(_POLL_INTERVAL_S)
-    # Stuck RUNNING (writer died / GCS failed after claim) — clear so next miss can reclaim.
+    waited = time.monotonic() - t0
+    # Reclaim only if RUNNING looks abandoned; otherwise tell caller to retry
+    # without starting a second engine (avoids OTM4 600s stampede).
     with engine.begin() as conn:
-        conn.execute(
+        row = conn.execute(
             text(
                 """
-                UPDATE qis_backtest_runs
-                   SET status = 'FAILED', last_accessed_at = NOW()
+                SELECT EXTRACT(EPOCH FROM (NOW() - COALESCE(created_at, NOW()))) AS age_s
+                  FROM qis_backtest_runs
                  WHERE cache_key = :ck AND status = 'RUNNING'
+                 ORDER BY created_at ASC
+                 LIMIT 1
                 """
             ),
             {"ck": cache_key},
-        )
-    _L1.pop(cache_key, None)
-    return None
+        ).fetchone()
+        age_s = float(row[0]) if row is not None and row[0] is not None else 0.0
+        if age_s >= _STALE_RUNNING_S:
+            conn.execute(
+                text(
+                    """
+                    UPDATE qis_backtest_runs
+                       SET status = 'FAILED', last_accessed_at = NOW()
+                     WHERE cache_key = :ck AND status = 'RUNNING'
+                    """
+                ),
+                {"ck": cache_key},
+            )
+            _L1.pop(cache_key, None)
+            return None
+    raise QisCacheStillRunning(cache_key, waited)
 
 
 def pg_get_cached(

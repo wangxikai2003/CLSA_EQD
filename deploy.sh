@@ -168,7 +168,7 @@ gcloud run deploy "$SERVICE" \
   --memory 4Gi \
   --cpu 2 \
   --concurrency 40 \
-  --timeout 600 \
+  --timeout 900 \
   ${_DEPLOY_EXTRA[@]+"${_DEPLOY_EXTRA[@]}"} \
   --no-traffic \
   --quiet

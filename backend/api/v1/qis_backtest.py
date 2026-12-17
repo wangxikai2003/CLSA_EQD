@@ -320,16 +320,28 @@ def _ensure_vol_rv(
         bool(use_vol_bump_tc),
     )
     if not refresh:
-        hit = qrs.get_cached(
-            strategy_id,
-            252,
-            _INITIAL_NAV,
-            src,
-            tenor_pair=cache_tenor,
-            side_mode=CACHE_SIDE,
-            spread_mode=CACHE_SPREAD,
-            signal_mode=sig,
-        )
+        try:
+            hit = qrs.get_cached(
+                strategy_id,
+                252,
+                _INITIAL_NAV,
+                src,
+                tenor_pair=cache_tenor,
+                side_mode=CACHE_SIDE,
+                spread_mode=CACHE_SPREAD,
+                signal_mode=sig,
+            )
+        except Exception as e:
+            # Propagate "still computing" as 503 so clients retry instead of
+            # launching a second full Vol RV engine (OTM4 stampede / 600s 504).
+            from storage.qis_hot_cache import QisCacheStillRunning
+
+            if isinstance(e, QisCacheStillRunning):
+                raise HTTPException(
+                    503,
+                    "Vol RV backtest still running for these params; retry shortly",
+                ) from e
+            raise
         if hit is not None:
             return _attach_vol_rv_iv_history(
                 hit, universe=uni, target_otm_delta=target_otm_delta
