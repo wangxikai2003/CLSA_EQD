@@ -7,3 +7,4 @@ export * from './exotic';
 export * from './market';
 export * from './qis';
 export * from './correlation';
+export * from './carry';

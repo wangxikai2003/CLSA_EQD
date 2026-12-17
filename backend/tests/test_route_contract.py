@@ -13,6 +13,7 @@ from api.v1 import correlation as corr_routes
 from api.v1 import exotic_workbench as exotic_routes
 from api.v1 import market as market_routes
 from api.v1 import qis_backtest as qis_routes
+from api.v1 import carry as carry_routes
 
 
 def _route_paths(router) -> set[str]:
@@ -40,6 +41,10 @@ def test_correlation_market_exotic_qis_routes_exist():
     agent = _route_paths(agent_routes.router)
     assert "/chat" in agent, agent
     assert "/health" in agent, agent
+    carry = _route_paths(carry_routes.router)
+    assert any(p.endswith("/universe") for p in carry), carry
+    assert any(p.endswith("/curve") for p in carry), carry
+    assert any(p.endswith("/panel") for p in carry), carry
 
 
 def test_strategies_route_is_mounted():

@@ -124,6 +124,7 @@ try:
     from api.v1 import agent as agent_routes
     from api.v1 import ops as ops_routes
     from api.v1 import us_equity_options as us_opt_routes
+    from api.v1 import carry as carry_routes
 
     app.add_middleware(TimingMiddleware)
     app.include_router(pricing_routes.router)
@@ -138,6 +139,7 @@ try:
     app.include_router(agent_routes.router, prefix="/api/v1/agent")
     app.include_router(ops_routes.router)
     app.include_router(us_opt_routes.router)
+    app.include_router(carry_routes.router, prefix="/api/v1/carry")
 except Exception as _v1_err:  # pragma: no cover
     import logging
 
