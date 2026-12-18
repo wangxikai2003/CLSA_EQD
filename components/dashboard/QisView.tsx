@@ -2776,7 +2776,7 @@ const QisView: React.FC = () => {
                   title={
                     bookMode === 'short_only'
                       ? '近端卖权书只用空头腿 flatten hedge'
-                      : '远端净 delta 超过阈值才再对冲'
+                      : '远端净 delta 超过阈值才再对冲；对冲合约用对应期限期货'
                   }
                 >
                   Long Δ thr

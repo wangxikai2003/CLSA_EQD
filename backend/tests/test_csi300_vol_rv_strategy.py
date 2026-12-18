@@ -28,8 +28,10 @@ from engine.csi300_vol_rv_strategy import (
     VOL_RV_UNIVERSES,
     BookState,
     Csi300VolRvEngine,
+    HedgeLot,
     LegPos,
     Vintage,
+    match_future_to_option_expiry,
     cashflow_metrics_from_legs,
     causal_premium_ref,
     dynamic_leverage,
@@ -142,6 +144,7 @@ def test_cache_sig_stable():
         and "sk_atm|" in a
         and a.startswith("u300|")
         and "|tc1|" in a
+        and "|tm1|" in a
         and "|ab1|" in a
     )
     assert vol_rv_cache_sig(
@@ -566,12 +569,18 @@ def test_holdings_snapshot_option_and_futures():
                 legs=[leg],
             )
         ],
-        fut_short=-1.5,
-        fut_long=0.4,
-        fut_short_code="IF2501.CFE",
-        fut_long_code="IF2502.CFE",
+        hedges=[
+            HedgeLot(code="IF2501.CFE", qty=-1.5, role="short", tenor_ym="2501"),
+            HedgeLot(code="IF2506.CFE", qty=0.4, role="long", tenor_ym="2506"),
+        ],
     )
-    eng._snapshot_holdings("2025-01-02", book, 4000.0, 3990.0)
+    day_fut = pd.DataFrame(
+        [
+            {"wind_code": "IF2501.CFE", "close": 4000.0},
+            {"wind_code": "IF2506.CFE", "close": 3990.0},
+        ]
+    )
+    eng._snapshot_holdings("2025-01-02", book, day_fut)
     df = eng.holdings_dataframe()
     assert len(df) == 3
     opt = df[df["instrument"] == "option"].iloc[0]
@@ -580,6 +589,28 @@ def test_holdings_snapshot_option_and_futures():
     assert opt["contract_ym"] == "2506"
     futs = df[df["instrument"] == "future"]
     assert set(futs["leg"]) == {"hedge_short", "hedge_long"}
+
+
+def test_deferred_option_hedges_matching_contract_month():
+    ranked = pd.DataFrame(
+        [
+            {"wind_code": "IF2203.CFE", "contract_ym": "2203", "close": 4569.4},
+            {"wind_code": "IF2204.CFE", "contract_ym": "2204", "close": 4568.2},
+            {"wind_code": "IF2206.CFE", "contract_ym": "2206", "close": 4550.0},
+            {"wind_code": "IF2209.CFE", "contract_ym": "2209", "close": 4520.0},
+        ]
+    )
+    expiry = {
+        "IF2203.CFE": "2022-03-18",
+        "IF2204.CFE": "2022-04-15",
+        "IF2206.CFE": "2022-06-17",
+        "IF2209.CFE": "2022-09-16",
+    }
+    matched = match_future_to_option_expiry(ranked, "2022-06-17", expiry)
+    assert matched is not None
+    assert matched[0] == "IF2206.CFE"
+    # Next-nearest would have been IF2204; the deferred book must not use it.
+    assert matched[0] != ranked.iloc[1]["wind_code"]
 
 
 def test_futures_roll_window_matches_option_session_before_expiry():
@@ -673,6 +704,39 @@ def test_if2610_rolls_off_at_prior_close_not_settle():
     assert not roll.empty
     assert float(roll["trade_price"].iloc[0]) == pytest.approx(float(px[0]))
     assert float(roll["trade_price"].iloc[0]) != pytest.approx(float(px[1]))
+
+
+@needs_vol_db
+def test_long_book_hedges_matching_quarter_future():
+    eng = Csi300VolRvEngine(
+        universe="300",
+        tilt="balanced",
+        short_strike_mode="otm4",
+        run_ablation=False,
+        start_date="2021-10-08",
+        end_date="2022-03-18",
+    )
+    eng.run()
+    hold = eng.holdings_dataframe()
+    march = hold[
+        (hold["trade_date"] >= "2022-03-01")
+        & (hold["trade_date"] <= "2022-03-15")
+        & (hold["instrument"] == "option")
+        & (hold["leg"] == "long")
+        & (hold["contract_ym"] == "2206")
+    ]
+    assert not march.empty
+    day = str(march["trade_date"].iloc[0])
+    hedge_long = hold[
+        (hold["trade_date"] == day)
+        & (hold["instrument"] == "future")
+        & (hold["leg"] == "hedge_long")
+    ]
+    assert not hedge_long.empty
+    hedge_codes = {str(c) for c in hedge_long["wind_code"].tolist()}
+    assert "IF2206.CFE" in hedge_codes
+    # Next-nearest in that window is IF2204, which is not the deferred tenor.
+    assert "IF2204.CFE" not in hedge_codes
 
 
 def test_mtm_leg_marks_close_when_iv_null():

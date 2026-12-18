@@ -2,8 +2,9 @@
 
 Daily overlapping vintages:
   Short ATM near-month strangle + Long OTM deferred strangle,
-  futures delta hedge via pluggable hedgers, premium-based long leverage (Step 3),
-  and Step1/2/3 ablation NAV paths.
+  futures delta hedge via pluggable hedgers (short book → nearest dated
+  future; deferred options → the future of the same contract month),
+  premium-based long leverage (Step 3), and Step1/2/3 ablation NAV paths.
 
 Universes: CSI300 (IO), SSE50 (HO), CSI1000 (MO), SHFE Gold (AU), INE Crude (SC),
 COMEX Gold (GC), NYMEX WTI (CL), CME E-mini S&P (ES) — overseas via CMDS
@@ -543,6 +544,7 @@ def vol_rv_cache_sig(
     vb = 1 if use_vol_bump_tc else 0
     # Universe also encoded in tenor_pair PK; keep here for tilt fingerprint clarity.
     # fr1: dated futures leave the hedge the session before expiry, same n_roll as options.
+    # tm1: deferred options hedge the future of the same contract month, not the next-nearest.
     # bm: both | short_only | long_only book composition.
     # ss: short_only ATM shape strangle|call|put.
     # sk: atm | otm4 short strike book (V1 / V2).
@@ -550,7 +552,7 @@ def vol_rv_cache_sig(
     # tc1: durable ablation + fee/TC knobs (was tc0 placeholder); aligns L0 mem_key with L2.
     return (
         f"u{u}|tilt_{t}|bm_{bm}|ss_{ss}|sk_{sk}|d{d}|th{th}|{hm}|"
-        f"L{lam:.2f}_{lo:.2f}_{hi:.2f}|led1|fr1|rg4|tc1|"
+        f"L{lam:.2f}_{lo:.2f}_{hi:.2f}|led1|fr1|tm1|rg4|tc1|"
         f"ab{ab}|of{of:g}|os{os_:g}|ff{ff:g}|fs{fs:g}|ft{ft:g}|vb{vb}"
     )
 
@@ -918,6 +920,52 @@ def ranked_hedge_futures(
     return ranked.loc[keep]
 
 
+def ym_from_expiry(expiry: str) -> str:
+    """YYMM from an ISO expiry date; empty when the date is unusable."""
+    s = str(expiry or "")[:10]
+    if len(s) >= 7 and s[4] == "-":
+        return s[2:4] + s[5:7]
+    return ""
+
+
+def match_future_to_option_expiry(
+    ranked: pd.DataFrame,
+    option_expiry: str,
+    expiry_by_code: Dict[str, str],
+) -> Optional[Tuple[str, float, str]]:
+    """Pick the hedge future whose tenor matches a deferred option expiry.
+
+    Preference: same contract month, then the nearest listed future that
+    expires on or after the option, then the furthest remaining contract.
+    ``ranked`` is already outside the pre-expiry roll window.
+    """
+    if ranked is None or ranked.empty:
+        return None
+    ym = ym_from_expiry(option_expiry)
+    if ym and "contract_ym" in ranked.columns:
+        hit = ranked[ranked["contract_ym"].astype(str) == ym]
+        if not hit.empty:
+            row = hit.iloc[0]
+            return str(row["wind_code"]), float(row["close"]), str(row.get("contract_ym") or ym)
+
+    opt_exp = str(option_expiry or "")[:10]
+    best: Optional[Tuple[int, str, float, str]] = None
+    for _, row in ranked.iterrows():
+        code = str(row["wind_code"])
+        fut_exp = str(expiry_by_code.get(code) or "")[:10]
+        if not fut_exp or not opt_exp or fut_exp < opt_exp:
+            continue
+        gap = int((pd.Timestamp(fut_exp) - pd.Timestamp(opt_exp)).days)
+        ym_row = str(row.get("contract_ym") or "")
+        if best is None or gap < best[0]:
+            best = (gap, code, float(row["close"]), ym_row)
+    if best is not None:
+        return best[1], best[2], best[3]
+
+    row = ranked.iloc[-1]
+    return str(row["wind_code"]), float(row["close"]), str(row.get("contract_ym") or "")
+
+
 def pick_otm_strike_by_delta(
     slice_: pd.DataFrame,
     cp: str,
@@ -1066,12 +1114,27 @@ def cashflow_metrics_from_legs(
 
 
 @dataclass
+class HedgeLot:
+    """One dated futures hedge. Short and long books stay separate even on the same code."""
+
+    code: str
+    qty: float
+    role: str  # "short" | "long"
+    tenor_ym: str = ""
+
+
+@dataclass
 class BookState:
     vintages: List[Vintage] = field(default_factory=list)
-    fut_short: float = 0.0
-    fut_long: float = 0.0
-    fut_short_code: str = ""
-    fut_long_code: str = ""
+    hedges: List[HedgeLot] = field(default_factory=list)
+
+    def hedge_qty(self, role: Optional[str] = None) -> float:
+        total = 0.0
+        for lot in self.hedges:
+            if role is not None and lot.role != role:
+                continue
+            total += float(lot.qty)
+        return total
 
 
 class Csi300VolRvEngine:
@@ -1484,17 +1547,16 @@ class Csi300VolRvEngine:
 
     @staticmethod
     def _ym_from_expiry(expiry: str) -> str:
-        s = str(expiry)[:10]
-        if len(s) >= 7 and s[4] == "-":
-            return s[2:4] + s[5:7]
-        return s
+        return ym_from_expiry(expiry) or str(expiry or "")
+
+    def _hedge_close(self, day_fut: pd.DataFrame, code: str) -> float:
+        return self._fut_close(day_fut, code)
 
     def _snapshot_holdings(
         self,
         d: str,
         book: BookState,
-        px_s: float,
-        px_l: float,
+        day_fut: pd.DataFrame,
     ) -> None:
         """EOD book after today's open and hedge (option close / futures close)."""
         for v in book.vintages:
@@ -1517,40 +1579,24 @@ class Csi300VolRvEngine:
                         "leverage": v.leverage,
                     }
                 )
-        if abs(book.fut_short) > 1e-12 and book.fut_short_code:
+        for lot in book.hedges:
+            if not lot.code or abs(float(lot.qty)) <= 1e-12:
+                continue
+            px = self._hedge_close(day_fut, lot.code)
             self._holdings_rows.append(
                 {
                     "trade_date": d,
                     "instrument": "future",
-                    "wind_code": book.fut_short_code,
-                    "contract_ym": "",
+                    "wind_code": lot.code,
+                    "contract_ym": lot.tenor_ym,
                     "expiry": None,
                     "strike": None,
                     "cp": None,
-                    "direction": "long" if book.fut_short > 0 else "short",
-                    "qty": float(book.fut_short),
-                    "price": float(px_s) if math.isfinite(px_s) else None,
+                    "direction": "long" if lot.qty > 0 else "short",
+                    "qty": float(lot.qty),
+                    "price": float(px) if math.isfinite(px) else None,
                     "multiplier": self.m_fut,
-                    "leg": "hedge_short",
-                    "vintage_id": None,
-                    "leverage": None,
-                }
-            )
-        if abs(book.fut_long) > 1e-12 and book.fut_long_code:
-            self._holdings_rows.append(
-                {
-                    "trade_date": d,
-                    "instrument": "future",
-                    "wind_code": book.fut_long_code,
-                    "contract_ym": "",
-                    "expiry": None,
-                    "strike": None,
-                    "cp": None,
-                    "direction": "long" if book.fut_long > 0 else "short",
-                    "qty": float(book.fut_long),
-                    "price": float(px_l) if math.isfinite(px_l) else None,
-                    "multiplier": self.m_fut,
-                    "leg": "hedge_long",
+                    "leg": "hedge_short" if lot.role == "short" else "hedge_long",
                     "vintage_id": None,
                     "leverage": None,
                 }
@@ -1619,20 +1665,17 @@ class Csi300VolRvEngine:
 
     def _fut_prev_seeds(self, book: BookState, prev_fut: pd.DataFrame) -> List[Dict[str, Any]]:
         rows: List[Dict[str, Any]] = []
-        for qty, code in (
-            (book.fut_short, book.fut_short_code),
-            (book.fut_long, book.fut_long_code),
-        ):
-            if not code or abs(float(qty)) <= 1e-12:
+        for lot in book.hedges:
+            if not lot.code or abs(float(lot.qty)) <= 1e-12:
                 continue
-            px = self._fut_close(prev_fut, code)
+            px = self._fut_close(prev_fut, lot.code)
             rows.append(
                 {
-                    "ticker": code,
+                    "ticker": lot.code,
                     "asset_type": "FUTURE",
                     "leg_role": "HEDGE_FUT",
                     "multiplier": self.m_fut,
-                    "qty": float(qty),
+                    "qty": float(lot.qty),
                     "close": px if math.isfinite(px) else None,
                     "strike": None,
                     "cp": None,
@@ -1728,7 +1771,7 @@ class Csi300VolRvEngine:
             action = "FUTURES_ROLL" if old_code and old_code != new_code else "EOD_DELTA_HEDGE"
             _push(new_code, new_qty, _px(new_code, new_px), action)
 
-    def _eod_marks(self, book: BookState, px_s: float, px_l: float) -> Dict[str, Dict[str, Any]]:
+    def _eod_marks(self, book: BookState, day_fut: pd.DataFrame) -> Dict[str, Dict[str, Any]]:
         acc: Dict[str, Dict[str, float]] = {}
         for v in book.vintages:
             for p in v.legs:
@@ -1770,10 +1813,20 @@ class Csi300VolRvEngine:
                 "asset_type": "OPTION",
                 "multiplier": self.m_opt,
             }
-        if book.fut_short_code and abs(book.fut_short) > 1e-12 and math.isfinite(px_s):
-            marks[book.fut_short_code] = {
-                "close": float(px_s),
-                "forward": float(px_s),
+        fut_qty: Dict[str, float] = {}
+        for lot in book.hedges:
+            if not lot.code or abs(float(lot.qty)) <= 1e-12:
+                continue
+            fut_qty[lot.code] = fut_qty.get(lot.code, 0.0) + float(lot.qty)
+        for code, qty in fut_qty.items():
+            if abs(qty) <= 1e-12:
+                continue
+            px = self._fut_close(day_fut, code)
+            if not math.isfinite(px):
+                continue
+            marks[code] = {
+                "close": float(px),
+                "forward": float(px),
                 "delta": 1.0,
                 "gamma": 0.0,
                 "vega": 0.0,
@@ -1781,20 +1834,162 @@ class Csi300VolRvEngine:
                 "asset_type": "FUTURE",
                 "multiplier": self.m_fut,
             }
-        if book.fut_long_code and abs(book.fut_long) > 1e-12 and math.isfinite(px_l):
-            prev = marks.get(book.fut_long_code)
-            if prev is None or prev.get("asset_type") == "FUTURE":
-                marks[book.fut_long_code] = {
-                    "close": float(px_l),
-                    "forward": float(px_l),
-                    "delta": 1.0,
-                    "gamma": 0.0,
-                    "vega": 0.0,
-                    "theta": 0.0,
-                    "asset_type": "FUTURE",
-                    "multiplier": self.m_fut,
-                }
         return marks
+
+    def _opt_delta_to_fut(self, opt_delta_pts: float) -> float:
+        if self.m_fut <= 0:
+            return 0.0
+        return -float(opt_delta_pts) * (self.m_opt / self.m_fut)
+
+    def _merge_hedge_lots(self, lots: Sequence[HedgeLot]) -> List[HedgeLot]:
+        acc: Dict[Tuple[str, str], HedgeLot] = {}
+        for lot in lots:
+            if not lot.code or abs(float(lot.qty)) <= 1e-12:
+                continue
+            key = (str(lot.code), str(lot.role))
+            prev = acc.get(key)
+            if prev is None:
+                acc[key] = HedgeLot(
+                    code=str(lot.code),
+                    qty=float(lot.qty),
+                    role=str(lot.role),
+                    tenor_ym=str(lot.tenor_ym or ""),
+                )
+            else:
+                prev.qty += float(lot.qty)
+                if not prev.tenor_ym:
+                    prev.tenor_ym = str(lot.tenor_ym or "")
+        return [lot for lot in acc.values() if abs(float(lot.qty)) > 1e-12]
+
+    def _long_hedge_buckets(
+        self,
+        lots: Sequence[OptionLot],
+        ranked: pd.DataFrame,
+    ) -> Dict[str, Dict[str, Any]]:
+        """Map each live long expiry onto its tenor-matched future."""
+        buckets: Dict[str, Dict[str, Any]] = {}
+        for lot in lots:
+            if str(lot.leg) != "long" or abs(float(lot.n)) <= 1e-12:
+                continue
+            matched = match_future_to_option_expiry(ranked, str(lot.expiry), self._fut_expiry)
+            if matched is None:
+                continue
+            code, _px, ym = matched
+            slot = buckets.setdefault(
+                str(lot.expiry)[:10],
+                {"code": code, "tenor_ym": ym or ym_from_expiry(lot.expiry), "delta": 0.0},
+            )
+            slot["delta"] = float(slot["delta"]) + float(lot.n) * float(lot.delta)
+        return buckets
+
+    def _roll_held_long_hedges(
+        self,
+        book: BookState,
+        ranked: pd.DataFrame,
+    ) -> List[HedgeLot]:
+        ranked_codes = set()
+        if ranked is not None and not ranked.empty:
+            ranked_codes = {str(c) for c in ranked["wind_code"].tolist()}
+        held: List[HedgeLot] = []
+        for lot in book.hedges:
+            if lot.role != "long" or not lot.code or abs(float(lot.qty)) <= 1e-12:
+                continue
+            if lot.code in ranked_codes:
+                held.append(
+                    HedgeLot(code=lot.code, qty=float(lot.qty), role="long", tenor_ym=lot.tenor_ym)
+                )
+                continue
+            # Held contract left the hedge chain: move the same lots onto the
+            # current match for that option month.
+            expiry_proxy = ""
+            if lot.tenor_ym and len(lot.tenor_ym) == 4 and lot.tenor_ym.isdigit():
+                expiry_proxy = f"20{lot.tenor_ym[:2]}-{lot.tenor_ym[2:]}-01"
+            matched = match_future_to_option_expiry(ranked, expiry_proxy, self._fut_expiry)
+            if matched is None:
+                continue
+            code, _px, ym = matched
+            held.append(
+                HedgeLot(
+                    code=code,
+                    qty=float(lot.qty),
+                    role="long",
+                    tenor_ym=lot.tenor_ym or ym,
+                )
+            )
+        return self._merge_hedge_lots(held)
+
+    def _target_hedges(
+        self,
+        book: BookState,
+        lots: Sequence[OptionLot],
+        ranked: pd.DataFrame,
+        *,
+        thr: float,
+        flatten_short: bool,
+    ) -> Tuple[List[HedgeLot], float]:
+        """Short book → nearest future. Deferred options → matching contract month."""
+        live = [lot for lot in lots if abs(float(lot.n)) > 1e-12]
+        if not live or ranked is None or ranked.empty:
+            return [], 0.0
+
+        targets: List[HedgeLot] = []
+        short_d = sum(float(lot.n) * float(lot.delta) for lot in live if str(lot.leg) == "short")
+        if flatten_short and abs(short_d) > 1e-12:
+            row = ranked.iloc[0]
+            targets.append(
+                HedgeLot(
+                    code=str(row["wind_code"]),
+                    qty=self._opt_delta_to_fut(short_d),
+                    role="short",
+                    tenor_ym=str(row.get("contract_ym") or ""),
+                )
+            )
+        elif not flatten_short:
+            targets.extend(lot for lot in book.hedges if lot.role == "short")
+
+        buckets = self._long_hedge_buckets(live, ranked)
+        long_d = sum(float(slot["delta"]) for slot in buckets.values())
+        band_residual_opt = 0.0
+        rehedge_long = thr <= 1e-12 or abs(long_d) > thr + 1e-12
+        if rehedge_long:
+            for slot in buckets.values():
+                targets.append(
+                    HedgeLot(
+                        code=str(slot["code"]),
+                        qty=self._opt_delta_to_fut(float(slot["delta"])),
+                        role="long",
+                        tenor_ym=str(slot["tenor_ym"] or ""),
+                    )
+                )
+        else:
+            held = self._roll_held_long_hedges(book, ranked)
+            held_ym = {str(lot.tenor_ym) for lot in held if lot.tenor_ym}
+            for expiry, slot in buckets.items():
+                ym = str(slot["tenor_ym"] or ym_from_expiry(expiry))
+                if ym and ym in held_ym:
+                    continue
+                # A new deferred month appeared inside the band: hedge that month only.
+                held.append(
+                    HedgeLot(
+                        code=str(slot["code"]),
+                        qty=self._opt_delta_to_fut(float(slot["delta"])),
+                        role="long",
+                        tenor_ym=ym,
+                    )
+                )
+            targets.extend(held)
+            fut_long = sum(float(lot.qty) for lot in held)
+            band_residual_opt = long_d + fut_long * (self.m_fut / self.m_opt if self.m_opt else 0.0)
+
+        return self._merge_hedge_lots(targets), float(band_residual_opt) * self.m_opt
+
+    def _hedge_qty_by_code(self, lots: Sequence[HedgeLot]) -> Dict[str, float]:
+        out: Dict[str, float] = {}
+        for lot in lots:
+            if not lot.code:
+                continue
+            out[lot.code] = out.get(lot.code, 0.0) + float(lot.qty)
+        return out
 
     def _lots_from_book(self, book: BookState, vintage_filter: Optional[str] = None) -> List[OptionLot]:
         lots: List[OptionLot] = []
@@ -2217,55 +2412,32 @@ class Csi300VolRvEngine:
                 d_prev = dates[i - 1]
                 S_prev = float(spot.loc[d_prev]) if d_prev in spot.index else float("nan")
                 dS = (S - S_prev) if (math.isfinite(S) and math.isfinite(S_prev)) else float("nan")
-                F_prev_s = float("nan")
-                F_prev_l = float("nan")
-                if book.fut_short_code:
-                    prev_fut = fut_by_day.get(d_prev, pd.DataFrame())
-                    hit = prev_fut[prev_fut["wind_code"] == book.fut_short_code]
-                    if not hit.empty:
-                        F_prev_s = float(hit.iloc[0]["close"])
-                if book.fut_long_code:
-                    prev_fut = fut_by_day.get(d_prev, pd.DataFrame())
-                    hit = prev_fut[prev_fut["wind_code"] == book.fut_long_code]
-                    if not hit.empty:
-                        F_prev_l = float(hit.iloc[0]["close"])
-                F_s = F_l = float("nan")
-                if book.fut_short_code and not day_fut.empty:
-                    hit = day_fut[day_fut["wind_code"] == book.fut_short_code]
-                    if not hit.empty:
-                        F_s = float(hit.iloc[0]["close"])
-                if book.fut_long_code and not day_fut.empty:
-                    hit = day_fut[day_fut["wind_code"] == book.fut_long_code]
-                    if not hit.empty:
-                        F_l = float(hit.iloc[0]["close"])
-                if math.isfinite(F_s) and math.isfinite(F_prev_s):
-                    fut_pnl += self.m_fut * book.fut_short * (F_s - F_prev_s)
-                if math.isfinite(F_l) and math.isfinite(F_prev_l):
-                    fut_pnl += self.m_fut * book.fut_long * (F_l - F_prev_l)
+                prev_fut = fut_by_day.get(d_prev, pd.DataFrame())
+                n_fut = 0.0
+                for lot in book.hedges:
+                    if not lot.code or abs(float(lot.qty)) <= 1e-12:
+                        continue
+                    F_prev_h = self._fut_close(prev_fut, lot.code)
+                    F_h = self._fut_close(day_fut, lot.code)
+                    n_fut += float(lot.qty)
+                    if math.isfinite(F_h) and math.isfinite(F_prev_h):
+                        fut_pnl += self.m_fut * float(lot.qty) * (F_h - F_prev_h)
+                    if (
+                        math.isfinite(F_h)
+                        and math.isfinite(F_prev_h)
+                        and math.isfinite(S)
+                        and math.isfinite(S_prev)
+                    ):
+                        g_basis += self.m_fut * float(lot.qty) * ((F_h - S) - (F_prev_h - S_prev))
 
                 # Overnight greek PnL uses yesterday's greeks / futures lots (pre-hedge update).
                 opt_delta_pts = sum(p.n * p.delta for v in book.vintages for p in v.legs)
                 opt_gamma_pts = sum(p.n * p.gamma for v in book.vintages for p in v.legs)
                 opt_theta_pts = sum(p.n * p.theta for v in book.vintages for p in v.legs)
-                n_fut = float(book.fut_short) + float(book.fut_long)
                 if math.isfinite(dS):
                     g_delta = (self.m_opt * opt_delta_pts + self.m_fut * n_fut) * dS
                     g_gamma = 0.5 * self.m_opt * opt_gamma_pts * (dS ** 2)
                 g_theta = self.m_opt * opt_theta_pts * dt_years
-                if (
-                    math.isfinite(F_s)
-                    and math.isfinite(F_prev_s)
-                    and math.isfinite(S)
-                    and math.isfinite(S_prev)
-                ):
-                    g_basis += self.m_fut * book.fut_short * ((F_s - S) - (F_prev_s - S_prev))
-                if (
-                    math.isfinite(F_l)
-                    and math.isfinite(F_prev_l)
-                    and math.isfinite(S)
-                    and math.isfinite(S_prev)
-                ):
-                    g_basis += self.m_fut * book.fut_long * ((F_l - S) - (F_prev_l - S_prev))
 
                 new_vintages: List[Vintage] = []
                 for v in book.vintages:
@@ -2433,8 +2605,8 @@ class Csi300VolRvEngine:
                 timestamp=d,
                 active_lots=lots,
                 current_futures_positions={
-                    "IF_short": book.fut_short,
-                    "IF_long": book.fut_long,
+                    "IF_short": book.hedge_qty("short"),
+                    "IF_long": book.hedge_qty("long"),
                 },
                 market_state={"spot": S},
                 params={"long_delta_threshold": thr},
@@ -2447,8 +2619,9 @@ class Csi300VolRvEngine:
                 dec = hedger.compute_eod_hedge(ctx)
 
             # Short hedge: nearest contract still outside the roll window.
-            # Long hedge: the next one. Dated futures roll at the same close as
-            # options — the session before expiry (n_roll), marked at close.
+            # Deferred hedge: the listed future of the same contract month.
+            # Dated futures roll at the same close as options — the session
+            # before expiry (n_roll), marked at close.
             ranked = ranked_hedge_futures(
                 day_fut,
                 str(self.fut_root),
@@ -2457,63 +2630,76 @@ class Csi300VolRvEngine:
                 self._fut_expiry,
                 self.n_roll,
             )
-            if ranked is None or ranked.empty:
-                code_s, px_s = "", float("nan")
-                code_l, px_l = "", float("nan")
-            else:
-                r0 = ranked.iloc[0]
-                code_s, px_s = str(r0["wind_code"]), float(r0["close"])
-                if len(ranked) >= 2:
-                    r1 = ranked.iloc[1]
-                    code_l, px_l = str(r1["wind_code"]), float(r1["close"])
-                else:
-                    code_l, px_l = code_s, px_s
-            t_s = float(dec.target_futures_positions.get("IF_short", 0.0))
-            t_l = float(dec.target_futures_positions.get("IF_long", 0.0))
-            d_s = t_s - book.fut_short
-            d_l = t_l - book.fut_long
-            if math.isfinite(px_s):
-                fc = self._fut_trade_cost(d_s, px_s)
-                cost_futures += fc
-                cost += fc
-            if math.isfinite(px_l):
-                fc = self._fut_trade_cost(d_l, px_l)
-                cost_futures += fc
-                cost += fc
+            targets, band_pt = self._target_hedges(
+                book,
+                lots,
+                ranked,
+                thr=thr,
+                flatten_short=True,
+            )
+            old_qty = self._hedge_qty_by_code(book.hedges)
+            new_qty = self._hedge_qty_by_code(targets)
+            for code in sorted(set(old_qty) | set(new_qty)):
+                dq = float(new_qty.get(code, 0.0)) - float(old_qty.get(code, 0.0))
+                px = self._fut_close(day_fut, code)
+                if math.isfinite(px) and abs(dq) > 1e-12:
+                    fc = self._fut_trade_cost(dq, px)
+                    cost_futures += fc
+                    cost += fc
             if record_holdings:
                 prev_px = {
                     str(s["ticker"]): s.get("close")
                     for s in prev_seeds
                     if s.get("asset_type") == "FUTURE"
                 }
-                self._emit_hedge_leg(
-                    day_trades,
-                    book.fut_short,
-                    book.fut_short_code,
-                    t_s,
-                    code_s,
-                    px_s,
-                    day_fut,
-                    prev_px,
-                    mark_futures,
-                )
-                self._emit_hedge_leg(
-                    day_trades,
-                    book.fut_long,
-                    book.fut_long_code,
-                    t_l,
-                    code_l,
-                    px_l,
-                    day_fut,
-                    prev_px,
-                    mark_futures,
-                )
-            book.fut_short = t_s
-            book.fut_long = t_l
-            book.fut_short_code = code_s
-            book.fut_long_code = code_l
-            if record_holdings and (book.vintages or abs(book.fut_short) > 1e-12 or abs(book.fut_long) > 1e-12):
-                self._snapshot_holdings(d, book, px_s, px_l)
+                ranked_codes = set()
+                if ranked is not None and not ranked.empty:
+                    ranked_codes = {str(c) for c in ranked["wind_code"].tolist()}
+                rolled_off = {
+                    code
+                    for code, qty in old_qty.items()
+                    if abs(float(qty)) > 1e-12
+                    and abs(float(new_qty.get(code, 0.0))) <= 1e-12
+                    and code not in ranked_codes
+                }
+                rolled_on = {
+                    code
+                    for code, qty in new_qty.items()
+                    if abs(float(qty)) > 1e-12
+                    and abs(float(old_qty.get(code, 0.0))) <= 1e-12
+                    and bool(rolled_off)
+                }
+                for code in sorted(set(old_qty) | set(new_qty)):
+                    px = self._fut_close(day_fut, code)
+                    prev_q = float(old_qty.get(code, 0.0))
+                    next_q = float(new_qty.get(code, 0.0))
+                    if code in rolled_off or code in rolled_on:
+                        self._emit_hedge_leg(
+                            day_trades,
+                            prev_q,
+                            code if abs(prev_q) > 1e-12 else "",
+                            next_q,
+                            code if abs(next_q) > 1e-12 else "",
+                            px,
+                            day_fut,
+                            prev_px,
+                            mark_futures,
+                        )
+                    else:
+                        self._emit_hedge_leg(
+                            day_trades,
+                            prev_q,
+                            code,
+                            next_q,
+                            code,
+                            px,
+                            day_fut,
+                            prev_px,
+                            mark_futures,
+                        )
+            book.hedges = targets
+            if record_holdings and (book.vintages or book.hedges):
+                self._snapshot_holdings(d, book, day_fut)
             if record_holdings:
                 self._ledger_days.append(
                     {
@@ -2521,7 +2707,7 @@ class Csi300VolRvEngine:
                         "spot": S if math.isfinite(S) else None,
                         "prev": prev_seeds,
                         "trades": day_trades,
-                        "marks": self._eod_marks(book, px_s, px_l),
+                        "marks": self._eod_marks(book, day_fut),
                         "mark_futures": mark_futures,
                         "gross_pnl": short_opt + long_opt + fut_pnl,
                     }
@@ -2562,10 +2748,8 @@ class Csi300VolRvEngine:
                             "is_future": False,
                         }
                     )
-            for fut_n, fut_code in (
-                (book.fut_short, book.fut_short_code),
-                (book.fut_long, book.fut_long_code),
-            ):
+            fut_net = self._hedge_qty_by_code(book.hedges)
+            for fut_code, fut_n in fut_net.items():
                 if abs(float(fut_n)) <= 1e-12:
                     continue
                 F_h = _fut_px(str(fut_code or ""))
@@ -2590,7 +2774,7 @@ class Csi300VolRvEngine:
             net_gamma = float(book_g["cash_gamma_1pct_delta"])
             net_vega = float(book_g["net_vega"])
             net_theta = float(book_g["net_theta"])
-            unhedged_band = float(getattr(dec, "unhedged_band_pt_delta", 0.0) or 0.0)
+            unhedged_band = float(band_pt)
             avg_L = float(np.mean([v.leverage for v in book.vintages])) if book.vintages else float("nan")
 
             # Premium of the vintage opened today (unit mid / F); null if no open.
@@ -3057,7 +3241,10 @@ class Csi300VolRvEngine:
                 "slippage_bp": round(self.option_slippage_pct * 1e4, 4),
                 "fee_pct": round(self.option_fee_pct * 100.0, 6),
                 "cost_rate": self.option_fee_pct + self.option_slippage_pct,
-                "rebalance": "daily vintage + EOD delta hedge",
+                "rebalance": (
+                    "daily vintage + EOD delta hedge; short book on nearest future, "
+                    "deferred options on the matching contract-month future"
+                ),
                 "signal_lag": "t close; options and dated futures roll the session before expiry (n_roll)",
                 "price": (
                     f"mark to close: option close (mid_price=S_DQ_CLOSE) / {self.fut_root} close; "
