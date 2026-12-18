@@ -1,12 +1,17 @@
 /**
  * Carry research tab — listed futures implied / realised roll yield.
  * Intentionally does NOT import fetchSynthTenors or any continuous/c1 helpers.
+ *
+ * Hero view is the F-rank cross-section (F1, F2, F3, …). Implied vs Realised,
+ * momentum, heatmap, and the historical focus series are all read off that
+ * same rank slice.
  */
 import React, { useEffect, useMemo, useState } from 'react';
 import {
   LineChart, Line, BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip,
   Legend, ResponsiveContainer, ReferenceLine, Cell, Area, ComposedChart,
 } from 'recharts';
+import { Layers, TrendingUp } from 'lucide-react';
 import {
   fetchCarryUniverse, fetchCarryCurve, fetchCarryPanel,
   CarryMode, CarryInstrument, CarryPoint, CarryPanelResponse, CarryCurveResponse,
@@ -14,10 +19,17 @@ import {
 import ChartZoomFrame from './ChartZoomFrame';
 import { useSyncAgentContext } from '../../hooks/useSyncAgentContext';
 
-const selectClass =
-  'border border-slate-200 rounded px-2 py-1 text-xs bg-white text-slate-700 focus:outline-none focus:ring-1 focus:ring-[#000066]';
+const NAVY = '#000066';
+const GOLD = '#EAB308';
+const RED = '#E20000';
+const MUTED = '#94a3b8';
+const GRID = '#e2e8f0';
+const SERIES = [NAVY, GOLD, RED, '#1d4ed8', '#713F12', '#7F1D1D'];
 
-const COLORS = ['#000066', '#EAB308', '#E20000', '#16a34a', '#7c3aed', '#0891b2'];
+const selectClass =
+  'border border-slate-200 rounded-md px-2 py-1 text-xs bg-slate-50 text-[#000066] font-bold focus:outline-none focus:ring-2 focus:ring-[#000066]';
+
+const RANK_FOCUS = ['F1', 'F2', 'F3', 'F4', 'F5', 'F6', 'F7', 'F8'];
 
 function pct(v: number | null | undefined, digits = 2): string {
   if (v == null || !Number.isFinite(v)) return '—';
@@ -34,15 +46,77 @@ function monthsAgoISO(n: number): string {
   return d.toISOString().slice(0, 10);
 }
 
+function rankNum(label: string): number {
+  return Number(String(label).replace(/\D/g, '')) || 0;
+}
+
+function pairLabel(p: CarryPoint, mode: CarryMode): string {
+  if (mode === 'consecutive') {
+    if (p.rank <= 1 || (p.flags || []).includes('anchor')) return `${p.rank_label} · front (no prior)`;
+    return `F${p.rank - 1}→${p.rank_label}`;
+  }
+  if ((p.flags || []).includes('anchor')) return `${p.rank_label} · anchor`;
+  return p.ref_contract ? `anchor→${p.rank_label}` : p.rank_label;
+}
+
+const Seg: React.FC<{
+  options: { id: string; label: string }[];
+  value: string;
+  onChange: (id: string) => void;
+}> = ({ options, value, onChange }) => (
+  <div className="inline-flex rounded-full border border-slate-200 bg-slate-50 p-0.5">
+    {options.map((o) => (
+      <button
+        key={o.id}
+        type="button"
+        onClick={() => onChange(o.id)}
+        className={`text-[10px] font-bold px-2.5 py-1 rounded-full transition ${
+          value === o.id
+            ? 'bg-[#000066] text-white'
+            : 'text-slate-500 hover:text-[#000066]'
+        }`}
+      >
+        {o.label}
+      </button>
+    ))}
+  </div>
+);
+
+const Kpi: React.FC<{ label: string; value: string; hint?: string }> = ({ label, value, hint }) => (
+  <div className="bg-white border border-slate-200 rounded-lg px-3 py-2 shadow-sm min-w-[120px]">
+    <div className="text-[10px] uppercase tracking-wide text-slate-500 font-bold">{label}</div>
+    <div className="text-xl font-bold tabular-nums text-[#000066]">{value}</div>
+    {hint ? <div className="text-[10px] text-slate-400 mt-0.5">{hint}</div> : null}
+  </div>
+);
+
+const ChartCard: React.FC<{
+  title: string;
+  children: React.ReactNode;
+  note?: string;
+  tall?: boolean;
+  hero?: boolean;
+}> = ({ title, children, note, tall, hero }) => (
+  <div className={`bg-white border border-slate-200 rounded-lg p-4 shadow-sm ${hero ? 'shadow-md' : ''}`}>
+    <div className="flex items-center justify-between mb-3 gap-2">
+      <h3 className={`${hero ? 'text-xl' : 'text-sm'} font-bold text-[#000066] flex items-center gap-2 min-w-0`}>
+        {hero ? <TrendingUp size={18} className="text-[#000066] shrink-0" /> : null}
+        <span className="truncate">{title}</span>
+      </h3>
+      {note ? <div className="text-[10px] text-slate-400 font-mono shrink-0">{note}</div> : null}
+    </div>
+    <div className={hero ? 'h-[380px]' : tall ? 'h-[320px]' : 'h-[260px]'}>{children}</div>
+  </div>
+);
+
 const CarryView: React.FC = () => {
   const [universe, setUniverse] = useState<CarryInstrument[]>([]);
   const [selected, setSelected] = useState<string[]>(['IF']);
-  const [carryMode, setCarryMode] = useState<CarryMode>('vs_anchor');
+  const [carryMode, setCarryMode] = useState<CarryMode>('consecutive');
   const [asOf, setAsOf] = useState(todayISO());
   const [start, setStart] = useState(monthsAgoISO(12));
   const [end, setEnd] = useState(todayISO());
   const [anchor, setAnchor] = useState('F1');
-  const [axisMode, setAxisMode] = useState<'expiry' | 'rank' | 'tenor'>('expiry');
   const [horizon, setHorizon] = useState('1M');
   const [tenorFocus, setTenorFocus] = useState('F2');
   const [spreadSign, setSpreadSign] = useState<'realised_minus_implied' | 'implied_minus_realised'>('realised_minus_implied');
@@ -88,7 +162,7 @@ const CarryView: React.FC = () => {
         as_of_date: asOf,
         carry_mode: carryMode,
         anchor,
-        axis_mode: multi ? 'tenor' : axisMode,
+        axis_mode: 'rank',
         horizon,
         unit,
         spread_sign: spreadSign,
@@ -129,7 +203,11 @@ const CarryView: React.FC = () => {
         if (!ac.signal.aborted) setLoading(false);
       });
     return () => ac.abort();
-  }, [selected, asOf, start, end, carryMode, anchor, axisMode, horizon, tenorFocus, spreadSign, unit, multi, primary]);
+  }, [selected, asOf, start, end, carryMode, anchor, horizon, tenorFocus, spreadSign, unit, multi, primary]);
+
+  useEffect(() => {
+    if (carryMode === 'consecutive' && tenorFocus === 'F1') setTenorFocus('F2');
+  }, [carryMode, tenorFocus]);
 
   const singlePoints: CarryPoint[] = useMemo(() => {
     if (!curve) return [];
@@ -137,6 +215,11 @@ const CarryView: React.FC = () => {
     const first = curve.curves?.find((c) => c.asset === primary);
     return first?.points || [];
   }, [curve, primary]);
+
+  const rankPoints = useMemo(
+    () => [...singlePoints].sort((a, b) => a.rank - b.rank),
+    [singlePoints],
+  );
 
   const sortedPoints = useMemo(() => {
     const rows = [...singlePoints];
@@ -153,45 +236,44 @@ const CarryView: React.FC = () => {
     return rows;
   }, [singlePoints, sortKey, sortDir]);
 
-  const curveChartData = useMemo(() => {
-    return singlePoints
-      .filter((p) => p.implied_carry != null || p.realised_carry != null)
-      .map((p) => ({
-        x: String(p.x ?? p.rank_label),
-        implied: p.implied_carry != null ? p.implied_carry * 100 : null,
-        realised: p.realised_carry != null ? p.realised_carry * 100 : null,
-        spread: p.spread != null ? p.spread * 100 : null,
-        mom: p.mom_3m != null ? p.mom_3m * 100 : null,
+  const rankChartData = useMemo(
+    () =>
+      rankPoints.map((p) => ({
+        x: p.rank_label,
+        implied: p.implied_carry != null ? p.implied_carry * 100 : undefined,
+        realised: p.realised_carry != null ? p.realised_carry * 100 : undefined,
+        spread: p.spread != null ? p.spread * 100 : undefined,
+        mom: p.mom_3m != null ? p.mom_3m * 100 : undefined,
         contract: p.contract,
-      }));
-  }, [singlePoints]);
+      })),
+    [rankPoints],
+  );
 
   const momBars = useMemo(
     () =>
-      singlePoints
-        .filter((p) => p.mom_3m != null)
-        .map((p) => ({
-          x: p.rank_label,
-          mom: (p.mom_3m as number) * 100,
-          contract: p.contract,
-        })),
-    [singlePoints],
+      rankPoints.map((p) => ({
+        x: p.rank_label,
+        mom: p.mom_3m != null ? p.mom_3m * 100 : undefined,
+        contract: p.contract,
+      })),
+    [rankPoints],
   );
 
   const multiOverlay = useMemo(() => {
-    if (!multi || !curve?.curves) return [];
+    if (!multi || !curve?.curves) return { rows: [] as Record<string, number | string>[], assets: [] as string[] };
     const byX = new Map<string, Record<string, number | string>>();
+    const assets = curve.curves.map((c, i) => c.asset || `A${i}`);
     curve.curves.forEach((c, i) => {
       const key = c.asset || `A${i}`;
       for (const p of c.points || []) {
-        if (p.implied_carry == null) continue;
-        const x = String(p.x ?? p.rank_label);
+        const x = p.rank_label;
         const row = byX.get(x) || { x };
-        row[key] = p.implied_carry * 100;
+        if (p.implied_carry != null) row[key] = p.implied_carry * 100;
         byX.set(x, row);
       }
     });
-    return Array.from(byX.values());
+    const rows = Array.from(byX.values()).sort((a, b) => rankNum(String(a.x)) - rankNum(String(b.x)));
+    return { rows, assets };
   }, [multi, curve]);
 
   const seriesData = useMemo(
@@ -248,11 +330,7 @@ const CarryView: React.FC = () => {
           : panel?.spread_panel;
     const rows = src || [];
     const dates = Array.from(new Set(rows.map((r) => r.d))).slice(-60);
-    const tenors = Array.from(new Set(rows.map((r) => r.tenor))).sort((a, b) => {
-      const na = Number(String(a).replace(/\D/g, '')) || 0;
-      const nb = Number(String(b).replace(/\D/g, '')) || 0;
-      return na - nb;
-    });
+    const tenors = Array.from(new Set(rows.map((r) => r.tenor))).sort((a, b) => rankNum(a) - rankNum(b));
     const map = new Map<string, { v: number | null; incomplete?: boolean }>();
     for (const r of rows) {
       map.set(`${r.d}|${r.tenor}`, { v: r.v, incomplete: r.incomplete_forward });
@@ -263,16 +341,11 @@ const CarryView: React.FC = () => {
   }, [panel, heatMetric]);
 
   const heatColor = (v: number | null | undefined, absMax: number) => {
-    if (v == null || !Number.isFinite(v) || absMax <= 0) return '#f1f5f9';
+    if (v == null || !Number.isFinite(v) || absMax <= 0) return '#f8fafc';
     const t = Math.max(-1, Math.min(1, v / absMax));
-    if (t >= 0) {
-      const a = Math.round(40 + 180 * t);
-      return `rgba(22, 163, 74, ${0.15 + 0.7 * t})`;
-    }
-    const a = Math.abs(t);
-    return `rgba(226, 0, 0, ${0.15 + 0.7 * a})`;
+    if (t >= 0) return `rgba(0, 0, 102, ${0.12 + 0.72 * t})`;
+    return `rgba(226, 0, 0, ${0.12 + 0.72 * Math.abs(t)})`;
   };
-
 
   const instMeta = useMemo(() => {
     const m = new Map(universe.map((u) => [u.id, u]));
@@ -289,6 +362,12 @@ const CarryView: React.FC = () => {
     return Array.from(g.entries());
   }, [universe]);
 
+  const focusRanks = useMemo(() => {
+    const labels = rankPoints.map((p) => p.rank_label);
+    const uniq = labels.length ? labels : RANK_FOCUS;
+    return carryMode === 'consecutive' ? uniq.filter((r) => r !== 'F1') : uniq.filter((r) => r !== anchor);
+  }, [rankPoints, carryMode, anchor]);
+
   useSyncAgentContext({
     viewName: 'Carry',
     moduleTag: 'general' as any,
@@ -300,6 +379,7 @@ const CarryView: React.FC = () => {
       as_of: asOf,
       horizon,
       anchor,
+      tenor_focus: tenorFocus,
     },
     kpiSummary: {
       avg_implied: (panel?.kpis?.avg_implied as number | null | undefined) ?? null,
@@ -327,6 +407,13 @@ const CarryView: React.FC = () => {
     }
   };
 
+  const pickFocus = (rankLabel: string) => {
+    if (!rankLabel) return;
+    if (carryMode === 'consecutive' && rankLabel === 'F1') return;
+    if (carryMode === 'vs_anchor' && rankLabel === anchor) return;
+    setTenorFocus(rankLabel);
+  };
+
   const kpis = panel?.kpis || {};
   const sourceHint =
     (curve && 'source_db' in curve && curve.source_db) ||
@@ -338,16 +425,27 @@ const CarryView: React.FC = () => {
     panel?.latest_date ||
     instMeta.get(primary)?.latest_date ||
     '—';
+  const asOfUsed =
+    (curve && 'as_of_date' in curve && curve.as_of_date) || asOf;
+  const modeCaption =
+    carryMode === 'consecutive'
+      ? 'Consecutive local carry · Fk = ln(F_{k-1}/F_k)/ΔT · F1 is the front leg'
+      : `vs_anchor · Fk vs ${anchor} · ln(F_ref/F_k)/ΔT`;
+  const unitCaption = unit === 'ann' ? 'annualized %' : 'raw basis %';
+  const spreadCaption =
+    spreadSign === 'realised_minus_implied' ? 'Realised − Implied' : 'Implied − Realised';
 
   return (
-    <div className="p-4 space-y-4 bg-slate-50 min-h-[70vh]">
-      <div className="bg-white border border-slate-200 rounded-lg p-4 space-y-3">
+    <div className="p-4 space-y-4 min-h-[70vh]">
+      <div className="bg-white border border-slate-200 rounded-lg p-4 shadow-sm space-y-3">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div>
-            <h2 className="text-sm font-bold text-[#000066]">Carry Research</h2>
-            <p className="text-[10px] text-slate-400">
-              Listed futures only · source <span className="font-mono">{sourceHint}</span> · latest{' '}
-              <span className="font-mono">{latestHint}</span>
+            <h2 className="text-xl font-bold text-[#000066] flex items-center gap-2">
+              <Layers size={18} />
+              Carry Research
+            </h2>
+            <p className="text-[10px] text-slate-400 mt-1 font-mono">
+              Listed futures · F-rank cross-section · source {sourceHint} · latest {latestHint}
               {loading ? ' · loading…' : ''}
             </p>
           </div>
@@ -355,9 +453,12 @@ const CarryView: React.FC = () => {
         </div>
 
         <div className="space-y-2">
+          {!universe.length && (
+            <div className="text-[10px] text-slate-400 font-mono">Loading listed universe…</div>
+          )}
           {grouped.map(([label, items]) => (
             <div key={label} className="flex flex-wrap items-center gap-1.5">
-              <span className="text-[10px] font-bold text-slate-500 w-24 shrink-0">{label}</span>
+              <span className="text-[10px] font-bold uppercase tracking-wide text-slate-500 w-24 shrink-0">{label}</span>
               {items.map((it) => {
                 const on = selected.includes(it.id);
                 const avail = it.status === 'available';
@@ -372,17 +473,17 @@ const CarryView: React.FC = () => {
                         : it.reason || 'data unavailable / pending feed'
                     }
                     onClick={() => toggleAsset(it.id, avail)}
-                    className={`text-[10px] px-2 py-0.5 rounded border ${
+                    className={`text-[10px] font-bold px-2.5 py-1 rounded-full border transition ${
                       !avail
                         ? 'bg-slate-100 text-slate-400 border-slate-200 cursor-not-allowed'
                         : on
                           ? 'bg-[#000066] text-white border-[#000066]'
-                          : 'bg-white text-slate-700 border-slate-200 hover:border-[#000066]'
+                          : 'bg-white text-[#000066] border-slate-200 hover:border-[#000066]'
                     }`}
                   >
                     {it.id}
                     {avail && it.latest_date ? (
-                      <span className={`ml-1 ${on ? 'text-yellow-200' : 'text-slate-400'}`}>
+                      <span className={`ml-1 font-mono ${on ? 'text-[#FFF100]' : 'text-slate-400'}`}>
                         {String(it.latest_date).slice(5)}
                       </span>
                     ) : (
@@ -395,28 +496,43 @@ const CarryView: React.FC = () => {
           ))}
         </div>
 
-        <div className="flex flex-wrap gap-3 items-end text-[11px]">
+        <div className="flex flex-wrap gap-3 items-end">
+          <div className="flex flex-col gap-1">
+            <span className="text-[10px] font-bold uppercase tracking-wide text-slate-500">Carry mode</span>
+            <Seg
+              options={[
+                { id: 'consecutive', label: 'Consecutive' },
+                { id: 'vs_anchor', label: `vs ${anchor}` },
+              ]}
+              value={carryMode}
+              onChange={(id) => setCarryMode(id as CarryMode)}
+            />
+          </div>
+          <div className="flex flex-col gap-1">
+            <span className="text-[10px] font-bold uppercase tracking-wide text-slate-500">Unit</span>
+            <Seg
+              options={[
+                { id: 'ann', label: 'Annualized' },
+                { id: 'basis', label: 'Raw basis' },
+              ]}
+              value={unit}
+              onChange={(id) => setUnit(id as 'ann' | 'basis')}
+            />
+          </div>
           <label className="flex flex-col gap-0.5">
-            <span className="text-slate-500 font-bold">Carry mode</span>
-            <select className={selectClass} value={carryMode} onChange={(e) => setCarryMode(e.target.value as CarryMode)}>
-              <option value="vs_anchor">vs_anchor (vs F1)</option>
-              <option value="consecutive">consecutive (local)</option>
-            </select>
-          </label>
-          <label className="flex flex-col gap-0.5">
-            <span className="text-slate-500 font-bold">As-of</span>
+            <span className="text-[10px] font-bold uppercase tracking-wide text-slate-500">As-of</span>
             <input type="date" className={selectClass} value={asOf} onChange={(e) => setAsOf(e.target.value)} />
           </label>
           <label className="flex flex-col gap-0.5">
-            <span className="text-slate-500 font-bold">Start</span>
+            <span className="text-[10px] font-bold uppercase tracking-wide text-slate-500">Start</span>
             <input type="date" className={selectClass} value={start} onChange={(e) => setStart(e.target.value)} />
           </label>
           <label className="flex flex-col gap-0.5">
-            <span className="text-slate-500 font-bold">End</span>
+            <span className="text-[10px] font-bold uppercase tracking-wide text-slate-500">End</span>
             <input type="date" className={selectClass} value={end} onChange={(e) => setEnd(e.target.value)} />
           </label>
           <label className="flex flex-col gap-0.5">
-            <span className="text-slate-500 font-bold">Anchor</span>
+            <span className="text-[10px] font-bold uppercase tracking-wide text-slate-500">Anchor</span>
             <select className={selectClass} value={anchor} onChange={(e) => setAnchor(e.target.value)}>
               {['F1', 'F2', 'F3'].map((a) => (
                 <option key={a} value={a}>{a}</option>
@@ -424,15 +540,7 @@ const CarryView: React.FC = () => {
             </select>
           </label>
           <label className="flex flex-col gap-0.5">
-            <span className="text-slate-500 font-bold">Axis</span>
-            <select className={selectClass} value={axisMode} onChange={(e) => setAxisMode(e.target.value as any)} disabled={multi}>
-              <option value="expiry">Expiry</option>
-              <option value="rank">Rank</option>
-              <option value="tenor">Tenor (M)</option>
-            </select>
-          </label>
-          <label className="flex flex-col gap-0.5">
-            <span className="text-slate-500 font-bold">Horizon</span>
+            <span className="text-[10px] font-bold uppercase tracking-wide text-slate-500">Horizon</span>
             <select className={selectClass} value={horizon} onChange={(e) => setHorizon(e.target.value)}>
               <option value="1M">1M</option>
               <option value="3M">3M</option>
@@ -440,118 +548,159 @@ const CarryView: React.FC = () => {
             </select>
           </label>
           <label className="flex flex-col gap-0.5">
-            <span className="text-slate-500 font-bold">Tenor focus</span>
+            <span className="text-[10px] font-bold uppercase tracking-wide text-slate-500">Rank focus</span>
             <select className={selectClass} value={tenorFocus} onChange={(e) => setTenorFocus(e.target.value)}>
-              {['F2', 'F3', 'F4', 'F5'].map((t) => (
+              {(focusRanks.length ? focusRanks : RANK_FOCUS).map((t) => (
                 <option key={t} value={t}>{t}</option>
               ))}
             </select>
           </label>
           <label className="flex flex-col gap-0.5">
-            <span className="text-slate-500 font-bold">Unit</span>
-            <select className={selectClass} value={unit} onChange={(e) => setUnit(e.target.value as any)}>
-              <option value="ann">Annualized</option>
-              <option value="basis">Raw basis</option>
-            </select>
-          </label>
-          <label className="flex flex-col gap-0.5">
-            <span className="text-slate-500 font-bold">Spread</span>
+            <span className="text-[10px] font-bold uppercase tracking-wide text-slate-500">Spread</span>
             <select className={selectClass} value={spreadSign} onChange={(e) => setSpreadSign(e.target.value as any)}>
               <option value="realised_minus_implied">Realised − Implied</option>
               <option value="implied_minus_realised">Implied − Realised</option>
             </select>
           </label>
         </div>
+        <div className="text-[10px] text-slate-500 bg-slate-50 border border-slate-100 rounded px-2 py-1.5">
+          {modeCaption} · {unitCaption} · as-of used <span className="font-mono text-[#000066]">{asOfUsed}</span>
+          {multi ? ' · multi-asset overlay on the same F ranks' : ` · click a rank to set historical focus ${tenorFocus}`}
+        </div>
       </div>
 
-      {/* Cross-section charts */}
-      <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-        <div className="bg-white border border-slate-200 rounded-lg p-3">
-          <h3 className="text-xs font-bold text-[#000066] mb-2">
-            {multi ? 'Multi-asset implied carry (tenor)' : `Implied vs Realised · ${carryMode}`}
-          </h3>
-          <div className="h-56">
+      {multi ? (
+        <ChartCard
+          hero
+          title="Implied carry by F rank"
+          note={`${carryMode} · ${asOfUsed}`}
+        >
+          <ResponsiveContainer width="100%" height="100%">
+            <LineChart data={multiOverlay.rows}>
+              <CartesianGrid stroke="#e2e8f0" strokeDasharray="3 3" />
+              <XAxis dataKey="x" tick={{ fontSize: 11, fill: '#475569' }} />
+              <YAxis tick={{ fontSize: 10, fill: '#475569' }} unit="%" />
+              <Tooltip contentStyle={{ fontSize: 11 }} />
+              <Legend />
+              <ReferenceLine y={0} stroke="#94a3b8" />
+              {multiOverlay.assets.map((a, i) => (
+                <Line
+                  key={a}
+                  type="monotone"
+                  dataKey={a}
+                  stroke={SERIES[i % SERIES.length]}
+                  strokeWidth={2}
+                  connectNulls={false}
+                />
+              ))}
+            </LineChart>
+          </ResponsiveContainer>
+        </ChartCard>
+      ) : (
+        <>
+          <ChartCard
+            hero
+            title={
+              carryMode === 'consecutive'
+                ? 'Consecutive implied carry · F1 F2 F3 …'
+                : `Implied carry vs ${anchor} · F1 F2 F3 …`
+            }
+            note={`${primary} · ${asOfUsed}`}
+          >
             <ResponsiveContainer width="100%" height="100%">
-              {multi ? (
-                <LineChart data={multiOverlay}>
+              <LineChart data={rankChartData}>
+                <CartesianGrid stroke="#e2e8f0" strokeDasharray="3 3" />
+                <XAxis dataKey="x" tick={{ fontSize: 11, fill: '#475569' }} />
+                <YAxis tick={{ fontSize: 10, fill: '#475569' }} unit="%" />
+                <Tooltip contentStyle={{ fontSize: 11 }} />
+                <Legend />
+                <ReferenceLine y={0} stroke="#94a3b8" />
+                <Line type="monotone" dataKey="implied" name="Implied carry" stroke="#000066" strokeWidth={2} connectNulls={false} />
+              </LineChart>
+            </ResponsiveContainer>
+          </ChartCard>
+
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+            <ChartCard
+              tall
+              title="Implied vs Realised · same F ranks"
+              note={`${horizon} · ${spreadCaption}`}
+            >
+              <ResponsiveContainer width="100%" height="100%">
+                <ComposedChart data={rankChartData}>
                   <CartesianGrid stroke="#e2e8f0" strokeDasharray="3 3" />
-                  <XAxis dataKey="x" tick={{ fontSize: 10 }} />
-                  <YAxis tick={{ fontSize: 10 }} unit="%" />
-                  <Tooltip />
-                  <Legend />
-                  {selected.map((a, i) => (
-                    <Line key={a} type="monotone" dataKey={a} stroke={COLORS[i % COLORS.length]} dot={false} strokeWidth={2} connectNulls />
-                  ))}
-                </LineChart>
-              ) : (
-                <ComposedChart data={curveChartData}>
-                  <CartesianGrid stroke="#e2e8f0" strokeDasharray="3 3" />
-                  <XAxis dataKey="x" tick={{ fontSize: 10 }} />
-                  <YAxis tick={{ fontSize: 10 }} unit="%" />
-                  <Tooltip />
+                  <XAxis dataKey="x" tick={{ fontSize: 10, fill: '#475569' }} />
+                  <YAxis tick={{ fontSize: 10, fill: '#475569' }} unit="%" />
+                  <Tooltip contentStyle={{ fontSize: 11 }} />
                   <Legend />
                   <ReferenceLine y={0} stroke="#94a3b8" />
-                  <Line type="monotone" dataKey="implied" name="Implied" stroke="#000066" strokeWidth={2} connectNulls />
-                  <Line type="monotone" dataKey="realised" name="Realised" stroke="#E20000" strokeWidth={2} connectNulls />
+                  <Line type="monotone" dataKey="implied" name="Implied" stroke="#000066" strokeWidth={2} connectNulls={false} />
+                  <Line type="monotone" dataKey="realised" name="Realised" stroke="#E20000" strokeWidth={2} connectNulls={false} />
                   <Bar dataKey="spread" name="Spread" fill="#EAB308" opacity={0.45} />
                 </ComposedChart>
-              )}
-            </ResponsiveContainer>
-          </div>
-        </div>
-        <div className="bg-white border border-slate-200 rounded-lg p-3">
-          <h3 className="text-xs font-bold text-[#000066] mb-2">3M Carry Momentum</h3>
-          <div className="h-56">
-            <ResponsiveContainer width="100%" height="100%">
-              <BarChart data={momBars}>
-                <CartesianGrid stroke="#e2e8f0" strokeDasharray="3 3" />
-                <XAxis dataKey="x" tick={{ fontSize: 10 }} />
-                <YAxis tick={{ fontSize: 10 }} unit="%" />
-                <Tooltip />
-                <ReferenceLine y={0} stroke="#94a3b8" />
-                <Bar dataKey="mom" name="Δ implied (3M)">
-                  {momBars.map((r, i) => (
-                    <Cell key={i} fill={r.mom >= 0 ? '#16a34a' : '#E20000'} />
-                  ))}
-                </Bar>
-              </BarChart>
-            </ResponsiveContainer>
+              </ResponsiveContainer>
+            </ChartCard>
+            <ChartCard tall title="3M carry momentum · same F ranks" note="IC(t) − IC(t−63)">
+              <ResponsiveContainer width="100%" height="100%">
+                <BarChart data={momBars}>
+                  <CartesianGrid stroke="#e2e8f0" strokeDasharray="3 3" />
+                  <XAxis dataKey="x" tick={{ fontSize: 10, fill: '#475569' }} />
+                  <YAxis tick={{ fontSize: 10, fill: '#475569' }} unit="%" />
+                  <Tooltip contentStyle={{ fontSize: 11 }} />
+                  <ReferenceLine y={0} stroke="#94a3b8" />
+                  <Bar dataKey="mom" name="Δ implied (3M)">
+                    {momBars.map((r, i) => (
+                      <Cell
+                        key={i}
+                        fill={r.mom == null ? '#e2e8f0' : r.mom >= 0 ? '#000066' : '#E20000'}
+                      />
+                    ))}
+                  </Bar>
+                </BarChart>
+              </ResponsiveContainer>
+            </ChartCard>
           </div>
           {curve && 'best_mom_contract' in curve && (
-            <p className="text-[10px] text-slate-500 mt-1">
-              Best mom: <span className="font-mono">{curve.best_mom_contract || '—'}</span>
+            <p className="text-[10px] text-slate-500 -mt-2">
+              Best mom: <span className="font-mono text-[#000066]">{curve.best_mom_contract || '—'}</span>
               {' · '}
-              Worst: <span className="font-mono">{(curve as any).worst_mom_contract || '—'}</span>
+              Worst: <span className="font-mono text-[#E20000]">{(curve as any).worst_mom_contract || '—'}</span>
             </p>
           )}
-        </div>
-      </div>
+        </>
+      )}
 
-      {/* Snapshot table */}
-      <div className="bg-white border border-slate-200 rounded-lg p-3">
-        <h3 className="text-xs font-bold text-[#000066] mb-2">Cross-sectional snapshot table</h3>
+      <div className="bg-white border border-slate-200 rounded-lg p-4 shadow-sm">
+        <h3 className="text-sm font-bold text-[#000066] mb-2">Cross-sectional snapshot · F ranks</h3>
         <div className="overflow-auto max-h-72">
           <table className="min-w-full text-[10px]">
-            <thead className="sticky top-0 bg-slate-50 text-slate-600">
+            <thead className="sticky top-0 bg-slate-50 text-slate-500 uppercase tracking-wide">
               <tr>
-                {(['contract', 'expiry', 'rank', 'F', 'F_ref', 'delta_t', 'implied_carry', 'realised_carry', 'spread', 'mom_3m'] as const).map((k) => (
+                {(['rank', 'contract', 'expiry', 'F', 'F_ref', 'delta_t', 'implied_carry', 'realised_carry', 'spread', 'mom_3m'] as const).map((k) => (
                   <th
                     key={k}
-                    className="px-2 py-1 text-left cursor-pointer select-none"
+                    className="px-2 py-1 text-left cursor-pointer select-none font-bold"
                     onClick={() => toggleSort(k as keyof CarryPoint)}
                   >
-                    {k}{sortKey === k ? (sortDir === 'asc' ? ' ↑' : ' ↓') : ''}
+                    {k === 'rank' ? 'F' : k}{sortKey === k ? (sortDir === 'asc' ? ' ↑' : ' ↓') : ''}
                   </th>
                 ))}
-                <th className="px-2 py-1 text-left">flags</th>
+                <th className="px-2 py-1 text-left font-bold">pair</th>
+                <th className="px-2 py-1 text-left font-bold">flags</th>
               </tr>
             </thead>
             <tbody>
               {sortedPoints.map((p) => (
-                <tr key={p.contract} className="border-t border-slate-100 hover:bg-slate-50">
+                <tr
+                  key={p.contract}
+                  className={`border-t border-slate-100 hover:bg-slate-50 cursor-pointer ${
+                    p.rank_label === tenorFocus ? 'bg-[#000066]/5' : ''
+                  }`}
+                  onClick={() => pickFocus(p.rank_label)}
+                >
+                  <td className="px-2 py-1 font-bold text-[#000066]">{p.rank_label}</td>
                   <td className="px-2 py-1 font-mono">{p.contract}</td>
                   <td className="px-2 py-1">{p.expiry}</td>
-                  <td className="px-2 py-1">{p.rank_label}</td>
                   <td className="px-2 py-1">{p.F?.toFixed?.(2) ?? '—'}</td>
                   <td className="px-2 py-1">{p.F_ref != null ? Number(p.F_ref).toFixed(2) : '—'}</td>
                   <td className="px-2 py-1">{p.delta_t != null ? Number(p.delta_t).toFixed(3) : '—'}</td>
@@ -559,12 +708,15 @@ const CarryView: React.FC = () => {
                   <td className="px-2 py-1">{pct(p.realised_carry)}</td>
                   <td className="px-2 py-1">{pct(p.spread)}</td>
                   <td className="px-2 py-1">{pct(p.mom_3m)}</td>
+                  <td className="px-2 py-1 font-mono text-slate-500">{pairLabel(p, carryMode)}</td>
                   <td className="px-2 py-1">
                     {(p.flags || []).map((f) => (
                       <span
                         key={f}
                         className={`inline-block mr-1 px-1 rounded ${
-                          f === 'incomplete_forward' ? 'bg-amber-100 text-amber-800' : 'bg-slate-100 text-slate-600'
+                          f === 'incomplete_forward'
+                            ? 'bg-[#FFF100] text-[#000066]'
+                            : 'bg-slate-100 text-slate-600'
                         }`}
                       >
                         {f}
@@ -574,56 +726,54 @@ const CarryView: React.FC = () => {
                 </tr>
               ))}
               {!sortedPoints.length && (
-                <tr><td colSpan={11} className="px-2 py-4 text-slate-400 text-center">No curve points</td></tr>
+                <tr><td colSpan={12} className="px-2 py-4 text-slate-400 text-center">No curve points</td></tr>
               )}
             </tbody>
           </table>
         </div>
       </div>
 
-      {/* Historical + KPIs (single asset) */}
       {!multi && (
         <>
-          <div className="bg-white border border-slate-200 rounded-lg p-3 space-y-2">
+          <div className="bg-white border border-slate-200 rounded-lg p-4 shadow-sm space-y-3">
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <h3 className="text-xs font-bold text-[#000066]">
-                Implied vs Realised over time · focus {tenorFocus}
+              <h3 className="text-sm font-bold text-[#000066]">
+                Rank focus {tenorFocus} · Implied vs Realised over time
               </h3>
-              <div className="flex flex-wrap gap-1 items-center">
-                {(['chart', 'heatmap', 'table'] as const).map((v) => (
-                  <button
-                    key={v}
-                    type="button"
-                    className={`text-[10px] px-2 py-0.5 border rounded ${histView === v ? 'bg-[#000066] text-white' : 'bg-white'}`}
-                    onClick={() => setHistView(v)}
-                  >
-                    {v === 'chart' ? 'Chart' : v === 'heatmap' ? 'Heatmap' : 'Panel table'}
-                  </button>
-                ))}
+              <div className="flex flex-wrap gap-2 items-center">
+                <Seg
+                  options={[
+                    { id: 'chart', label: 'Chart' },
+                    { id: 'heatmap', label: 'Heatmap' },
+                    { id: 'table', label: 'Panel table' },
+                  ]}
+                  value={histView}
+                  onChange={(id) => setHistView(id as 'chart' | 'heatmap' | 'table')}
+                />
                 {histView === 'heatmap' && (
-                  <select className={selectClass} value={heatMetric} onChange={(e) => setHeatMetric(e.target.value as any)}>
-                    <option value="implied">Implied</option>
-                    <option value="realised">Realised</option>
-                    <option value="spread">Spread</option>
-                  </select>
+                  <Seg
+                    options={[
+                      { id: 'implied', label: 'Implied' },
+                      { id: 'realised', label: 'Realised' },
+                      { id: 'spread', label: 'Spread' },
+                    ]}
+                    value={heatMetric}
+                    onChange={(id) => setHeatMetric(id as 'implied' | 'realised' | 'spread')}
+                  />
                 )}
               </div>
             </div>
 
-            <div className="grid grid-cols-2 md:grid-cols-6 gap-2 text-[10px]">
-              {[
-                ['Latest front', pct(kpis.latest_front_carry as number)],
-                ['Best tenor', String(kpis.best_carry_tenor ?? '—')],
-                ['Avg implied', pct(kpis.avg_implied as number)],
-                ['Avg realised', pct(kpis.avg_realised as number)],
-                ['Avg spread', pct(kpis.avg_spread as number)],
-                ['Hit rate', kpis.hit_rate != null ? `${(Number(kpis.hit_rate) * 100).toFixed(1)}%` : '—'],
-              ].map(([lab, val]) => (
-                <div key={String(lab)} className="border border-slate-100 rounded px-2 py-1">
-                  <div className="text-slate-400 font-bold">{lab}</div>
-                  <div className="text-[#000066] font-mono text-xs">{val}</div>
-                </div>
-              ))}
+            <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-6 gap-2">
+              <Kpi label="Latest front" value={pct(kpis.latest_front_carry as number)} />
+              <Kpi label="Best tenor" value={String(kpis.best_carry_tenor ?? '—')} />
+              <Kpi label="Avg implied" value={pct(kpis.avg_implied as number)} />
+              <Kpi label="Avg realised" value={pct(kpis.avg_realised as number)} />
+              <Kpi label="Avg spread" value={pct(kpis.avg_spread as number)} />
+              <Kpi
+                label="Hit rate"
+                value={kpis.hit_rate != null ? `${(Number(kpis.hit_rate) * 100).toFixed(1)}%` : '—'}
+              />
             </div>
 
             {histView === 'chart' ? (
@@ -631,12 +781,12 @@ const CarryView: React.FC = () => {
                 {(win) => (
                   <ResponsiveContainer width="100%" height="100%">
                     <ComposedChart data={win.data}>
-                      <CartesianGrid stroke="#e2e8f0" strokeDasharray="3 3" />
-                      <XAxis dataKey="d" tick={{ fontSize: 9 }} minTickGap={40} />
-                      <YAxis domain={win.yDomain ?? ['auto', 'auto']} allowDataOverflow tick={{ fontSize: 10 }} unit="%" />
-                      <Tooltip />
+                      <CartesianGrid stroke={GRID} strokeDasharray="3 3" />
+                      <XAxis dataKey="d" tick={{ fontSize: 9, fill: '#475569' }} minTickGap={40} />
+                      <YAxis domain={win.yDomain ?? ['auto', 'auto']} allowDataOverflow tick={{ fontSize: 10, fill: '#475569' }} unit="%" />
+                      <Tooltip contentStyle={{ fontSize: 11 }} />
                       <Legend />
-                      <ReferenceLine y={0} stroke="#94a3b8" />
+                      <ReferenceLine y={0} stroke={MUTED} />
                       <Area type="monotone" dataKey="spread" name="Spread" fill="#EAB308" stroke="#EAB308" fillOpacity={0.25} connectNulls />
                       <Line type="monotone" dataKey="implied" name="Implied" stroke="#000066" dot={false} strokeWidth={2} connectNulls />
                       <Line type="monotone" dataKey="realised" name="Realised" stroke="#E20000" dot={false} strokeWidth={2} connectNulls />
@@ -649,9 +799,17 @@ const CarryView: React.FC = () => {
                 <table className="text-[9px] border-collapse">
                   <thead className="sticky top-0 bg-white z-10">
                     <tr>
-                      <th className="px-1 py-1 text-left text-slate-500">Date \\ Tenor</th>
+                      <th className="px-1 py-1 text-left text-slate-500">Date \\ F</th>
                       {heatMatrix.tenors.map((tn) => (
-                        <th key={tn} className="px-1 py-1 text-center text-slate-500 font-mono">{tn}</th>
+                        <th
+                          key={tn}
+                          className={`px-1 py-1 text-center font-mono cursor-pointer ${
+                            tn === tenorFocus ? 'text-[#000066] font-bold' : 'text-slate-500'
+                          }`}
+                          onClick={() => pickFocus(tn)}
+                        >
+                          {tn}
+                        </th>
                       ))}
                     </tr>
                   </thead>
@@ -662,16 +820,22 @@ const CarryView: React.FC = () => {
                         {heatMatrix.tenors.map((tn) => {
                           const cell = heatMatrix.map.get(`${d}|${tn}`);
                           const v = cell?.v;
+                          const pos = v != null && v >= 0;
                           return (
                             <td
                               key={tn}
                               title={`${d} ${tn}: ${pct(v)}${cell?.incomplete ? ' [incomplete_forward]' : ''}`}
                               className="px-1 py-0.5 text-center font-mono relative"
-                              style={{ background: heatColor(v, heatMatrix.absMax), minWidth: 36 }}
+                              style={{
+                                background: heatColor(v, heatMatrix.absMax),
+                                color: v == null ? '#94a3b8' : pos && Math.abs(v) / heatMatrix.absMax > 0.55 ? '#fff' : '#0f172a',
+                                minWidth: 36,
+                                outline: tn === tenorFocus ? '1px solid #EAB308' : undefined,
+                              }}
                             >
                               {v == null ? '·' : (v * 100).toFixed(1)}
                               {cell?.incomplete ? (
-                                <span className="absolute top-0 right-0 w-1.5 h-1.5 bg-amber-500 rounded-full" />
+                                <span className="absolute top-0 right-0 w-1.5 h-1.5 bg-[#FFF100] rounded-full" />
                               ) : null}
                             </td>
                           );
@@ -684,16 +848,16 @@ const CarryView: React.FC = () => {
                   </tbody>
                 </table>
                 <p className="text-[9px] text-slate-400 mt-1 px-1">
-                  Amber dot = incomplete_forward · green/red = +/- {heatMetric} (annualized %)
+                  Gold dot = incomplete_forward · navy positive / red negative {heatMetric} (annualized %)
                 </p>
               </div>
             ) : (
               <div className="overflow-auto max-h-80">
                 <table className="min-w-full text-[10px]">
-                  <thead className="sticky top-0 bg-slate-50">
+                  <thead className="sticky top-0 bg-slate-50 text-slate-500 uppercase">
                     <tr>
                       <th className="px-2 py-1 text-left">Date</th>
-                      <th className="px-2 py-1 text-left">Tenor</th>
+                      <th className="px-2 py-1 text-left">F</th>
                       <th className="px-2 py-1 text-left">Contract</th>
                       <th className="px-2 py-1 text-left">Implied</th>
                       <th className="px-2 py-1 text-left">Realised</th>
@@ -703,16 +867,19 @@ const CarryView: React.FC = () => {
                   </thead>
                   <tbody>
                     {histTableRows.map((r: any, i: number) => (
-                      <tr key={`${r.d}-${r.tenor}-${i}`} className="border-t border-slate-100">
+                      <tr
+                        key={`${r.d}-${r.tenor}-${i}`}
+                        className={`border-t border-slate-100 ${r.tenor === tenorFocus ? 'bg-[#000066]/5' : ''}`}
+                      >
                         <td className="px-2 py-1 font-mono">{r.d}</td>
-                        <td className="px-2 py-1">{r.tenor}</td>
+                        <td className="px-2 py-1 font-bold text-[#000066]">{r.tenor}</td>
                         <td className="px-2 py-1 font-mono">{r.contract}</td>
                         <td className="px-2 py-1">{pct(r.implied)}</td>
                         <td className="px-2 py-1">{pct(r.realised)}</td>
                         <td className="px-2 py-1">{pct(r.spread)}</td>
                         <td className="px-2 py-1">
                           {r.incomplete_forward && (
-                            <span className="bg-amber-100 text-amber-800 px-1 rounded">incomplete_forward</span>
+                            <span className="bg-[#FFF100] text-[#000066] px-1 rounded">incomplete_forward</span>
                           )}
                         </td>
                       </tr>
