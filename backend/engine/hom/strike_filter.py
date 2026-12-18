@@ -24,6 +24,7 @@ class FilteredStrip:
     ivs: np.ndarray
     min_moneyness: float
     max_moneyness: float
+    expiry: str = ""
 
 
 def implied_forward_pcp(slice_: pd.DataFrame, ttm: float, r: float) -> Optional[Tuple[float, float]]:
@@ -223,6 +224,9 @@ def filter_moderate_depth(
         return None
 
     ks = np.asarray(strikes, dtype=float)
+    expiry = ""
+    if "expiry" in df.columns and df["expiry"].notna().any():
+        expiry = str(df["expiry"].iloc[0])[:10]
     return FilteredStrip(
         forward=float(forward),
         ttm=float(ttm),
@@ -237,42 +241,61 @@ def filter_moderate_depth(
         ivs=np.asarray(ivs, dtype=float),
         min_moneyness=float(lo / forward),
         max_moneyness=float(hi / forward),
+        expiry=expiry,
     )
 
 
-def strip_to_records(strip: FilteredStrip, n_i: np.ndarray) -> List[Dict[str, Any]]:
+def strip_to_records(
+    strip: FilteredStrip,
+    n_i: np.ndarray,
+    slice_: Optional[pd.DataFrame] = None,
+) -> List[Dict[str, Any]]:
     """Contract-level legs for ledger / diagnostics."""
     out: List[Dict[str, Any]] = []
+    expiry = str(strip.expiry or "")[:10]
+    src = slice_
+    if src is not None and not src.empty:
+        src = src.copy()
+        src["cp"] = src["cp"].astype(str).str.upper().str[:1]
+        src["strike"] = src["strike"].astype(float)
+
+    def _leg(k: float, cp: str, n: float, mid: float, iv: float, code: str) -> Dict[str, Any]:
+        return {
+            "strike": float(k),
+            "cp": cp,
+            "n": float(n),
+            "mid": float(mid),
+            "iv": float(iv) if math.isfinite(iv) else strip.atm_iv,
+            "wind_code": code,
+            "ttm": strip.ttm,
+            "forward": strip.forward,
+            "r": strip.r,
+            "expiry": expiry,
+        }
+
     for i, k in enumerate(strip.strikes):
         cp = strip.cps[i]
+        iv_i = float(strip.ivs[i]) if math.isfinite(strip.ivs[i]) else strip.atm_iv
         if cp == "A":
             half = 0.5 * float(n_i[i])
             for side in ("C", "P"):
-                out.append(
-                    {
-                        "strike": float(k),
-                        "cp": side,
-                        "n": half,
-                        "mid": float(strip.quotes[i]),
-                        "iv": float(strip.ivs[i]) if math.isfinite(strip.ivs[i]) else strip.atm_iv,
-                        "wind_code": strip.wind_codes[i],
-                        "ttm": strip.ttm,
-                        "forward": strip.forward,
-                        "r": strip.r,
-                    }
-                )
+                hit = _mid_at(src, float(k), side) if src is not None else None
+                if hit is not None:
+                    mid, iv, code = hit
+                    out.append(_leg(float(k), side, half, mid, iv if math.isfinite(iv) else iv_i, code))
+                else:
+                    out.append(
+                        _leg(
+                            float(k),
+                            side,
+                            half,
+                            float(strip.quotes[i]),
+                            iv_i,
+                            f"{side}_{k}",
+                        )
+                    )
         else:
             out.append(
-                {
-                    "strike": float(k),
-                    "cp": cp,
-                    "n": float(n_i[i]),
-                    "mid": float(strip.quotes[i]),
-                    "iv": float(strip.ivs[i]) if math.isfinite(strip.ivs[i]) else strip.atm_iv,
-                    "wind_code": strip.wind_codes[i],
-                    "ttm": strip.ttm,
-                    "forward": strip.forward,
-                    "r": strip.r,
-                }
+                _leg(float(k), cp, float(n_i[i]), float(strip.quotes[i]), iv_i, strip.wind_codes[i])
             )
     return out

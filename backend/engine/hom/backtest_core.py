@@ -9,6 +9,7 @@ from typing import Any, Dict, List, Optional, Sequence, Tuple
 import numpy as np
 import pandas as pd
 
+from engine.black76 import black76_greeks
 from engine.hom.market_data import (
     forward_from_slice,
     load_option_panel,
@@ -31,6 +32,7 @@ from engine.hom.universe import (
     universe_cfg,
 )
 from engine.csi300_vol_rv_strategy import trading_days_to_expiry
+from engine.ledger_aggregator import build_position_ledger, option_intrinsic, portfolio_pnl_by_day
 
 
 def _finite(x: Any, default: float = 0.0) -> float:
@@ -139,50 +141,100 @@ def _frame_records(df: pd.DataFrame) -> List[Dict[str, Any]]:
     return [{k: _cell(v) for k, v in rec.items()} for rec in clean.to_dict(orient="records")]
 
 
+def _fill_greeks(row: Dict[str, Any]) -> None:
+    F = _finite(row.get("forward"), 0.0)
+    k = _finite(row.get("strike"), 0.0)
+    ttm = max(_finite(row.get("ttm"), 1e-4), 1e-8)
+    iv = _finite(row.get("iv"), 0.0)
+    if iv <= 0:
+        iv = 0.2
+    r = _finite(row.get("r"), 0.02)
+    cp = str(row.get("cp") or "C")
+    if F <= 0 or k <= 0:
+        row.setdefault("delta", 0.0)
+        row.setdefault("gamma", 0.0)
+        row.setdefault("vega", 0.0)
+        row.setdefault("theta", 0.0)
+        return
+    g = black76_greeks(F, k, ttm, iv, r, cp)
+    row["delta"] = float(g["delta"])
+    row["gamma"] = float(g["gamma"])
+    row["vega"] = float(g["vega"])
+    row["theta"] = float(g["theta"])
+
+
 def mark_legs(
     legs: Sequence[Dict[str, Any]],
     day_opts: pd.DataFrame,
     multiplier: float,
+    spot: Optional[float] = None,
 ) -> Tuple[float, List[Dict[str, Any]]]:
-    """MTM portfolio value in currency; also return per-leg mid updates."""
+    """MTM portfolio value in currency; also return per-leg mid updates.
+
+    Match wind_code, then same expiry+strike+cp. Never inherit yesterday's mid
+    and never match the same strike on a different expiry. Missing quotes fall
+    back to cash intrinsic from spot.
+    """
     value = 0.0
     marked: List[Dict[str, Any]] = []
+    empty = day_opts is None or day_opts.empty
+    S = float(spot) if spot is not None else float("nan")
     for leg in legs:
         row = dict(leg)
         code = str(leg.get("wind_code") or "")
         k = float(leg.get("strike") or 0.0)
         cp = str(leg.get("cp") or "").upper()[:1]
-        mid = float(leg.get("mid") or 0.0)
-        hit = day_opts[
-            (day_opts["wind_code"].astype(str) == code)
-            if code and "wind_code" in day_opts.columns
-            else (
-                (np.isclose(day_opts["strike"].astype(float), k, rtol=0, atol=1e-6))
-                & (day_opts["cp"].astype(str).str.upper().str[:1] == cp)
-            )
-        ]
-        if hit.empty:
-            # fallback strike/cp match across expiry
-            hit = day_opts[
-                (np.isclose(day_opts["strike"].astype(float), k, rtol=0, atol=1e-6))
-                & (day_opts["cp"].astype(str).str.upper().str[:1] == cp)
-            ]
+        expiry = str(leg.get("expiry") or "")[:10]
+        hit = pd.DataFrame()
+        if not empty:
+            if code and "wind_code" in day_opts.columns:
+                hit = day_opts[day_opts["wind_code"].astype(str) == code]
+            if hit.empty and expiry and "expiry" in day_opts.columns:
+                hit = day_opts[
+                    (day_opts["expiry"].astype(str).str[:10] == expiry)
+                    & (np.isclose(day_opts["strike"].astype(float), k, rtol=0, atol=1e-6))
+                    & (day_opts["cp"].astype(str).str.upper().str[:1] == cp)
+                ]
+        mid: Optional[float] = None
         if not hit.empty:
-            mid = float(hit.iloc[0]["mid_price"])
-            if pd.notna(hit.iloc[0].get("iv")) and float(hit.iloc[0]["iv"]) > 0:
-                row["iv"] = float(hit.iloc[0]["iv"])
-            if pd.notna(hit.iloc[0].get("ttm")):
-                row["ttm"] = float(hit.iloc[0]["ttm"])
-            if pd.notna(hit.iloc[0].get("forward")):
-                row["forward"] = float(hit.iloc[0]["forward"])
-            if pd.notna(hit.iloc[0].get("r")):
-                row["r"] = float(hit.iloc[0]["r"])
-            row["wind_code"] = str(hit.iloc[0].get("wind_code") or code)
-        # If still empty, retain prior mid only until option_iv mark backfill covers
-        # the day; build_vol_db now keeps close even when IV fails.
-        row["mid"] = mid
+            cand = float(hit.iloc[0]["mid_price"])
+            if math.isfinite(cand) and cand > 0:
+                mid = cand
+                iv_raw = hit.iloc[0].get("iv")
+                if pd.notna(iv_raw) and float(iv_raw) > 0:
+                    row["iv"] = float(iv_raw)
+                if pd.notna(hit.iloc[0].get("ttm")):
+                    row["ttm"] = float(hit.iloc[0]["ttm"])
+                if pd.notna(hit.iloc[0].get("forward")) and float(hit.iloc[0]["forward"]) > 0:
+                    row["forward"] = float(hit.iloc[0]["forward"])
+                elif math.isfinite(S) and S > 0:
+                    row["forward"] = float(S)
+                if pd.notna(hit.iloc[0].get("r")):
+                    row["r"] = float(hit.iloc[0]["r"])
+                row["wind_code"] = str(hit.iloc[0].get("wind_code") or code)
+                if pd.notna(hit.iloc[0].get("expiry")):
+                    row["expiry"] = str(hit.iloc[0]["expiry"])[:10]
+        if mid is None:
+            mid = option_intrinsic(S, k, cp)
+            if not math.isfinite(mid):
+                mid = 0.0
+            if math.isfinite(S) and S > 0:
+                row["forward"] = float(S)
+            row["delta"] = (
+                1.0 if cp == "C" and math.isfinite(S) and S > k else (
+                    -1.0 if cp == "P" and math.isfinite(S) and S < k else 0.0
+                )
+            )
+            row["gamma"] = 0.0
+            row["vega"] = 0.0
+            row["theta"] = 0.0
+        row["mid"] = float(mid)
+        if not hit.empty and math.isfinite(float(mid)) and float(mid) > 0:
+            _fill_greeks(row)
+        elif "delta" not in row:
+            _fill_greeks(row)
         n = float(leg.get("n") or 0.0)
-        value += n * mid * float(multiplier)
+        value += n * float(mid) * float(multiplier)
         marked.append(row)
     return value, marked
 
@@ -354,12 +406,15 @@ class HomBacktestEngine:
             return None
         units = self._units_for_nav(nav, self.target_skew_units)
         rep = HigherOrderMomentReplicator.replicate_skew(strip, units)
-        legs = strip_to_records(strip, rep.n_i)
+        legs = strip_to_records(strip, rep.n_i, slice_)
         legs, risk = self._apply_risk(legs, strip.forward, nav)
         # re-scale units after risk
         units_eff = units * float(risk["scale"])
         open_val = sum(float(l["n"]) * float(l["mid"]) * self.m_opt for l in legs)
         exp = str(slice_["expiry"].iloc[0])[:10]
+        for leg in legs:
+            leg["expiry"] = exp
+            _fill_greeks(leg)
         vid = f"{today}_{exp}"
         return OpenBook(
             legs=legs,
@@ -387,11 +442,14 @@ class HomBacktestEngine:
         units = self._units_for_nav(nav, self.target_kurt_units)
         # replicate_kurt raw is already short-wing; positive units → short kurt strip
         rep = HigherOrderMomentReplicator.replicate_kurt(strip, units)
-        legs = strip_to_records(strip, rep.n_i)
+        legs = strip_to_records(strip, rep.n_i, slice_)
         legs, risk = self._apply_risk(legs, strip.forward, nav)
         units_eff = units * float(risk["scale"])
         open_val = sum(float(l["n"]) * float(l["mid"]) * self.m_opt for l in legs)
         exp = str(slice_["expiry"].iloc[0])[:10]
+        for leg in legs:
+            leg["expiry"] = exp
+            _fill_greeks(leg)
         vid = f"{today}_{exp}"
         return OpenBook(
             legs=legs,
@@ -418,7 +476,7 @@ class HomBacktestEngine:
             return None
         units = self._units_for_nav(nav, self.target_kurt_units)
         kurt = HigherOrderMomentReplicator.replicate_kurt(strip, units)
-        kurt_legs = strip_to_records(strip, kurt.n_i)
+        kurt_legs = strip_to_records(strip, kurt.n_i, slice_)
         kurt_legs, risk = self._apply_risk(kurt_legs, strip.forward, nav)
         # Premium collected from short kurt (currency)
         kurt_prem = sum(float(l["n"]) * float(l["mid"]) * self.m_opt for l in kurt_legs)
@@ -432,7 +490,7 @@ class HomBacktestEngine:
         corr = HigherOrderMomentReplicator.replicate_corr_var(
             strip, k_lo, k_hi, target_premium=target_pts
         )
-        corr_legs = strip_to_records(strip, corr.n_i)
+        corr_legs = strip_to_records(strip, corr.n_i, slice_)
         for leg in corr_legs:
             leg["leg_role"] = "CORR_VAR"
         for leg in kurt_legs:
@@ -440,6 +498,9 @@ class HomBacktestEngine:
         legs = kurt_legs + corr_legs
         open_val = sum(float(l["n"]) * float(l["mid"]) * self.m_opt for l in legs)
         exp = str(slice_["expiry"].iloc[0])[:10]
+        for leg in legs:
+            leg["expiry"] = exp
+            _fill_greeks(leg)
         vid = f"{today}_{exp}"
         return OpenBook(
             legs=legs,
@@ -488,15 +549,26 @@ class HomBacktestEngine:
         strip2 = self._filter_slice(s2, spot)
         if strip2 is None:
             return None
-        units = short_book.units  # match short front units after risk
+        # Overlapping / periodic: match short front units after risk; pair-exit on front.
+        # Ladder: deferred uses unscaled target units and its own vintage / back expiry.
+        if self.inventory_mode == "ladder":
+            units = self._units_for_nav(nav, self.target_kurt_units)
+        else:
+            units = short_book.units
         rep = HigherOrderMomentReplicator.replicate_kurt(strip2, units)
         # Long kurt = flip short-wing weights
-        long_legs = strip_to_records(strip2, -rep.n_i)
+        long_legs = strip_to_records(strip2, -rep.n_i, s2)
+        for leg in long_legs:
+            leg["expiry"] = back
+            _fill_greeks(leg)
         open_val = sum(float(l["n"]) * float(l["mid"]) * self.m_opt for l in long_legs)
-        vid = f"{today}_{front}"
-        # Overlapping / periodic: exit the pair when front rolls (Vol RV vintage).
-        # Ladder: deferred keeps its own expiry; only front rolls each rebalance.
-        pair_exit = front if self.inventory_mode != "ladder" else back
+        if self.inventory_mode == "ladder":
+            short_vid = f"{today}_{front}_FRONT"
+            long_vid = f"{today}_{back}_DEF"
+            pair_exit = back
+        else:
+            short_vid = long_vid = f"{today}_{front}"
+            pair_exit = front
         long_book = OpenBook(
             legs=long_legs,
             expiry=back,
@@ -509,13 +581,13 @@ class HomBacktestEngine:
             open_value=open_val,
             role="LONG_KURT_DEF",
             theo_kind="kurt",
-            vintage_id=vid,
+            vintage_id=long_vid,
             exit_expiry=pair_exit,
             meta={"deferred_tenor": self.deferred_tenor},
         )
         short_book.role = "SHORT_KURT_FRONT"
         short_book.expiry = front
-        short_book.vintage_id = vid
+        short_book.vintage_id = short_vid
         short_book.exit_expiry = front
         return [short_book, long_book]
 
@@ -527,9 +599,9 @@ class HomBacktestEngine:
         dates: Sequence[str],
         spot_px: Optional[float],
         scatter: List[Dict[str, Any]],
-    ) -> Tuple[float, float]:
-        """Flatten one book; returns (close_cost, realized_pnl)."""
-        mtm, marked = mark_legs(book.legs, day_opts, self.m_opt)
+    ) -> Tuple[float, float, List[Dict[str, Any]]]:
+        """Flatten one book; returns (close_cost, realized_pnl, close_trades)."""
+        mtm, marked = mark_legs(book.legs, day_opts, self.m_opt, spot_px)
         trade_notional = sum(
             abs(float(l["n"])) * float(l["mid"]) * self.m_opt for l in marked
         )
@@ -556,6 +628,10 @@ class HomBacktestEngine:
                 r_hold, book.ivar, dt, book.ikurt, book.units
             )
         theo_ccy = theo * self.m_opt
+        if book.theo_kind == "skew":
+            realized_moment = (r_hold ** 3) / max((book.ivar * dt) ** 1.5, 1e-16)
+        else:
+            realized_moment = (r_hold ** 4) / max((book.ivar * dt) ** 2, 1e-16)
         scatter.append(
             {
                 "d": d,
@@ -563,36 +639,36 @@ class HomBacktestEngine:
                 "actual": round(pnl, 4),
                 "role": book.role,
                 "vintage_id": book.vintage_id or f"{book.open_date}_{book.expiry}",
+                "realized_moment": float(realized_moment),
             }
         )
         vid = book.vintage_id or f"{book.open_date}_{book.expiry}"
-        self._append_ledger_day(
-            d,
-            marked,
-            spot_px or book.forward0,
-            trades=[
-                {
-                    "ticker": str(l.get("wind_code")),
-                    "asset_type": "option",
-                    "leg_role": book.role,
-                    "action_type": "CLOSE",
-                    "vintage_id": vid,
-                    "qty": -float(l["n"]),
-                    "trade_price": float(l["mid"]),
-                    "notional": abs(float(l["n"])) * float(l["mid"]) * self.m_opt,
-                    "multiplier": self.m_opt,
-                }
-                for l in marked
-                if abs(float(l["n"])) > 1e-12
-            ],
-            positions=[],
-            gross_pnl=pnl,
-        )
-        return close_cost, pnl
+        trades = [
+            {
+                "ticker": str(l.get("wind_code")),
+                "asset_type": "OPTION",
+                "leg_role": str(l.get("leg_role") or book.role),
+                "action_type": "CLOSE",
+                "vintage_id": vid,
+                "qty": -float(l["n"]),
+                "trade_price": float(l["mid"]),
+                "notional": abs(float(l["n"])) * float(l["mid"]) * self.m_opt,
+                "multiplier": self.m_opt,
+                "strike": float(l["strike"]),
+                "cp": l.get("cp"),
+                "expiry": str(l.get("expiry") or book.expiry)[:10],
+            }
+            for l in marked
+            if abs(float(l["n"])) > 1e-12
+        ]
+        return close_cost, pnl, trades
 
     def run(self) -> Dict[str, Any]:
-        opt, spot, _fut, _cfg = load_option_panel(self.universe)
+        opt, spot, _fut, _cfg, opt_mtm = load_option_panel(self.universe)
         by_day = opt_by_day(opt)
+        by_day_mtm = (
+            opt_by_day(opt_mtm) if opt_mtm is not None and not opt_mtm.empty else by_day
+        )
         dates = sorted(by_day.keys())
         if self.start_date:
             dates = [d for d in dates if d >= self.start_date]
@@ -619,10 +695,13 @@ class HomBacktestEngine:
 
         for i, d in enumerate(dates):
             day_opts = by_day[d]
+            day_mtm = by_day_mtm.get(d, day_opts)
             spot_px = float(spot.loc[d]) if d in spot.index and pd.notna(spot.loc[d]) else None
             prev_nav = nav
+            prev_seeds = self._prev_seeds(books)
+            day_trades: List[Dict[str, Any]] = []
 
-            # Force close books near exit_expiry (paired vintages share exit_expiry).
+            # Force close books near exit_expiry (ladder front/deferred have distinct ids).
             close_vids = set()
             for book in books:
                 exit_exp = book.exit_expiry or book.expiry
@@ -636,11 +715,12 @@ class HomBacktestEngine:
                 vid = book.vintage_id or f"{book.open_date}_{book.expiry}"
                 must_close = vid in close_vids
                 if must_close:
-                    close_cost_i, pnl_i = self._realize_close(
-                        book, day_opts, d, dates, spot_px, scatter
+                    close_cost_i, pnl_i, trades_i = self._realize_close(
+                        book, day_mtm, d, dates, spot_px, scatter
                     )
                     close_cost += close_cost_i
                     realized_pnl += pnl_i
+                    day_trades.extend(trades_i)
                 else:
                     still.append(book)
             books = still
@@ -669,26 +749,24 @@ class HomBacktestEngine:
                     for book in list(books):
                         if not book.role.startswith("SHORT_KURT"):
                             continue
-                        mtm, marked = mark_legs(book.legs, day_opts, self.m_opt)
-                        trade_notional = sum(
-                            abs(float(l["n"])) * float(l["mid"]) * self.m_opt for l in marked
+                        close_cost_i, pnl_i, trades_i = self._realize_close(
+                            book, day_mtm, d, dates, spot_px, scatter
                         )
-                        open_cost += option_trade_cost(
-                            trade_notional, self.option_fee_pct, self.option_slippage_pct
-                        )
-                        nav += mtm - book.open_value
+                        close_cost += close_cost_i
+                        realized_pnl += pnl_i
+                        nav += pnl_i - close_cost_i
+                        day_trades.extend(trades_i)
                         books.remove(book)
                 else:
                     # Periodic: close remaining before reopen
                     for book in list(books):
-                        mtm, marked = mark_legs(book.legs, day_opts, self.m_opt)
-                        trade_notional = sum(
-                            abs(float(l["n"])) * float(l["mid"]) * self.m_opt for l in marked
+                        close_cost_i, pnl_i, trades_i = self._realize_close(
+                            book, day_mtm, d, dates, spot_px, scatter
                         )
-                        open_cost += option_trade_cost(
-                            trade_notional, self.option_fee_pct, self.option_slippage_pct
-                        )
-                        nav += mtm - book.open_value
+                        close_cost += close_cost_i
+                        realized_pnl += pnl_i
+                        nav += pnl_i - close_cost_i
+                        day_trades.extend(trades_i)
                         books.remove(book)
 
                 vnav = self._vintage_nav(nav)
@@ -765,41 +843,25 @@ class HomBacktestEngine:
                         }
                     )
                     vid = book.vintage_id or f"{book.open_date}_{book.expiry}"
-                    self._append_ledger_day(
-                        d,
-                        book.legs,
-                        spot_px or book.forward0,
-                        trades=[
+                    day_trades.extend(
+                        [
                             {
                                 "ticker": str(l.get("wind_code")),
-                                "asset_type": "option",
-                                "leg_role": book.role,
+                                "asset_type": "OPTION",
+                                "leg_role": str(l.get("leg_role") or book.role),
                                 "action_type": "OPEN",
                                 "vintage_id": vid,
                                 "qty": float(l["n"]),
                                 "trade_price": float(l["mid"]),
                                 "notional": abs(float(l["n"])) * float(l["mid"]) * self.m_opt,
                                 "multiplier": self.m_opt,
+                                "strike": float(l["strike"]),
+                                "cp": l.get("cp"),
+                                "expiry": str(l.get("expiry") or book.expiry)[:10],
                             }
                             for l in book.legs
                             if abs(float(l["n"])) > 1e-12
-                        ],
-                        positions=[
-                            {
-                                "ticker": str(l.get("wind_code")),
-                                "asset_type": "option",
-                                "leg_role": book.role,
-                                "multiplier": self.m_opt,
-                                "close_price": float(l["mid"]),
-                                "curr_pos": float(l["n"]),
-                                "strike": float(l["strike"]),
-                                "cp": l["cp"],
-                                "expiry": book.expiry,
-                                "spot": spot_px or book.forward0,
-                            }
-                            for l in book.legs
-                        ],
-                        gross_pnl=0.0,
+                        ]
                     )
                     books.append(book)
                     opened_today = True
@@ -814,7 +876,7 @@ class HomBacktestEngine:
             mtm_pnl = 0.0
             live_legs: List[Dict[str, Any]] = []
             for book in books:
-                mtm, marked = mark_legs(book.legs, day_opts, self.m_opt)
+                mtm, marked = mark_legs(book.legs, day_mtm, self.m_opt, spot_px)
                 mtm_pnl += mtm - book.open_value
                 # Reset open_value mark-to-market so next day incremental
                 book.open_value = mtm
@@ -824,6 +886,19 @@ class HomBacktestEngine:
             nav_eod = nav + mtm_pnl
             # Fold MTM into nav for continuous path
             nav = nav_eod
+
+            if prev_seeds or day_trades or books:
+                self._ledger_days.append(
+                    {
+                        "trade_date": d,
+                        "spot": spot_px,
+                        "prev": prev_seeds,
+                        "trades": day_trades,
+                        "marks": self._eod_marks(books),
+                        "mark_futures": False,
+                        "gross_pnl": realized_pnl + mtm_pnl,
+                    }
+                )
 
             daily_ret = (nav / prev_nav - 1.0) if prev_nav > 0 else 0.0
             peak_so_far = max((r["nav"] for r in rows), default=nav)
@@ -854,47 +929,78 @@ class HomBacktestEngine:
             max_n_books=max_n_books,
         )
 
-    def _append_ledger_day(
-        self,
-        d: str,
-        legs: Sequence[Dict[str, Any]],
-        spot: float,
-        *,
-        trades: List[Dict[str, Any]],
-        positions: List[Dict[str, Any]],
-        gross_pnl: float,
-    ) -> None:
-        # Compact seed compatible with build_position_ledger expectations used by Vol RV.
-        # Vol RV uses a richer day seed; we store a simplified form that aggregator can still use
-        # if shaped correctly. Prefer storing trades/positions in Vol-RV-like structure.
-        from engine.csi300_vol_rv_strategy import LegPos  # noqa: F401 — type only
-
-        self._ledger_days.append(
-            {
-                "trade_date": d,
-                "spot": spot,
-                "gross_pnl": gross_pnl,
-                "positions": [
+    def _prev_seeds(self, books: Sequence[OpenBook]) -> List[Dict[str, Any]]:
+        rows: List[Dict[str, Any]] = []
+        for book in books:
+            for leg in book.legs:
+                rows.append(
                     {
-                        "ticker": p.get("ticker"),
-                        "asset_type": "option",
-                        "leg_role": p.get("leg_role"),
-                        "multiplier": p.get("multiplier", self.m_opt),
-                        "close_price": p.get("close_price"),
-                        "qty": p.get("curr_pos"),
-                        "strike": p.get("strike"),
-                        "cp": p.get("cp"),
-                        "expiry": p.get("expiry"),
-                        "delta": None,
-                        "gamma": None,
-                        "vega": None,
-                        "theta": None,
+                        "ticker": str(leg.get("wind_code")),
+                        "asset_type": "OPTION",
+                        "leg_role": str(leg.get("leg_role") or book.role),
+                        "multiplier": self.m_opt,
+                        "qty": float(leg.get("n") or 0.0),
+                        "close": float(leg.get("mid") or 0.0),
+                        "strike": float(leg.get("strike") or 0.0),
+                        "cp": leg.get("cp"),
+                        "expiry": str(leg.get("expiry") or book.expiry)[:10],
                     }
-                    for p in positions
-                ],
-                "trades": trades,
+                )
+        return rows
+
+    def _eod_marks(self, books: Sequence[OpenBook]) -> Dict[str, Dict[str, Any]]:
+        acc: Dict[str, Dict[str, float]] = {}
+        meta: Dict[str, Dict[str, Any]] = {}
+        for book in books:
+            for leg in book.legs:
+                ticker = str(leg.get("wind_code") or "")
+                if not ticker:
+                    continue
+                slot = acc.setdefault(
+                    ticker,
+                    {
+                        "qty": 0.0,
+                        "delta": 0.0,
+                        "gamma": 0.0,
+                        "vega": 0.0,
+                        "theta": 0.0,
+                        "fwd_w": 0.0,
+                        "close": float(leg.get("mid") or 0.0),
+                    },
+                )
+                n = float(leg.get("n") or 0.0)
+                slot["qty"] += n
+                slot["delta"] += n * _finite(leg.get("delta"), 0.0)
+                slot["gamma"] += n * _finite(leg.get("gamma"), 0.0)
+                slot["vega"] += n * _finite(leg.get("vega"), 0.0)
+                slot["theta"] += n * _finite(leg.get("theta"), 0.0)
+                F = _finite(leg.get("forward"), float("nan"))
+                if math.isfinite(F) and F > 0:
+                    slot["fwd_w"] += abs(n) * F
+                slot["close"] = float(leg.get("mid") or 0.0)
+                meta[ticker] = {
+                    "strike": leg.get("strike"),
+                    "cp": leg.get("cp"),
+                    "expiry": str(leg.get("expiry") or book.expiry)[:10],
+                }
+        marks: Dict[str, Dict[str, Any]] = {}
+        for ticker, slot in acc.items():
+            q = slot["qty"]
+            scale = (1.0 / q) if abs(q) > 1e-12 else 0.0
+            abs_q = abs(q)
+            fwd = (slot["fwd_w"] / abs_q) if abs_q > 1e-12 else float("nan")
+            marks[ticker] = {
+                "close": slot["close"],
+                "delta": slot["delta"] * scale,
+                "gamma": slot["gamma"] * scale,
+                "vega": slot["vega"] * scale,
+                "theta": slot["theta"] * scale,
+                "forward": float(fwd) if math.isfinite(fwd) and fwd > 0 else None,
+                "asset_type": "OPTION",
+                "multiplier": self.m_opt,
+                **meta.get(ticker, {}),
             }
-        )
+        return marks
 
     def _pack(
         self,
@@ -991,8 +1097,8 @@ class HomBacktestEngine:
         for pt in implied_vs_realized:
             s = scatter_by_d.get(pt["d"])
             if s:
-                # realized moment proxy from theo formula inverted is heavy; use actual/units scale
-                pt["realized"] = round(float(s["actual"]) / max(self.m_opt, 1.0), 6)
+                rm = s.get("realized_moment")
+                pt["realized"] = None if rm is None else round(float(rm), 6)
                 pt["spread_cum"] = s.get("cum_spread")
 
         summary = {
@@ -1098,87 +1204,24 @@ class HomBacktestEngine:
     def _ledger_payload(self) -> Dict[str, Any]:
         if not self._ledger_days:
             return {"ledger": {"available": False, "start": None, "end": None, "n_rows": 0}}
-        # Convert simplified seeds into aggregator-compatible day dicts.
-        # build_position_ledger expects Vol RV shaped days; if incompatible, return empty gracefully.
-        try:
-            # Adapt to a minimal compatible shape used in tests: skip if schema mismatch.
-            adapted = []
-            for day in self._ledger_days:
-                adapted.append(
-                    {
-                        "trade_date": day["trade_date"],
-                        "spot": day.get("spot"),
-                        "gross_pnl": day.get("gross_pnl", 0.0),
-                        "option_marks": [
-                            {
-                                "wind_code": t.get("ticker"),
-                                "leg_role": t.get("leg_role"),
-                                "multiplier": t.get("multiplier", self.m_opt),
-                                "mid": t.get("trade_price"),
-                                "n": t.get("qty"),
-                                "strike": None,
-                                "cp": None,
-                                "expiry": None,
-                            }
-                            for t in day.get("trades") or []
-                        ],
-                        "trades": day.get("trades") or [],
-                        "positions": day.get("positions") or [],
-                    }
-                )
-            # Prefer returning raw position list for API ledger path used by Vol RV store.
-            # The store extracts position_pnl_ledger if present.
-            ledger_rows = []
-            blotter_rows = []
-            for day in self._ledger_days:
-                for p in day.get("positions") or []:
-                    ledger_rows.append(
-                        {
-                            "trade_date": day["trade_date"],
-                            "ticker": p.get("ticker"),
-                            "asset_type": "option",
-                            "leg_role": p.get("leg_role"),
-                            "multiplier": p.get("multiplier", self.m_opt),
-                            "prev_close": None,
-                            "close_price": p.get("close_price"),
-                            "prev_pos": 0.0,
-                            "trade_qty": p.get("curr_pos"),
-                            "avg_trade_price": p.get("close_price"),
-                            "curr_pos": p.get("curr_pos"),
-                            "holding_pnl": 0.0,
-                            "trading_pnl": 0.0,
-                            "total_pnl": 0.0,
-                            "eod_notional": abs(float(p.get("curr_pos") or 0))
-                            * float(p.get("close_price") or 0)
-                            * float(p.get("multiplier") or self.m_opt),
-                            "eod_delta": None,
-                            "eod_gamma": None,
-                            "eod_vega": None,
-                            "eod_theta": None,
-                            "strike": p.get("strike"),
-                            "cp": p.get("cp"),
-                            "expiry": p.get("expiry"),
-                            "spot": day.get("spot"),
-                        }
-                    )
-                for t in day.get("trades") or []:
-                    blotter_rows.append(
-                        {
-                            "trade_date": day["trade_date"],
-                            **t,
-                        }
-                    )
-            dates = sorted({r["trade_date"] for r in ledger_rows})
-            return {
-                "position_pnl_ledger": ledger_rows,
-                "trade_blotter": blotter_rows,
-                "ledger": {
-                    "available": bool(ledger_rows),
-                    "start": dates[0] if dates else None,
-                    "end": dates[-1] if dates else None,
-                    "n_rows": len(ledger_rows),
-                    "max_abs_gap": 0.0,
-                },
-            }
-        except Exception:
-            return {"ledger": {"available": False, "start": None, "end": None, "n_rows": 0}}
+        ledger_df, blotter_df = build_position_ledger(self._ledger_days)
+        by_day = portfolio_pnl_by_day(ledger_df)
+        gap = 0.0
+        for day in self._ledger_days:
+            gross = day.get("gross_pnl")
+            if gross is None:
+                continue
+            got = by_day.get(str(day["trade_date"])[:10], 0.0)
+            gap = max(gap, abs(got - float(gross)))
+        dates = [str(d) for d in ledger_df["trade_date"].tolist()] if not ledger_df.empty else []
+        return {
+            "position_pnl_ledger": _frame_records(ledger_df),
+            "trade_blotter": _frame_records(blotter_df),
+            "ledger": {
+                "available": not ledger_df.empty,
+                "start": dates[0] if dates else None,
+                "end": dates[-1] if dates else None,
+                "n_rows": int(len(ledger_df)),
+                "max_abs_gap": gap,
+            },
+        }

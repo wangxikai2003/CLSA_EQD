@@ -89,7 +89,7 @@ def _ensure_hom(
         normalize_universe,
         run_hom,
     )
-    from engine.hom.strategies import resolve_depth_and_risk
+    from engine.hom.strategies import resolve_depth_and_risk, resolve_min_mid_tick
 
     if strategy_id not in STRATEGY_IDS:
         raise HTTPException(404, f"unknown HOM strategy {strategy_id}")
@@ -127,6 +127,7 @@ def _ensure_hom(
         n_roll=int(n_roll),
         option_fee_pct=float(option_fee_pct),
         option_slippage_pct=float(option_slippage_pct),
+        min_mid_tick=resolve_min_mid_tick(uni, strategy_id, preset, None),
     )
     mem_key = (
         strategy_id,
@@ -845,8 +846,8 @@ def list_strategies():
             "defaults": {
                 **hom_defaults,
                 "preset": "sym",
-                "min_moneyness": 0.90,
-                "max_moneyness": 1.10,
+                "min_moneyness": 0.85,
+                "max_moneyness": 1.15,
             },
         },
         {

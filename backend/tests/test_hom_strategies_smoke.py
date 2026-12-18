@@ -19,7 +19,7 @@ needs_vol_db = pytest.mark.skipif(
 )
 
 from engine.hom import STRATEGY_IDS, hom_cache_sig, run_hom
-from engine.hom.strategies import KURT_PRESETS, normalize_preset
+from engine.hom.strategies import KURT_PRESETS, normalize_preset, resolve_depth_and_risk, resolve_min_mid_tick
 from engine.hom.universe import HOM_UNIVERSES, normalize_universe
 
 
@@ -58,6 +58,47 @@ def test_kurt_presets_and_cache_sig():
     )
     assert a == b and a.startswith("hom|qis_long_skew|")
     assert "invoverlapping" in a and "rbdaily" in a
+    assert "mathv2" in a
+    fee = hom_cache_sig(
+        "qis_long_skew",
+        universe="300",
+        rebalance="daily",
+        preset="default",
+        put_lev_cap=15,
+        stress_cap=5,
+        shock_pct=0.2,
+        min_moneyness=0.85,
+        max_moneyness=1.15,
+        inventory_mode="overlapping",
+        option_fee_pct=0.001,
+    )
+    slip = hom_cache_sig(
+        "qis_long_skew",
+        universe="300",
+        rebalance="daily",
+        preset="default",
+        put_lev_cap=15,
+        stress_cap=5,
+        shock_pct=0.2,
+        min_moneyness=0.85,
+        max_moneyness=1.15,
+        inventory_mode="overlapping",
+        option_slippage_pct=0.001,
+    )
+    assert fee != a and slip != a and fee != slip
+
+
+def test_kurt_corr_default_wings_and_ticks():
+    wings = resolve_depth_and_risk("qis_kurt_corr_var_rv", "sym")
+    assert wings["min_moneyness"] == 0.85
+    assert wings["max_moneyness"] == 1.15
+    assert HOM_UNIVERSES["300"]["tick_size"] == 0.2
+    assert HOM_UNIVERSES["AU"]["tick_size"] == 0.02
+    assert HOM_UNIVERSES["SC"]["tick_size"] == 0.05
+    assert resolve_min_mid_tick("300", "qis_long_skew", "default") == pytest.approx(0.4)
+    assert resolve_min_mid_tick("AU", "qis_long_skew", "default") == pytest.approx(0.04)
+    assert resolve_min_mid_tick("SC", "qis_short_kurtosis", "S2") == pytest.approx(0.2)
+    assert resolve_min_mid_tick("AU", "qis_long_skew", "default", 0.2) == pytest.approx(0.2)
 
 
 @needs_vol_db
@@ -93,6 +134,20 @@ def test_hom_smoke_csi300(strategy_id: str, universe: str):
     assert "replication_scatter" in hom
     assert "strip_weights" in hom
     assert "risk_utilization" in hom
+    assert "mathv2" in str(payload["params"].get("signal_mode") or "")
+    ledger = payload.get("position_pnl_ledger") or []
+    blotter = payload.get("trade_blotter") or []
+    assert ledger, "daily HOM ledger should have holding rows"
+    hold_days = {str(r.get("trade_date"))[:10] for r in ledger}
+    assert len(hold_days) >= 5
+    holding = [abs(float(r.get("holding_pnl") or 0.0)) for r in ledger]
+    assert any(x > 0 for x in holding)
+    assert any(str(t.get("action_type")) == "CLOSE" for t in blotter)
+    ivr = hom.get("implied_vs_realized") or []
+    realized_vals = [p.get("realized") for p in ivr if p.get("realized") is not None]
+    # Chart 2 realized is a standardized moment, not actual/m_opt PnL.
+    if realized_vals:
+        assert all(math.isfinite(float(x)) for x in realized_vals)
 
 
 @needs_vol_db
@@ -135,3 +190,36 @@ def test_hom_long_skew_other_universes(universe: str):
         v = m.get(k)
         if v is not None:
             assert isinstance(v, (int, float)) and math.isfinite(float(v))
+
+
+@needs_vol_db
+def test_hom_kurt_ts_ladder_deferred_survives_front_roll():
+    payload = run_hom(
+        "qis_kurt_term_structure",
+        universe="300",
+        rebalance="weekly",
+        inventory_mode="ladder",
+        preset="2M",
+        start_date="2023-01-01",
+        end_date="2023-06-30",
+        initial_nav=100_000_000.0,
+    )
+    blotter = payload.get("trade_blotter") or []
+    assert any(str(t.get("action_type")) == "CLOSE" for t in blotter)
+    vids = {str(t.get("vintage_id") or "") for t in blotter}
+    assert any(v.endswith("_FRONT") for v in vids)
+    assert any(v.endswith("_DEF") for v in vids)
+    scatter = ((payload.get("hom") or {}).get("replication_scatter") or {}).get("points") or []
+    roles = {str(p.get("role") or "") for p in scatter}
+    assert "SHORT_KURT_FRONT" in roles
+    assert "LONG_KURT_DEF" in roles
+    # Deferred closes should not all share the front vintage stamp.
+    def_closes = [
+        t for t in blotter
+        if str(t.get("action_type")) == "CLOSE" and str(t.get("vintage_id") or "").endswith("_DEF")
+    ]
+    front_closes = [
+        t for t in blotter
+        if str(t.get("action_type")) == "CLOSE" and str(t.get("vintage_id") or "").endswith("_FRONT")
+    ]
+    assert front_closes and def_closes

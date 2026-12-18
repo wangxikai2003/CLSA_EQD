@@ -84,6 +84,13 @@ class HigherOrderMomentReplicator:
             return np.zeros_like(raw), 0.0
         return raw * tu, tu
 
+    @staticmethod
+    def _horizon(strip: FilteredStrip, ivar: float) -> Tuple[float, float, float]:
+        T = max(float(strip.ttm), 1e-8)
+        disc = math.exp(float(strip.r) * T)
+        vt = max(float(ivar) * T, 1e-16)
+        return T, disc, vt
+
     @classmethod
     def replicate_skew(
         cls,
@@ -91,10 +98,18 @@ class HigherOrderMomentReplicator:
         target_units: float,
     ) -> ReplicationResult:
         raw = cls.skew_raw_weights(strip)
-        n_i, scale = cls.normalize_to_units(raw, float(target_units))
         ivar = cls.implied_variance(strip)
-        prem_unit = float(np.sum(raw * strip.quotes))
-        iskew = prem_unit / max(ivar ** 1.5, 1e-12)
+        _T, disc, vt = cls._horizon(strip, ivar)
+        iskew = (disc * float(np.sum(raw * strip.quotes))) / max(vt ** 1.5, 1e-12)
+        tu = float(target_units)
+        if not math.isfinite(tu) or abs(tu) < 1e-16:
+            scale = 0.0
+            n_i = np.zeros_like(raw)
+        else:
+            scale = tu / max(vt ** 1.5, 1e-12)
+            if not math.isfinite(scale):
+                scale = 0.0
+            n_i = raw * scale
         premium = float(np.sum(n_i * strip.quotes))
         return ReplicationResult(
             n_i=n_i,
@@ -102,7 +117,7 @@ class HigherOrderMomentReplicator:
             iskew=float(iskew),
             ikurt=float("nan"),
             raw_sum=float(np.sum(np.abs(raw))),
-            scale=scale,
+            scale=float(scale),
             premium=premium,
         )
 
@@ -114,10 +129,18 @@ class HigherOrderMomentReplicator:
     ) -> ReplicationResult:
         """``target_units > 0`` → short kurtosis strip (raw formula already short-wing)."""
         raw = cls.kurt_raw_weights(strip)
-        n_i, scale = cls.normalize_to_units(raw, float(target_units))
         ivar = cls.implied_variance(strip)
-        prem_unit = float(np.sum(raw * strip.quotes))
-        ikurt = abs(prem_unit) / max(ivar ** 2, 1e-12)
+        _T, disc, vt = cls._horizon(strip, ivar)
+        ikurt = abs(disc * float(np.sum(raw * strip.quotes))) / max(vt ** 2.0, 1e-12)
+        tu = float(target_units)
+        if not math.isfinite(tu) or abs(tu) < 1e-16:
+            scale = 0.0
+            n_i = np.zeros_like(raw)
+        else:
+            scale = tu / max(vt ** 2.0, 1e-12)
+            if not math.isfinite(scale):
+                scale = 0.0
+            n_i = raw * scale
         premium = float(np.sum(n_i * strip.quotes))
         return ReplicationResult(
             n_i=n_i,
@@ -125,7 +148,7 @@ class HigherOrderMomentReplicator:
             iskew=float("nan"),
             ikurt=float(ikurt),
             raw_sum=float(np.sum(np.abs(raw))),
-            scale=scale,
+            scale=float(scale),
             premium=premium,
         )
 

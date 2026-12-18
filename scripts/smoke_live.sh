@@ -105,6 +105,28 @@ if got != exp:
 print(f"OK  csi300_vol_rv balanced u={exp}")
 PY
 done
+# HOM catalog defaults + one Long Skew backtest (cached or live).
+curl_ok "/api/v1/qis/strategies"
+python3 - <<'PY'
+import json, sys
+data = json.loads(open("/tmp/clsa_smoke_body").read())
+by_id = {s.get("id"): s for s in data.get("strategies") or []}
+if "qis_long_skew" not in by_id:
+    sys.exit(f"qis_long_skew missing from strategies: {sorted(by_id)}")
+kc = by_id.get("qis_kurt_corr_var_rv") or {}
+defaults = kc.get("defaults") or {}
+if float(defaults.get("min_moneyness") or 0) != 0.85 or float(defaults.get("max_moneyness") or 0) != 1.15:
+    sys.exit(f"kurt-corr default wings={defaults.get('min_moneyness')}-{defaults.get('max_moneyness')}")
+print("OK  HOM catalog qis_long_skew + kurt-corr 0.85-1.15")
+PY
+curl_ok "/api/v1/qis/backtest/qis_long_skew?universe=300"
+python3 - <<'PY'
+import json, sys
+data = json.loads(open("/tmp/clsa_smoke_body").read())
+if data.get("strategy_id") != "qis_long_skew":
+    sys.exit(f"hom strategy_id={data.get('strategy_id')!r}")
+print("OK  qis_long_skew universe=300")
+PY
 # Catalog only — full basket backtest may cold-run multiple calendar legs.
 curl_ok "/api/v1/qis/strategies"
 python3 - <<'PY'

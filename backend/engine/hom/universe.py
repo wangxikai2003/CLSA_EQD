@@ -7,8 +7,17 @@ from engine.csi300_vol_rv_strategy import VOL_RV_UNIVERSES, normalize_universe a
 
 HOM_UNIVERSE_KEYS = ("300", "50", "1000", "AU", "SC")
 
+_HOM_TICK_SIZE = {
+    "300": 0.2,
+    "50": 0.2,
+    "1000": 0.2,
+    "AU": 0.02,
+    "SC": 0.05,
+}
+
 HOM_UNIVERSES: Dict[str, Dict[str, Any]] = {
-    k: dict(VOL_RV_UNIVERSES[k]) for k in HOM_UNIVERSE_KEYS
+    k: {**dict(VOL_RV_UNIVERSES[k]), "tick_size": float(_HOM_TICK_SIZE[k])}
+    for k in HOM_UNIVERSE_KEYS
 }
 
 STRATEGY_IDS = (

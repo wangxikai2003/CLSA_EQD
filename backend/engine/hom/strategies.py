@@ -9,6 +9,7 @@ from engine.hom.universe import (
     normalize_inventory_mode,
     normalize_rebalance,
     normalize_universe,
+    universe_cfg,
 )
 
 # Short Kurtosis presets
@@ -115,8 +116,7 @@ def resolve_depth_and_risk(
         out.update({k: p[k] for k in ("min_moneyness", "max_moneyness", "put_lev_cap", "stress_cap", "sigma_k")})
         out["preset"] = normalize_preset(preset, strategy_id)
     elif strategy_id == "qis_kurt_corr_var_rv":
-        # Default tighter depth for relative value; use S2-like wings
-        out.update({"min_moneyness": 0.90, "max_moneyness": 1.10, "put_lev_cap": 15.0, "stress_cap": 5.0})
+        out.update({"min_moneyness": 0.85, "max_moneyness": 1.15, "put_lev_cap": 15.0, "stress_cap": 5.0})
         cp = normalize_preset(corridor_preset or preset, strategy_id)
         band = CORRIDOR_PRESETS[cp]
         out["corridor_lo"] = band["lo"]
@@ -144,6 +144,23 @@ def resolve_depth_and_risk(
     return out
 
 
+def resolve_min_mid_tick(
+    universe: str,
+    strategy_id: str,
+    preset: str,
+    min_mid_tick: Optional[float] = None,
+) -> float:
+    """Default 2 ticks (S1 / Long Skew / Kurt TS / Kurt-Corr); S2/S3 use 4 ticks."""
+    if min_mid_tick is not None:
+        return float(min_mid_tick)
+    tick = float(universe_cfg(universe).get("tick_size") or 0.2)
+    if strategy_id == "qis_short_kurtosis":
+        p = normalize_preset(preset, strategy_id)
+        if p in ("S2", "S3"):
+            return 4.0 * tick
+    return 2.0 * tick
+
+
 def hom_cache_sig(
     strategy_id: str,
     *,
@@ -161,6 +178,7 @@ def hom_cache_sig(
     vintage_frac: Optional[float] = None,
     option_fee_pct: float = 0.0,
     option_slippage_pct: float = 0.0,
+    min_mid_tick: float = 0.2,
 ) -> str:
     u = normalize_universe(universe)
     rb = normalize_rebalance(rebalance)
@@ -171,12 +189,13 @@ def hom_cache_sig(
     vf = "auto" if vintage_frac is None else f"{float(vintage_frac):.4f}"
     of = round(float(option_fee_pct), 6)
     os_ = round(float(option_slippage_pct), 6)
+    mt = round(float(min_mid_tick), 6)
     return (
         f"hom|{strategy_id}|u{u}|rb{rb}|p{preset}|"
         f"m{min_moneyness:.2f}-{max_moneyness:.2f}|"
         f"L{put_lev_cap:.1f}|S{stress_cap:.1f}|sh{sp:.2f}|"
         f"inv{inv}|def{deferred_tenor}|nr{int(n_roll)}|vf{vf}|"
-        f"of{of:g}|os{os_:g}"
+        f"of{of:g}|os{os_:g}|mt{mt:g}|mathv2"
     )
 
 
@@ -208,7 +227,7 @@ def run_hom(
     max_moneyness: Optional[float] = None,
     depth_mode: str = "moneyness",
     sigma_k: Optional[float] = None,
-    min_mid_tick: float = 0.2,
+    min_mid_tick: Optional[float] = None,
     put_lev_cap: Optional[float] = None,
     stress_cap: Optional[float] = None,
     shock_pct: Optional[float] = None,
@@ -236,6 +255,7 @@ def run_hom(
         corridor_preset=corridor_preset,
     )
     def_tenor = deferred_tenor or resolved.get("deferred_tenor") or "2M"
+    tick_floor = resolve_min_mid_tick(universe, strategy_id, preset, min_mid_tick)
     if strategy_id == "qis_kurt_term_structure":
         # Map 2M/3M to deferred DTE window preference (still within [40,95])
         if str(def_tenor).upper() == "3M":
@@ -259,6 +279,9 @@ def run_hom(
         deferred_tenor=str(def_tenor),
         n_roll=n_roll,
         vintage_frac=vintage_frac,
+        option_fee_pct=option_fee_pct,
+        option_slippage_pct=option_slippage_pct,
+        min_mid_tick=tick_floor,
     )
 
     eng = HomBacktestEngine(
@@ -275,7 +298,7 @@ def run_hom(
         max_moneyness=float(resolved["max_moneyness"]),
         depth_mode=depth_mode,
         sigma_k=float(sigma_k if sigma_k is not None else resolved.get("sigma_k", 2.5)),
-        min_mid_tick=min_mid_tick,
+        min_mid_tick=tick_floor,
         put_lev_cap=float(resolved["put_lev_cap"]),
         stress_cap=float(resolved["stress_cap"]),
         shock_pct=float(resolved["shock_pct"]),
