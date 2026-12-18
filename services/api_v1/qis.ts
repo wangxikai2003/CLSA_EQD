@@ -75,9 +75,9 @@ export const VOL_RV_STYLE_PRESETS: Record<
 };
 /** Standalone OTM4 Calls Balanced book (tighter L than ATM Balanced). */
 export const VOL_RV_OTM4_BALANCED_LEVERAGE = {
-  lambda_tilt: 0.5,
-  l_min: 0.2,
-  l_max: 0.6,
+  lambda_tilt: 0.3,
+  l_min: 0.1,
+  l_max: 0.4,
 } as const;
 export type QisHomUniverse = '300' | '50' | '1000' | 'AU' | 'SC';
 export type QisHomStrategyId =

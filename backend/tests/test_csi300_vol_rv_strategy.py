@@ -87,8 +87,8 @@ def test_otm4_catalog_strategy_id_helpers():
     assert vol_rv_cache_strategy_id(STRATEGY_ID_OTM4) == STRATEGY_ID
     assert vol_rv_cache_strategy_id(STRATEGY_ID) == STRATEGY_ID
     assert vol_rv_leverage_defaults("balanced", "atm") == (1.0, 0.5, 2.5)
-    assert vol_rv_leverage_defaults("balanced", "otm4") == (0.5, 0.2, 0.6)
-    assert vol_rv_leverage_defaults("balanced", None, STRATEGY_ID_OTM4) == (0.5, 0.2, 0.6)
+    assert vol_rv_leverage_defaults("balanced", "otm4") == (0.3, 0.1, 0.4)
+    assert vol_rv_leverage_defaults("balanced", None, STRATEGY_ID_OTM4) == (0.3, 0.1, 0.4)
     assert vol_rv_leverage_defaults("carry", "otm4") == (0.5, 0.25, 1.25)
 
 

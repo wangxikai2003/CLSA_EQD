@@ -26,7 +26,7 @@ DEFAULT_TARGET_VOL = 0.10
 DEFAULT_CVAR_ALPHA = 0.05
 DEFAULT_LOOKBACK = 63
 DEFAULT_REBALANCE = 21
-# Default Basket: CSI300/1000 OTM4 (λ=0.5 L∈[0.2,0.6]) + AU/SC ATM Balanced.
+# Default Basket: CSI300/1000 OTM4 (λ=0.3 L∈[0.1,0.4]) + AU/SC ATM Balanced.
 DEFAULT_MEMBERS = (
     "vrv4:300:balanced",
     "vrv4:1000:balanced",

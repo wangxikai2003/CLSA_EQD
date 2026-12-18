@@ -116,9 +116,9 @@ STYLE_PRESETS: Dict[str, Dict[str, Any]] = {
     },
 }
 # Standalone OTM4 Calls book: tighter leverage than ATM Balanced.
-OTM4_DEFAULT_LAMBDA = 0.5
-OTM4_DEFAULT_L_MIN = 0.2
-OTM4_DEFAULT_L_MAX = 0.6
+OTM4_DEFAULT_LAMBDA = 0.3
+OTM4_DEFAULT_L_MIN = 0.1
+OTM4_DEFAULT_L_MAX = 0.4
 
 
 def vol_rv_leverage_defaults(
@@ -128,7 +128,7 @@ def vol_rv_leverage_defaults(
 ) -> Tuple[float, float, float]:
     """λ / Lmin / Lmax when the caller omits overrides.
 
-    OTM4 catalog (and sk=otm4 + balanced) uses 0.5 / 0.2 / 0.6; ATM keeps STYLE_PRESETS.
+    OTM4 catalog (and sk=otm4 + balanced) uses 0.3 / 0.1 / 0.4; ATM keeps STYLE_PRESETS.
     """
     t = normalize_tilt(tilt)
     sk = normalize_short_strike_mode(short_strike_mode)
