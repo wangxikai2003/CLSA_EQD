@@ -12,6 +12,7 @@ from engine.qis_basket import (
     CARRY_MEMBER_ID,
     DEFAULT_MEMBERS,
     align_member_navs,
+    basket_cache_sig,
     build_basket_returns,
     estimate_weights,
     member_id,
@@ -21,6 +22,7 @@ from engine.qis_basket import (
     parse_member_id,
     parse_members,
     scale_to_target,
+    vol_rv_member_signal_mode,
     vrv_member_id,
     vrv4_member_id,
 )
@@ -163,3 +165,47 @@ def test_align_member_navs_handles_interleaved_calendars():
     eq_only = [d for d in rets.index if d in eq.index and d not in au.index]
     assert eq_only
     assert abs(float(rets.loc[eq_only[0], "au"])) < 1e-12
+
+
+def test_default_basket_cache_sig_tracks_otm4_leverage_defaults(monkeypatch):
+    """Basket cache must miss when OTM4 member λ/L defaults change."""
+    sig = basket_cache_sig(
+        "vol_rp",
+        0.10,
+        0.05,
+        63,
+        21,
+        DEFAULT_MEMBERS,
+        "3M-6M",
+        "both",
+        "iv",
+    )
+    otm4_300 = vol_rv_member_signal_mode("300", "balanced", "otm4")
+    otm4_1000 = vol_rv_member_signal_mode("1000", "balanced", "otm4")
+    au = vol_rv_member_signal_mode("AU", "balanced", "atm")
+    assert "L0.30_0.10_0.40" in otm4_300
+    assert "sk_otm4" in otm4_300
+    assert otm4_300 in sig
+    assert otm4_1000 in sig
+    assert "L1.00_0.50_2.50" in au
+    assert au in sig
+    assert "L0.50_0.20_0.60" not in sig
+
+    import engine.csi300_vol_rv_strategy as vrv
+
+    monkeypatch.setattr(vrv, "OTM4_DEFAULT_LAMBDA", 0.5)
+    monkeypatch.setattr(vrv, "OTM4_DEFAULT_L_MIN", 0.2)
+    monkeypatch.setattr(vrv, "OTM4_DEFAULT_L_MAX", 0.6)
+    sig_old = basket_cache_sig(
+        "vol_rp",
+        0.10,
+        0.05,
+        63,
+        21,
+        DEFAULT_MEMBERS,
+        "3M-6M",
+        "both",
+        "iv",
+    )
+    assert sig_old != sig
+    assert "L0.50_0.20_0.60" in sig_old

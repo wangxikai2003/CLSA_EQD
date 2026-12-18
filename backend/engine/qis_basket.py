@@ -169,6 +169,60 @@ def member_label(mid: str) -> str:
     return f"{uni_lab} {BASKET_SIGNAL_LABELS.get(b, b)}"
 
 
+def vol_rv_member_signal_mode(
+    universe: str,
+    tilt: str,
+    short_strike_mode: str,
+) -> str:
+    """Vol RV fingerprint used by Basket member loads and the Basket cache key."""
+    from engine.csi300_vol_rv_strategy import (
+        normalize_short_strike_mode,
+        normalize_tilt,
+        normalize_universe,
+        vol_rv_cache_sig,
+        vol_rv_leverage_defaults,
+    )
+
+    uni = normalize_universe(universe)
+    t = normalize_tilt(tilt)
+    sk = normalize_short_strike_mode(short_strike_mode)
+    lam, lo, hi = vol_rv_leverage_defaults(t, sk)
+    return vol_rv_cache_sig(
+        t,
+        0.15,
+        0.0,
+        "eod_close",
+        lam,
+        lo,
+        hi,
+        uni,
+        None,
+        None,
+        sk,
+        ablation=True,
+        option_fee_pct=0.0,
+        option_slippage_pct=0.0,
+        futures_fee_pct=0.0,
+        futures_slippage_pct=0.0,
+        fix_tc=0.0,
+        use_vol_bump_tc=False,
+    )
+
+
+def member_engine_fingerprint(mid: str) -> str:
+    """Engine fingerprint of one Basket member, so a member default change misses Basket cache."""
+    kind, a, b = parse_member_id(mid)
+    if kind == "vrv":
+        return vol_rv_member_signal_mode(a, b, "atm")
+    if kind == "vrv4":
+        return vol_rv_member_signal_mode(a, b, "otm4")
+    if kind == "carry":
+        from api.v1 import qis_results_store as qrs
+
+        return qrs.cost_sig(2e-4, 0.0023 / 100.0)
+    return f"cal:{b}"
+
+
 def basket_cache_sig(
     method: str,
     target_vol: float,
@@ -181,10 +235,11 @@ def basket_cache_sig(
     spread_mode: str,
 ) -> str:
     mem = "+".join(members)
+    member_fp = "+".join(member_engine_fingerprint(m) for m in members)
     return (
         f"basket|{method}|tv{float(target_vol):.4g}|a{float(cvar_alpha):.4g}"
         f"|lb{int(lookback)}|rb{int(rebalance)}|m={mem}"
-        f"|tp{tenor_pair}|sm{side_mode}|sp{spread_mode}"
+        f"|tp{tenor_pair}|sm{side_mode}|sp{spread_mode}|mf={member_fp}"
     )
 
 
@@ -563,7 +618,6 @@ def load_vol_rv_member_payload(
         normalize_tilt,
         normalize_universe,
         run_csi300_vol_rv,
-        vol_rv_cache_sig,
         vol_rv_leverage_defaults,
     )
 
@@ -577,26 +631,7 @@ def load_vol_rv_member_payload(
     hedger_mode = "eod_close"
     lam, lo, hi = vol_rv_leverage_defaults(t, sk)
     # Match Vol RV UI defaults: ablation on, fees/TC off.
-    sig = vol_rv_cache_sig(
-        t,
-        target_otm_delta,
-        long_delta_threshold,
-        hedger_mode,
-        lam,
-        lo,
-        hi,
-        uni,
-        None,
-        None,
-        sk,
-        ablation=True,
-        option_fee_pct=0.0,
-        option_slippage_pct=0.0,
-        futures_fee_pct=0.0,
-        futures_slippage_pct=0.0,
-        fix_tc=0.0,
-        use_vol_bump_tc=False,
-    )
+    sig = vol_rv_member_signal_mode(uni, t, sk)
     # Prefer rows written by the main Vol RV API (ablation may be present).
     if not refresh:
         hit = qrs.get_cached(
