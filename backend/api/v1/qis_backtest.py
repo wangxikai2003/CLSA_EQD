@@ -296,6 +296,7 @@ def _ensure_vol_rv(
         vol_rv_cache_sig,
         vol_rv_cache_strategy_id,
         vol_rv_forced_short_strike_mode,
+        vol_rv_leverage_defaults,
     )
 
     try:
@@ -305,6 +306,13 @@ def _ensure_vol_rv(
         ss = normalize_short_structure(short_structure)
         forced = vol_rv_forced_short_strike_mode(catalog_strategy_id)
         sk = normalize_short_strike_mode(forced if forced is not None else short_strike_mode)
+        dlam, dlo, dhi = vol_rv_leverage_defaults(t, sk, catalog_strategy_id)
+        if lambda_tilt is None:
+            lambda_tilt = dlam
+        if l_min is None:
+            l_min = dlo
+        if l_max is None:
+            l_max = dhi
     except ValueError as e:
         raise HTTPException(400, str(e)) from e
     cache_tenor = cache_tenor_for(uni)
@@ -961,9 +969,9 @@ def list_strategies():
                     "book_mode": STYLE_PRESETS["balanced"]["book_mode"],
                     "short_structure": "strangle",
                     "short_strike_mode": "otm4",
-                    "lambda_tilt": STYLE_PRESETS["balanced"]["lambda_tilt"],
-                    "l_min": STYLE_PRESETS["balanced"]["l_min"],
-                    "l_max": STYLE_PRESETS["balanced"]["l_max"],
+                    "lambda_tilt": 0.5,
+                    "l_min": 0.2,
+                    "l_max": 0.6,
                 },
             },
             *hom_catalog,
@@ -1008,8 +1016,8 @@ def list_strategies():
                     "rebalance": 21,
                     "universe": "300",
                     "signals": [],
-                    "vol_rv_assets": ["300", "50", "1000"],
-                    "vol_rv_otm4_assets": [],
+                    "vol_rv_assets": ["AU", "SC"],
+                    "vol_rv_otm4_assets": ["300", "1000"],
                     "include_carry": False,
                 },
             },
@@ -2230,12 +2238,24 @@ def download_holdings(
     from engine.csi300_vol_rv_strategy import (
         is_vol_rv_strategy_id as _is_vol_rv_hold,
         vol_rv_forced_short_strike_mode,
+        vol_rv_leverage_defaults,
+        normalize_short_strike_mode,
     )
 
     if _is_vol_rv_hold(strategy_id):
         from engine.csi300_vol_rv_strategy import Csi300VolRvEngine
 
         forced_sk = vol_rv_forced_short_strike_mode(strategy_id)
+        sk_hold = normalize_short_strike_mode(
+            forced_sk if forced_sk is not None else short_strike_mode
+        )
+        dlam, dlo, dhi = vol_rv_leverage_defaults(tilt, sk_hold, strategy_id)
+        if lambda_tilt is None:
+            lambda_tilt = dlam
+        if l_min is None:
+            l_min = dlo
+        if l_max is None:
+            l_max = dhi
         eng = Csi300VolRvEngine(
             initial_nav=_INITIAL_NAV,
             universe=universe,

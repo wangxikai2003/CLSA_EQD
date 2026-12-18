@@ -31,6 +31,7 @@ import {
   QisVolRvTilt,
   QisVolRvUniverse,
   VOL_RV_STYLE_PRESETS,
+  VOL_RV_OTM4_BALANCED_LEVERAGE,
   QisHomUniverse,
   QisHomRebalance,
   QisHomKurtPreset,
@@ -497,7 +498,7 @@ const markerDot = (fill: string) => (props: { cx?: number; cy?: number }) => {
 
 const QisView: React.FC = () => {
   const [strategies, setStrategies] = useState<QisStrategyInfo[]>([]);
-  const [family, setFamily] = useState<FamilyKey>('csi300_vol_rv');
+  const [family, setFamily] = useState<FamilyKey>('csi300_vol_rv_otm4');
   const [universe, setUniverse] = useState<'50' | '300' | '1000'>('300');
   const [tenorPair, setTenorPair] = useState<QisTenorPair>('3M-6M');
   const [sideMode, setSideMode] = useState<QisSideMode>('both');
@@ -512,10 +513,10 @@ const QisView: React.FC = () => {
     VOL_RV_STYLE_PRESETS.balanced.book_mode,
   );
   const [shortStructure, setShortStructure] = useState<QisVolRvShortStructure>('strangle');
-  const [shortStrikeMode, setShortStrikeMode] = useState<QisVolRvShortStrikeMode>('atm');
-  const [lambdaTilt, setLambdaTilt] = useState(VOL_RV_STYLE_PRESETS.balanced.lambda_tilt);
-  const [lMin, setLMin] = useState(VOL_RV_STYLE_PRESETS.balanced.l_min);
-  const [lMax, setLMax] = useState(VOL_RV_STYLE_PRESETS.balanced.l_max);
+  const [shortStrikeMode, setShortStrikeMode] = useState<QisVolRvShortStrikeMode>('otm4');
+  const [lambdaTilt, setLambdaTilt] = useState(VOL_RV_OTM4_BALANCED_LEVERAGE.lambda_tilt);
+  const [lMin, setLMin] = useState(VOL_RV_OTM4_BALANCED_LEVERAGE.l_min);
+  const [lMax, setLMax] = useState(VOL_RV_OTM4_BALANCED_LEVERAGE.l_max);
   const [targetOtmDelta, setTargetOtmDelta] = useState(0.15);
   const [longDeltaThr, setLongDeltaThr] = useState(0);
   const [hedgerMode, setHedgerMode] = useState<QisHedgerMode>('eod_close');
@@ -535,9 +536,10 @@ const QisView: React.FC = () => {
     setVolTilt(tilt);
     setBookMode(preset.book_mode);
     setShortStructure('strangle');
-    setLambdaTilt(preset.lambda_tilt);
-    setLMin(preset.l_min);
-    setLMax(preset.l_max);
+    const useOtm4L = family === 'csi300_vol_rv_otm4' && tilt === 'balanced';
+    setLambdaTilt(useOtm4L ? VOL_RV_OTM4_BALANCED_LEVERAGE.lambda_tilt : preset.lambda_tilt);
+    setLMin(useOtm4L ? VOL_RV_OTM4_BALANCED_LEVERAGE.l_min : preset.l_min);
+    setLMax(useOtm4L ? VOL_RV_OTM4_BALANCED_LEVERAGE.l_max : preset.l_max);
   };
   const [optFeePct, setOptFeePct] = useState(0);
   const [optSlipPct, setOptSlipPct] = useState(0);
@@ -565,13 +567,9 @@ const QisView: React.FC = () => {
   /** Cal Vol optional — empty by default so Basket can be Vol-RV-only. */
   const [basketSignals, setBasketSignals] = useState<QisBasketSignal[]>([]);
   /** Default legs: equity Vol RV assets (each universe = one sub-index). */
-  const [basketVrvAssets, setBasketVrvAssets] = useState<QisVolRvUniverse[]>([
-    '300',
-    '50',
-    '1000',
-  ]);
+  const [basketVrvAssets, setBasketVrvAssets] = useState<QisVolRvUniverse[]>(['AU', 'SC']);
   /** OTM4 Vol RV legs for Basket (`vrv4:<u>:balanced`). */
-  const [basketVrv4Assets, setBasketVrv4Assets] = useState<QisVolRvUniverse[]>([]);
+  const [basketVrv4Assets, setBasketVrv4Assets] = useState<QisVolRvUniverse[]>(['300', '1000']);
   const [basketIncludeCarry, setBasketIncludeCarry] = useState(false);
   const [basketLookback, setBasketLookback] = useState(63);
   const [basketRebalance, setBasketRebalance] = useState(21);
@@ -1137,6 +1135,7 @@ const QisView: React.FC = () => {
           }
           const style = VOL_RV_STYLE_PRESETS[p.tilt];
           const cmpStrike = p.short_strike_mode || 'atm';
+          const cmpOtm4Balanced = cmpStrike === 'otm4' && p.tilt === 'balanced';
           const d = await fetchQisBacktest(
             cmpStrike === 'otm4' ? 'csi300_vol_rv_otm4' : 'csi300_vol_rv',
             false,
@@ -1163,9 +1162,11 @@ const QisView: React.FC = () => {
               short_structure: p.short_structure,
               short_strike_mode: cmpStrike,
               // Canonical style knobs — match what Tilt buttons persist into cache.
-              lambda_tilt: style.lambda_tilt,
-              l_min: style.l_min,
-              l_max: style.l_max,
+              lambda_tilt: cmpOtm4Balanced
+                ? VOL_RV_OTM4_BALANCED_LEVERAGE.lambda_tilt
+                : style.lambda_tilt,
+              l_min: cmpOtm4Balanced ? VOL_RV_OTM4_BALANCED_LEVERAGE.l_min : style.l_min,
+              l_max: cmpOtm4Balanced ? VOL_RV_OTM4_BALANCED_LEVERAGE.l_max : style.l_max,
               target_otm_delta: targetOtmDelta,
               long_delta_threshold: longDeltaThr,
               hedger_mode: hedgerMode,
@@ -1946,9 +1947,24 @@ const QisView: React.FC = () => {
               value={family}
               disabled={loading}
               onChange={(e) => {
-                setFamily(e.target.value as FamilyKey);
+                const next = e.target.value as FamilyKey;
+                setFamily(next);
                 setData(null);
                 setErr(null);
+                if (next === 'csi300_vol_rv_otm4') {
+                  setShortStrikeMode('otm4');
+                  if (volTilt === 'balanced') {
+                    setLambdaTilt(VOL_RV_OTM4_BALANCED_LEVERAGE.lambda_tilt);
+                    setLMin(VOL_RV_OTM4_BALANCED_LEVERAGE.l_min);
+                    setLMax(VOL_RV_OTM4_BALANCED_LEVERAGE.l_max);
+                  }
+                } else if (next === 'csi300_vol_rv') {
+                  setShortStrikeMode('atm');
+                  const preset = VOL_RV_STYLE_PRESETS[volTilt];
+                  setLambdaTilt(preset.lambda_tilt);
+                  setLMin(preset.l_min);
+                  setLMax(preset.l_max);
+                }
               }}
             >
               <option value="cross_calendar_carry">Cross Calendar Carry</option>

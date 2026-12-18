@@ -10,6 +10,7 @@ import pytest
 from engine.qis_basket import (
     BASKET_SIGNAL_CHOICES,
     CARRY_MEMBER_ID,
+    DEFAULT_MEMBERS,
     align_member_navs,
     build_basket_returns,
     estimate_weights,
@@ -73,6 +74,12 @@ def test_parse_vrv4_otm4_members():
     assert mixed == ["vrv:300:balanced", "vrv4:300:balanced"]
     assert "OTM4" in member_label("vrv4:AU:balanced")
     assert member_label("vrv4:AU:balanced") != member_label("vrv:AU:balanced")
+    assert DEFAULT_MEMBERS == (
+        "vrv4:300:balanced",
+        "vrv4:1000:balanced",
+        "vrv:AU:balanced",
+        "vrv:SC:balanced",
+    )
 
 
 def test_inverse_vol_weights_favor_low_vol():

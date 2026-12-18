@@ -26,8 +26,13 @@ DEFAULT_TARGET_VOL = 0.10
 DEFAULT_CVAR_ALPHA = 0.05
 DEFAULT_LOOKBACK = 63
 DEFAULT_REBALANCE = 21
-# Default Basket = Vol RV assets only (Cal Vol optional in UI).
-DEFAULT_MEMBERS = ("vrv:300:balanced", "vrv:50:balanced", "vrv:1000:balanced")
+# Default Basket: CSI300/1000 OTM4 (λ=0.5 L∈[0.2,0.6]) + AU/SC ATM Balanced.
+DEFAULT_MEMBERS = (
+    "vrv4:300:balanced",
+    "vrv4:1000:balanced",
+    "vrv:AU:balanced",
+    "vrv:SC:balanced",
+)
 DEFAULT_VRV_TILT = "balanced"
 CARRY_MEMBER_ID = "carry:cross:na"
 
@@ -559,25 +564,27 @@ def load_vol_rv_member_payload(
         normalize_universe,
         run_csi300_vol_rv,
         vol_rv_cache_sig,
+        vol_rv_leverage_defaults,
     )
 
     uni = normalize_universe(universe)
     t = normalize_tilt(tilt)
     sk = normalize_short_strike_mode(short_strike_mode)
     cache_tenor = cache_tenor_for(uni)
-    # Match live default knobs used by the Vol RV UI (thr=0 on UI; basket historically 0.05).
+    # Match Vol RV UI defaults so Basket reuses already-run member caches.
     target_otm_delta = 0.15
-    long_delta_threshold = 0.05
+    long_delta_threshold = 0.0
     hedger_mode = "eod_close"
+    lam, lo, hi = vol_rv_leverage_defaults(t, sk)
     # Match Vol RV UI defaults: ablation on, fees/TC off.
     sig = vol_rv_cache_sig(
         t,
         target_otm_delta,
         long_delta_threshold,
         hedger_mode,
-        None,
-        None,
-        None,
+        lam,
+        lo,
+        hi,
         uni,
         None,
         None,
@@ -612,8 +619,11 @@ def load_vol_rv_member_payload(
         target_otm_delta=target_otm_delta,
         long_delta_threshold=long_delta_threshold,
         hedger_mode=hedger_mode,
+        lambda_tilt=lam,
+        l_min=lo,
+        l_max=hi,
         short_strike_mode=sk,
-        run_ablation=False,
+        run_ablation=True,
     )
     qrs.put_cached(
         "csi300_vol_rv",

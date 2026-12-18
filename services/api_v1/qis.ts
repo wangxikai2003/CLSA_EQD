@@ -73,6 +73,12 @@ export const VOL_RV_STYLE_PRESETS: Record<
   carry: { lambda_tilt: 0.5, l_min: 0.25, l_max: 1.25, book_mode: 'short_only' },
   defensive: { lambda_tilt: 1.8, l_min: 1.0, l_max: 4.0, book_mode: 'long_only' },
 };
+/** Standalone OTM4 Calls Balanced book (tighter L than ATM Balanced). */
+export const VOL_RV_OTM4_BALANCED_LEVERAGE = {
+  lambda_tilt: 0.5,
+  l_min: 0.2,
+  l_max: 0.6,
+} as const;
 export type QisHomUniverse = '300' | '50' | '1000' | 'AU' | 'SC';
 export type QisHomStrategyId =
   | 'qis_long_skew'

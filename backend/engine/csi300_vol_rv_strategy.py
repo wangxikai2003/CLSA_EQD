@@ -114,6 +114,32 @@ STYLE_PRESETS: Dict[str, Dict[str, Any]] = {
         "book_mode": "long_only",
     },
 }
+# Standalone OTM4 Calls book: tighter leverage than ATM Balanced.
+OTM4_DEFAULT_LAMBDA = 0.5
+OTM4_DEFAULT_L_MIN = 0.2
+OTM4_DEFAULT_L_MAX = 0.6
+
+
+def vol_rv_leverage_defaults(
+    tilt: str,
+    short_strike_mode: Optional[str] = None,
+    catalog_strategy_id: Optional[str] = None,
+) -> Tuple[float, float, float]:
+    """λ / Lmin / Lmax when the caller omits overrides.
+
+    OTM4 catalog (and sk=otm4 + balanced) uses 0.5 / 0.2 / 0.6; ATM keeps STYLE_PRESETS.
+    """
+    t = normalize_tilt(tilt)
+    sk = normalize_short_strike_mode(short_strike_mode)
+    otm4 = str(catalog_strategy_id or "").strip() == STRATEGY_ID_OTM4 or sk == "otm4"
+    if otm4 and t == "balanced":
+        return (OTM4_DEFAULT_LAMBDA, OTM4_DEFAULT_L_MIN, OTM4_DEFAULT_L_MAX)
+    preset = STYLE_PRESETS[t]
+    return (
+        float(preset["lambda_tilt"]),
+        float(preset["l_min"]),
+        float(preset["l_max"]),
+    )
 
 BOOK_MODES = ("both", "short_only", "long_only")
 # short_structure applies when book_mode=short_only (ignored otherwise).

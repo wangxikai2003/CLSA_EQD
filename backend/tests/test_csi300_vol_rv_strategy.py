@@ -48,6 +48,7 @@ from engine.csi300_vol_rv_strategy import (
     vol_rv_cache_sig,
     vol_rv_cache_strategy_id,
     vol_rv_forced_short_strike_mode,
+    vol_rv_leverage_defaults,
 )
 
 
@@ -83,6 +84,10 @@ def test_otm4_catalog_strategy_id_helpers():
     # Durable cache PK stays on ATM id; sk_* separates books.
     assert vol_rv_cache_strategy_id(STRATEGY_ID_OTM4) == STRATEGY_ID
     assert vol_rv_cache_strategy_id(STRATEGY_ID) == STRATEGY_ID
+    assert vol_rv_leverage_defaults("balanced", "atm") == (1.0, 0.5, 2.5)
+    assert vol_rv_leverage_defaults("balanced", "otm4") == (0.5, 0.2, 0.6)
+    assert vol_rv_leverage_defaults("balanced", None, STRATEGY_ID_OTM4) == (0.5, 0.2, 0.6)
+    assert vol_rv_leverage_defaults("carry", "otm4") == (0.5, 0.25, 1.25)
 
 
 def test_short_expiry_rolls_when_dte_below_5():
