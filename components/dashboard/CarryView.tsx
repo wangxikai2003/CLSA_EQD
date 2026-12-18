@@ -11,7 +11,7 @@ import {
   LineChart, Line, BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip,
   Legend, ResponsiveContainer, ReferenceLine, Cell, Area, ComposedChart,
 } from 'recharts';
-import { Layers, TrendingUp } from 'lucide-react';
+import { Info, Layers } from 'lucide-react';
 import {
   fetchCarryUniverse, fetchCarryCurve, fetchCarryPanel,
   CarryMode, CarryInstrument, CarryPoint, CarryPanelResponse, CarryCurveResponse,
@@ -24,12 +24,34 @@ const GOLD = '#EAB308';
 const RED = '#E20000';
 const MUTED = '#94a3b8';
 const GRID = '#e2e8f0';
+const AXIS = '#475569';
 const SERIES = [NAVY, GOLD, RED, '#1d4ed8', '#713F12', '#7F1D1D'];
 
 const selectClass =
-  'border border-slate-200 rounded-md px-2 py-1 text-xs bg-slate-50 text-[#000066] font-bold focus:outline-none focus:ring-2 focus:ring-[#000066]';
+  'border border-slate-200 rounded px-2 py-1 text-xs bg-white text-[#000066] font-bold focus:outline-none focus:ring-2 focus:ring-[#000066]';
 
 const RANK_FOCUS = ['F1', 'F2', 'F3', 'F4', 'F5', 'F6', 'F7', 'F8'];
+
+const CHART_MARGIN = { top: 6, right: 16, left: 8, bottom: 32 };
+const AXIS_TICK = { fontSize: 10, fill: AXIS };
+const AXIS_LABEL = { fontSize: 11, fill: AXIS, fontWeight: 600 as const };
+const LEGEND_STYLE = { fontSize: 10 };
+
+const FORMULA_DICT: { k: string; v: string }[] = [
+  { k: 'Rank', v: 'F1, F2, … = listed contracts on that day, nearest expiry first. Fk is a rank; the YYMM behind it rolls.' },
+  { k: 'Price', v: 'F = close of the listed contract. Day count ACT/365.25. No continuous or c1 series.' },
+  { k: 'ΔT', v: 'ΔT = (expiry_target − expiry_ref) / 365.25 years. Skip the pair if ΔT ≤ 1/365.25.' },
+  { k: 'IC consecutive', v: 'IC_k = ln(F_{k−1} / F_k) / ΔT_k. F1 has no prior leg, so IC_1 is blank.' },
+  { k: 'IC vs anchor', v: 'IC_k = ln(F_ref / F_k) / ΔT_k. The live anchor is the chosen F rank, or the next rank if that contract has fewer than 5 calendar days left.' },
+  { k: 'IC basis', v: 'Raw basis: IC = (F_ref − F) / F_ref. No division by ΔT or holding period.' },
+  { k: 'RC', v: 'RC = [ln(F_ref,exit / F_ref,entry) − ln(F_k,exit / F_k,entry)] / h, h = (exit − entry) / 365.25. Same two contract codes from entry to exit.' },
+  { k: 'Horizon', v: '1M = 30 calendar days; 3M = 91 calendar days; Roll = last session before the earlier of the two expiries. Exit = last session on or before that date with both closes, and before either expiry.' },
+  { k: 'Spread', v: 'Default Spread = RC − IC. The sign control can flip it to IC − RC.' },
+  { k: 'Mom 3M', v: 'Mom_k(t) = IC_k(t) − IC_k(t−63 sessions). Same rank slot; the contract behind that rank may have rolled.' },
+  { k: 'incomplete_forward', v: 'Exit did not reach the last session inside the horizon, or the tape ends before the horizon date. The point can still plot. KPI averages drop these days.' },
+  { k: 'Hit rate', v: 'Share of complete focus-rank days where RC ≥ IC.' },
+  { k: 'Latest front', v: 'First non-blank IC on the latest cross-section. Under consecutive this is usually F2.' },
+];
 
 function pct(v: number | null | undefined, digits = 2): string {
   if (v == null || !Number.isFinite(v)) return '—';
@@ -50,13 +72,20 @@ function rankNum(label: string): number {
   return Number(String(label).replace(/\D/g, '')) || 0;
 }
 
+function contractYm(p?: { contract_ym?: string; contract?: string } | null): string {
+  if (!p) return '';
+  if (p.contract_ym) return String(p.contract_ym);
+  const m = String(p.contract || '').match(/(\d{4})/);
+  return m ? m[1] : '';
+}
+
 function pairLabel(p: CarryPoint, mode: CarryMode): string {
   if (mode === 'consecutive') {
-    if (p.rank <= 1 || (p.flags || []).includes('anchor')) return `${p.rank_label} · front (no prior)`;
-    return `F${p.rank - 1}→${p.rank_label}`;
+    if (p.rank <= 1 || (p.flags || []).includes('anchor')) return `${p.rank_label} · ${p.contract} · front`;
+    return `${p.ref_contract || `F${p.rank - 1}`} → ${p.contract}`;
   }
-  if ((p.flags || []).includes('anchor')) return `${p.rank_label} · anchor`;
-  return p.ref_contract ? `anchor→${p.rank_label}` : p.rank_label;
+  if ((p.flags || []).includes('anchor')) return `${p.rank_label} · ${p.contract} · anchor`;
+  return p.ref_contract ? `${p.ref_contract} → ${p.contract}` : p.rank_label;
 }
 
 const Seg: React.FC<{
@@ -90,24 +119,64 @@ const Kpi: React.FC<{ label: string; value: string; hint?: string }> = ({ label,
   </div>
 );
 
+const Section: React.FC<{ title: string; sub?: string; children: React.ReactNode }> = ({ title, sub, children }) => (
+  <section className="space-y-2">
+    <div className="flex flex-wrap items-baseline gap-2 px-0.5">
+      <h3 className="text-xs font-bold text-[#000066]">{title}</h3>
+      {sub ? <span className="text-[10px] text-slate-400">{sub}</span> : null}
+    </div>
+    {children}
+  </section>
+);
+
 const ChartCard: React.FC<{
   title: string;
   children: React.ReactNode;
   note?: string;
+  caption?: string;
   tall?: boolean;
   hero?: boolean;
-}> = ({ title, children, note, tall, hero }) => (
-  <div className={`bg-white border border-slate-200 rounded-lg p-4 shadow-sm ${hero ? 'shadow-md' : ''}`}>
-    <div className="flex items-center justify-between mb-3 gap-2">
-      <h3 className={`${hero ? 'text-xl' : 'text-sm'} font-bold text-[#000066] flex items-center gap-2 min-w-0`}>
-        {hero ? <TrendingUp size={18} className="text-[#000066] shrink-0" /> : null}
-        <span className="truncate">{title}</span>
-      </h3>
+}> = ({ title, children, note, caption, tall, hero }) => (
+  <div className="bg-white border border-slate-200 rounded-lg p-3 shadow-sm">
+    <div className="flex items-center justify-between mb-1 gap-2">
+      <div className="text-xs font-bold text-[#000066] min-w-0 truncate">{title}</div>
       {note ? <div className="text-[10px] text-slate-400 font-mono shrink-0">{note}</div> : null}
     </div>
-    <div className={hero ? 'h-[380px]' : tall ? 'h-[320px]' : 'h-[260px]'}>{children}</div>
+    {caption ? <p className="text-[10px] text-slate-500 mb-2 leading-snug">{caption}</p> : null}
+    <div className={hero ? 'h-[360px]' : tall ? 'h-[340px]' : 'h-[280px]'}>{children}</div>
   </div>
 );
+
+const RankStrip: React.FC<{
+  points: CarryPoint[];
+  focus: string;
+  onPick: (rank: string) => void;
+}> = ({ points, focus, onPick }) => {
+  if (!points.length) return null;
+  return (
+    <div className="flex flex-wrap gap-1.5">
+      {points.map((p) => {
+        const on = p.rank_label === focus;
+        return (
+          <button
+            key={p.contract}
+            type="button"
+            onClick={() => onPick(p.rank_label)}
+            title={`${p.rank_label} = ${p.contract} · expiry ${p.expiry}`}
+            className={`text-[10px] font-mono px-2 py-1 rounded border transition ${
+              on
+                ? 'bg-[#000066] text-white border-[#000066]'
+                : 'bg-white text-[#000066] border-slate-200 hover:border-[#000066]'
+            }`}
+          >
+            <span className="font-bold">{p.rank_label}</span>
+            <span className={`ml-1 ${on ? 'text-[#FFF100]' : 'text-slate-500'}`}>{p.contract}</span>
+          </button>
+        );
+      })}
+    </div>
+  );
+};
 
 const CarryView: React.FC = () => {
   const [universe, setUniverse] = useState<CarryInstrument[]>([]);
@@ -125,6 +194,7 @@ const CarryView: React.FC = () => {
   const [heatMetric, setHeatMetric] = useState<'implied' | 'realised' | 'spread'>('implied');
   const [sortKey, setSortKey] = useState<keyof CarryPoint>('rank');
   const [sortDir, setSortDir] = useState<'asc' | 'desc'>('asc');
+  const [showDict, setShowDict] = useState(false);
 
   const [curve, setCurve] = useState<CarryCurveResponse | null>(null);
   const [panel, setPanel] = useState<CarryPanelResponse | null>(null);
@@ -221,6 +291,12 @@ const CarryView: React.FC = () => {
     [singlePoints],
   );
 
+  const rankLookup = useMemo(() => {
+    const m = new Map<string, CarryPoint>();
+    for (const p of rankPoints) m.set(p.rank_label, p);
+    return m;
+  }, [rankPoints]);
+
   const sortedPoints = useMemo(() => {
     const rows = [...singlePoints];
     rows.sort((a, b) => {
@@ -245,8 +321,10 @@ const CarryView: React.FC = () => {
         spread: p.spread != null ? p.spread * 100 : undefined,
         mom: p.mom_3m != null ? p.mom_3m * 100 : undefined,
         contract: p.contract,
+        ym: contractYm(p),
+        pair: pairLabel(p, carryMode),
       })),
-    [rankPoints],
+    [rankPoints, carryMode],
   );
 
   const momBars = useMemo(
@@ -255,6 +333,7 @@ const CarryView: React.FC = () => {
         x: p.rank_label,
         mom: p.mom_3m != null ? p.mom_3m * 100 : undefined,
         contract: p.contract,
+        ym: contractYm(p),
       })),
     [rankPoints],
   );
@@ -284,6 +363,7 @@ const CarryView: React.FC = () => {
         realised: r.realised != null ? r.realised * 100 : null,
         spread: r.spread != null ? r.spread * 100 : null,
         incomplete: r.incomplete_forward,
+        contract: r.contract,
       })),
     [panel],
   );
@@ -331,9 +411,9 @@ const CarryView: React.FC = () => {
     const rows = src || [];
     const dates = Array.from(new Set(rows.map((r) => r.d))).slice(-60);
     const tenors = Array.from(new Set(rows.map((r) => r.tenor))).sort((a, b) => rankNum(a) - rankNum(b));
-    const map = new Map<string, { v: number | null; incomplete?: boolean }>();
+    const map = new Map<string, { v: number | null; incomplete?: boolean; contract?: string }>();
     for (const r of rows) {
-      map.set(`${r.d}|${r.tenor}`, { v: r.v, incomplete: r.incomplete_forward });
+      map.set(`${r.d}|${r.tenor}`, { v: r.v, incomplete: r.incomplete_forward, contract: r.contract });
     }
     const vals = rows.map((r) => r.v).filter((v): v is number => v != null && Number.isFinite(v));
     const absMax = vals.length ? Math.max(...vals.map((v) => Math.abs(v))) : 0.01;
@@ -414,6 +494,12 @@ const CarryView: React.FC = () => {
     setTenorFocus(rankLabel);
   };
 
+  const rankTick = (label: string) => {
+    const p = rankLookup.get(String(label));
+    const ym = contractYm(p);
+    return ym ? `${label} ${ym}` : String(label);
+  };
+
   const kpis = panel?.kpis || {};
   const sourceHint =
     (curve && 'source_db' in curve && curve.source_db) ||
@@ -427,78 +513,123 @@ const CarryView: React.FC = () => {
     '—';
   const asOfUsed =
     (curve && 'as_of_date' in curve && curve.as_of_date) || asOf;
-  const modeCaption =
-    carryMode === 'consecutive'
-      ? 'Consecutive local carry · Fk = ln(F_{k-1}/F_k)/ΔT · F1 is the front leg'
-      : `vs_anchor · Fk vs ${anchor} · ln(F_ref/F_k)/ΔT`;
-  const unitCaption = unit === 'ann' ? 'annualized %' : 'raw basis %';
+  const unitAxis = unit === 'ann' ? 'Annualized %' : 'Basis %';
+  const unitCaption = unit === 'ann' ? 'annualized' : 'raw basis';
   const spreadCaption =
-    spreadSign === 'realised_minus_implied' ? 'Realised − Implied' : 'Implied − Realised';
+    spreadSign === 'realised_minus_implied' ? 'RC − IC' : 'IC − RC';
+  const formulaLine =
+    carryMode === 'consecutive'
+      ? unit === 'ann'
+        ? 'IC_k = ln(F_{k−1} / F_k) / ΔT · ΔT = Δdays / 365.25 · F1 blank'
+        : 'IC_k = (F_{k−1} − F_k) / F_{k−1} · F1 blank'
+      : unit === 'ann'
+        ? `IC_k = ln(F_ref / F_k) / ΔT · ref = live ${anchor} · ΔT = Δdays / 365.25`
+        : `IC_k = (F_ref − F_k) / F_ref · ref = live ${anchor}`;
+  const focusPoint = rankPoints.find((p) => p.rank_label === tenorFocus);
+  const focusContract = focusPoint?.contract || (panel?.spread_series || []).slice(-1)[0]?.contract || '—';
+  const liveAnchor = rankPoints.find((p) => (p.flags || []).includes('anchor'))
+    || (carryMode === 'consecutive' ? rankPoints[0] : undefined);
+  const yLabel = {
+    value: unitAxis,
+    angle: -90 as const,
+    position: 'insideLeft' as const,
+    offset: 4,
+    ...AXIS_LABEL,
+  };
+  const xRankLabel = {
+    value: 'F rank · YYMM',
+    position: 'insideBottom' as const,
+    offset: -18,
+    ...AXIS_LABEL,
+  };
 
   return (
-    <div className="p-4 space-y-4 min-h-[70vh]">
-      <div className="bg-white border border-slate-200 rounded-lg p-4 shadow-sm space-y-3">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <div>
-            <h2 className="text-xl font-bold text-[#000066] flex items-center gap-2">
-              <Layers size={18} />
-              Carry Research
-            </h2>
-            <p className="text-[10px] text-slate-400 mt-1 font-mono">
-              Listed futures · F-rank cross-section · source {sourceHint} · latest {latestHint}
-              {loading ? ' · loading…' : ''}
-            </p>
+    <div className="p-4 space-y-3 min-h-[70vh]">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div>
+          <div className="text-sm font-bold text-[#000066] flex items-center gap-1.5">
+            <Layers className="w-4 h-4" /> Carry
           </div>
-          {err && <div className="text-[11px] text-[#E20000] max-w-md truncate">{err}</div>}
+          <div className="text-[11px] text-slate-500">
+            Listed futures · F-rank cross-section · {sourceHint} · latest {latestHint}
+            {loading ? ' · loading…' : ''}
+          </div>
         </div>
+        <div className="flex items-center gap-2">
+          {err && <div className="text-[11px] text-[#E20000] max-w-md truncate">{err}</div>}
+          <button
+            type="button"
+            onClick={() => setShowDict((v) => !v)}
+            className="text-[11px] px-2 py-1 rounded border border-slate-200 bg-white text-slate-600 hover:bg-slate-50 flex items-center gap-1"
+          >
+            <Info className="w-3.5 h-3.5" /> Formula Dict
+          </button>
+        </div>
+      </div>
 
-        <div className="space-y-2">
-          {!universe.length && (
-            <div className="text-[10px] text-slate-400 font-mono">Loading listed universe…</div>
-          )}
-          {grouped.map(([label, items]) => (
-            <div key={label} className="flex flex-wrap items-center gap-1.5">
-              <span className="text-[10px] font-bold uppercase tracking-wide text-slate-500 w-24 shrink-0">{label}</span>
-              {items.map((it) => {
-                const on = selected.includes(it.id);
-                const avail = it.status === 'available';
-                return (
-                  <button
-                    key={it.id}
-                    type="button"
-                    disabled={!avail}
-                    title={
-                      avail
-                        ? `${it.source_db || ''} @ ${it.latest_date || ''}`
-                        : it.reason || 'data unavailable / pending feed'
-                    }
-                    onClick={() => toggleAsset(it.id, avail)}
-                    className={`text-[10px] font-bold px-2.5 py-1 rounded-full border transition ${
-                      !avail
-                        ? 'bg-slate-100 text-slate-400 border-slate-200 cursor-not-allowed'
-                        : on
-                          ? 'bg-[#000066] text-white border-[#000066]'
-                          : 'bg-white text-[#000066] border-slate-200 hover:border-[#000066]'
-                    }`}
-                  >
-                    {it.id}
-                    {avail && it.latest_date ? (
-                      <span className={`ml-1 font-mono ${on ? 'text-[#FFF100]' : 'text-slate-400'}`}>
-                        {String(it.latest_date).slice(5)}
-                      </span>
-                    ) : (
-                      <span className="ml-1 text-slate-400">pending</span>
-                    )}
-                  </button>
-                );
-              })}
+      <div className="bg-[#000066]/[0.04] border border-[#000066]/20 rounded-lg px-3 py-2 text-[12px] text-[#000066] font-mono">
+        {formulaLine}
+        <span className="text-slate-500"> · {unitCaption} · as-of {asOfUsed}</span>
+      </div>
+
+      {showDict && (
+        <div className="bg-slate-50 border border-slate-200 rounded-lg p-3 space-y-2 max-h-[280px] overflow-auto text-[11px]">
+          {FORMULA_DICT.map((row) => (
+            <div key={row.k}>
+              <span className="font-bold text-[#000066]">{row.k}: </span>
+              <span className="text-slate-600">{row.v}</span>
             </div>
           ))}
         </div>
+      )}
 
-        <div className="flex flex-wrap gap-3 items-end">
+      <div className="bg-white border border-slate-200 rounded-lg p-3 shadow-sm space-y-2">
+        <div className="text-[10px] font-bold uppercase tracking-wide text-slate-500">Universe</div>
+        {!universe.length && (
+          <div className="text-[10px] text-slate-400 font-mono">Loading listed universe…</div>
+        )}
+        {grouped.map(([label, items]) => (
+          <div key={label} className="flex flex-wrap items-center gap-1.5">
+            <span className="text-[10px] font-bold uppercase tracking-wide text-slate-500 w-24 shrink-0">{label}</span>
+            {items.map((it) => {
+              const on = selected.includes(it.id);
+              const avail = it.status === 'available';
+              return (
+                <button
+                  key={it.id}
+                  type="button"
+                  disabled={!avail}
+                  title={
+                    avail
+                      ? `${it.source_db || ''} @ ${it.latest_date || ''}`
+                      : it.reason || 'data unavailable / pending feed'
+                  }
+                  onClick={() => toggleAsset(it.id, avail)}
+                  className={`text-[10px] font-bold px-2.5 py-1 rounded-full border transition ${
+                    !avail
+                      ? 'bg-slate-100 text-slate-400 border-slate-200 cursor-not-allowed'
+                      : on
+                        ? 'bg-[#000066] text-white border-[#000066]'
+                        : 'bg-white text-[#000066] border-slate-200 hover:border-[#000066]'
+                  }`}
+                >
+                  {it.id}
+                  {avail && it.latest_date ? (
+                    <span className={`ml-1 font-mono ${on ? 'text-[#FFF100]' : 'text-slate-400'}`}>
+                      {String(it.latest_date).slice(5)}
+                    </span>
+                  ) : (
+                    <span className="ml-1 text-slate-400">pending</span>
+                  )}
+                </button>
+              );
+            })}
+          </div>
+        ))}
+
+        <div className="flex flex-wrap gap-3 items-end pt-1">
           <div className="flex flex-col gap-1">
-            <span className="text-[10px] font-bold uppercase tracking-wide text-slate-500">Carry mode</span>
+            <span className="text-[10px] font-bold uppercase tracking-wide text-slate-500">Mode</span>
             <Seg
               options={[
                 { id: 'consecutive', label: 'Consecutive' },
@@ -542,210 +673,276 @@ const CarryView: React.FC = () => {
           <label className="flex flex-col gap-0.5">
             <span className="text-[10px] font-bold uppercase tracking-wide text-slate-500">Horizon</span>
             <select className={selectClass} value={horizon} onChange={(e) => setHorizon(e.target.value)}>
-              <option value="1M">1M</option>
-              <option value="3M">3M</option>
+              <option value="1M">1M · 30d</option>
+              <option value="3M">3M · 91d</option>
               <option value="roll_to_expiry">Roll to expiry</option>
             </select>
           </label>
           <label className="flex flex-col gap-0.5">
-            <span className="text-[10px] font-bold uppercase tracking-wide text-slate-500">Rank focus</span>
+            <span className="text-[10px] font-bold uppercase tracking-wide text-slate-500">Focus</span>
             <select className={selectClass} value={tenorFocus} onChange={(e) => setTenorFocus(e.target.value)}>
-              {(focusRanks.length ? focusRanks : RANK_FOCUS).map((t) => (
-                <option key={t} value={t}>{t}</option>
-              ))}
+              {(focusRanks.length ? focusRanks : RANK_FOCUS).map((t) => {
+                const p = rankLookup.get(t);
+                return (
+                  <option key={t} value={t}>{p ? `${t} ${p.contract}` : t}</option>
+                );
+              })}
             </select>
           </label>
           <label className="flex flex-col gap-0.5">
             <span className="text-[10px] font-bold uppercase tracking-wide text-slate-500">Spread</span>
             <select className={selectClass} value={spreadSign} onChange={(e) => setSpreadSign(e.target.value as any)}>
-              <option value="realised_minus_implied">Realised − Implied</option>
-              <option value="implied_minus_realised">Implied − Realised</option>
+              <option value="realised_minus_implied">RC − IC</option>
+              <option value="implied_minus_realised">IC − RC</option>
             </select>
           </label>
-        </div>
-        <div className="text-[10px] text-slate-500 bg-slate-50 border border-slate-100 rounded px-2 py-1.5">
-          {modeCaption} · {unitCaption} · as-of used <span className="font-mono text-[#000066]">{asOfUsed}</span>
-          {multi ? ' · multi-asset overlay on the same F ranks' : ` · click a rank to set historical focus ${tenorFocus}`}
         </div>
       </div>
 
       {multi ? (
-        <ChartCard
-          hero
-          title="Implied carry by F rank"
-          note={`${carryMode} · ${asOfUsed}`}
-        >
-          <ResponsiveContainer width="100%" height="100%">
-            <LineChart data={multiOverlay.rows}>
-              <CartesianGrid stroke="#e2e8f0" strokeDasharray="3 3" />
-              <XAxis dataKey="x" tick={{ fontSize: 11, fill: '#475569' }} />
-              <YAxis tick={{ fontSize: 10, fill: '#475569' }} unit="%" />
-              <Tooltip contentStyle={{ fontSize: 11 }} />
-              <Legend />
-              <ReferenceLine y={0} stroke="#94a3b8" />
-              {multiOverlay.assets.map((a, i) => (
-                <Line
-                  key={a}
-                  type="monotone"
-                  dataKey={a}
-                  stroke={SERIES[i % SERIES.length]}
-                  strokeWidth={2}
-                  connectNulls={false}
-                />
-              ))}
-            </LineChart>
-          </ResponsiveContainer>
-        </ChartCard>
-      ) : (
-        <>
+        <Section title="1. Cross-section" sub="same F ranks across selected assets">
           <ChartCard
             hero
-            title={
-              carryMode === 'consecutive'
-                ? 'Consecutive implied carry · F1 F2 F3 …'
-                : `Implied carry vs ${anchor} · F1 F2 F3 …`
-            }
-            note={`${primary} · ${asOfUsed}`}
+            title="1.1 Implied carry"
+            note={`${carryMode} · ${asOfUsed}`}
+            caption={`X = F rank. Y = ${unitAxis}. Each line is one asset’s IC on that rank. Legend = asset id. Contracts differ by asset, so the axis keeps the rank only.`}
           >
             <ResponsiveContainer width="100%" height="100%">
-              <LineChart data={rankChartData}>
-                <CartesianGrid stroke="#e2e8f0" strokeDasharray="3 3" />
-                <XAxis dataKey="x" tick={{ fontSize: 11, fill: '#475569' }} />
-                <YAxis tick={{ fontSize: 10, fill: '#475569' }} unit="%" />
+              <LineChart data={multiOverlay.rows} margin={CHART_MARGIN}>
+                <CartesianGrid stroke={GRID} strokeDasharray="3 3" />
+                <XAxis
+                  dataKey="x"
+                  tick={AXIS_TICK}
+                  height={42}
+                  label={{ value: 'F rank', position: 'insideBottom', offset: -16, ...AXIS_LABEL }}
+                />
+                <YAxis tick={AXIS_TICK} unit="%" width={74} label={yLabel} />
                 <Tooltip contentStyle={{ fontSize: 11 }} />
-                <Legend />
-                <ReferenceLine y={0} stroke="#94a3b8" />
-                <Line type="monotone" dataKey="implied" name="Implied carry" stroke="#000066" strokeWidth={2} connectNulls={false} />
+                <Legend verticalAlign="top" align="right" height={20} wrapperStyle={LEGEND_STYLE} />
+                <ReferenceLine y={0} stroke={MUTED} />
+                {multiOverlay.assets.map((a, i) => (
+                  <Line
+                    key={a}
+                    type="monotone"
+                    dataKey={a}
+                    stroke={SERIES[i % SERIES.length]}
+                    strokeWidth={2}
+                    connectNulls={false}
+                  />
+                ))}
               </LineChart>
             </ResponsiveContainer>
           </ChartCard>
-
-          <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+        </Section>
+      ) : (
+        <>
+          <Section
+            title="1. Cross-section"
+            sub={`${primary} · as-of ${asOfUsed}${liveAnchor ? ` · live anchor ${liveAnchor.rank_label} ${liveAnchor.contract}` : ''}`}
+          >
+            <RankStrip points={rankPoints} focus={tenorFocus} onPick={pickFocus} />
             <ChartCard
-              tall
-              title="Implied vs Realised · same F ranks"
-              note={`${horizon} · ${spreadCaption}`}
+              hero
+              title="1.1 Implied carry"
+              note={`${primary} · ${asOfUsed}`}
+              caption={
+                carryMode === 'consecutive'
+                  ? `X = F rank and that day’s YYMM. Y = ${unitAxis}. Line = IC_k = ln(F_{k−1}/F_k)/ΔT. F1 is the front contract and has no IC.`
+                  : `X = F rank and that day’s YYMM. Y = ${unitAxis}. Line = IC_k = ln(F_ref/F_k)/ΔT versus the live anchor.`
+              }
             >
               <ResponsiveContainer width="100%" height="100%">
-                <ComposedChart data={rankChartData}>
-                  <CartesianGrid stroke="#e2e8f0" strokeDasharray="3 3" />
-                  <XAxis dataKey="x" tick={{ fontSize: 10, fill: '#475569' }} />
-                  <YAxis tick={{ fontSize: 10, fill: '#475569' }} unit="%" />
+                <LineChart data={rankChartData} margin={CHART_MARGIN}>
+                  <CartesianGrid stroke={GRID} strokeDasharray="3 3" />
+                  <XAxis
+                    dataKey="x"
+                    tick={AXIS_TICK}
+                    tickFormatter={rankTick}
+                    interval={0}
+                    angle={-28}
+                    textAnchor="end"
+                    height={58}
+                    padding={{ left: 16, right: 16 }}
+                    label={xRankLabel}
+                  />
+                  <YAxis tick={AXIS_TICK} unit="%" width={74} label={yLabel} />
                   <Tooltip contentStyle={{ fontSize: 11 }} />
-                  <Legend />
-                  <ReferenceLine y={0} stroke="#94a3b8" />
-                  <Line type="monotone" dataKey="implied" name="Implied" stroke="#000066" strokeWidth={2} connectNulls={false} />
-                  <Line type="monotone" dataKey="realised" name="Realised" stroke="#E20000" strokeWidth={2} connectNulls={false} />
-                  <Bar dataKey="spread" name="Spread" fill="#EAB308" opacity={0.45} />
-                </ComposedChart>
+                  <Legend verticalAlign="top" align="right" height={20} wrapperStyle={LEGEND_STYLE} />
+                  <ReferenceLine y={0} stroke={MUTED} />
+                  <Line type="monotone" dataKey="implied" name="Implied IC" stroke={NAVY} strokeWidth={2} connectNulls={false} />
+                </LineChart>
               </ResponsiveContainer>
             </ChartCard>
-            <ChartCard tall title="3M carry momentum · same F ranks" note="IC(t) − IC(t−63)">
-              <ResponsiveContainer width="100%" height="100%">
-                <BarChart data={momBars}>
-                  <CartesianGrid stroke="#e2e8f0" strokeDasharray="3 3" />
-                  <XAxis dataKey="x" tick={{ fontSize: 10, fill: '#475569' }} />
-                  <YAxis tick={{ fontSize: 10, fill: '#475569' }} unit="%" />
-                  <Tooltip contentStyle={{ fontSize: 11 }} />
-                  <ReferenceLine y={0} stroke="#94a3b8" />
-                  <Bar dataKey="mom" name="Δ implied (3M)">
-                    {momBars.map((r, i) => (
-                      <Cell
-                        key={i}
-                        fill={r.mom == null ? '#e2e8f0' : r.mom >= 0 ? '#000066' : '#E20000'}
-                      />
+
+            <div className="grid grid-cols-1 lg:grid-cols-2 gap-3">
+              <ChartCard
+                tall
+                title="1.2 Implied vs Realised"
+                note={`${horizon} · ${spreadCaption}`}
+                caption={`Same F ranks as 1.1. Navy = IC. Red = RC over ${horizon} on the same two codes. Gold bars = ${spreadCaption}. Y = ${unitAxis}.`}
+              >
+                <ResponsiveContainer width="100%" height="100%">
+                  <ComposedChart data={rankChartData} margin={CHART_MARGIN}>
+                    <CartesianGrid stroke={GRID} strokeDasharray="3 3" />
+                    <XAxis
+                      dataKey="x"
+                      tick={AXIS_TICK}
+                      tickFormatter={rankTick}
+                      interval={0}
+                      angle={-28}
+                      textAnchor="end"
+                      height={58}
+                      padding={{ left: 16, right: 16 }}
+                      label={xRankLabel}
+                    />
+                    <YAxis tick={AXIS_TICK} unit="%" width={74} label={yLabel} />
+                    <Tooltip contentStyle={{ fontSize: 11 }} />
+                    <Legend verticalAlign="top" align="right" height={20} wrapperStyle={LEGEND_STYLE} />
+                    <ReferenceLine y={0} stroke={MUTED} />
+                    <Line type="monotone" dataKey="implied" name="Implied IC" stroke={NAVY} strokeWidth={2} connectNulls={false} />
+                    <Line type="monotone" dataKey="realised" name="Realised RC" stroke={RED} strokeWidth={2} connectNulls={false} />
+                    <Bar dataKey="spread" name={`Spread ${spreadCaption}`} fill={GOLD} opacity={0.45} />
+                  </ComposedChart>
+                </ResponsiveContainer>
+              </ChartCard>
+              <ChartCard
+                tall
+                title="1.3 3M momentum"
+                note="L = 63 sessions"
+                caption={`Same F ranks as 1.1. Bar = IC_k(t) − IC_k(t−63). Navy = carry widened. Red = carry narrowed. Y = ${unitAxis}.`}
+              >
+                <ResponsiveContainer width="100%" height="100%">
+                  <BarChart data={momBars} margin={CHART_MARGIN}>
+                    <CartesianGrid stroke={GRID} strokeDasharray="3 3" />
+                    <XAxis
+                      dataKey="x"
+                      tick={AXIS_TICK}
+                      tickFormatter={rankTick}
+                      interval={0}
+                      angle={-28}
+                      textAnchor="end"
+                      height={58}
+                      padding={{ left: 16, right: 16 }}
+                      label={xRankLabel}
+                    />
+                    <YAxis tick={AXIS_TICK} unit="%" width={74} label={{ ...yLabel, value: 'Δ IC %' }} />
+                    <Tooltip contentStyle={{ fontSize: 11 }} />
+                    <Legend verticalAlign="top" align="right" height={20} wrapperStyle={LEGEND_STYLE} />
+                    <ReferenceLine y={0} stroke={MUTED} />
+                    <Bar dataKey="mom" name="Δ IC (3M)">
+                      {momBars.map((r, i) => (
+                        <Cell
+                          key={i}
+                          fill={r.mom == null ? '#e2e8f0' : r.mom >= 0 ? NAVY : RED}
+                        />
+                      ))}
+                    </Bar>
+                  </BarChart>
+                </ResponsiveContainer>
+              </ChartCard>
+            </div>
+            {curve && 'best_mom_contract' in curve && (
+              <p className="text-[10px] text-slate-500">
+                Widest Δ IC: <span className="font-mono text-[#000066]">{curve.best_mom_contract || '—'}</span>
+                {' · '}
+                Narrowest: <span className="font-mono text-[#E20000]">{(curve as any).worst_mom_contract || '—'}</span>
+              </p>
+            )}
+          </Section>
+
+          <Section title="1.4 Snapshot" sub="one row per F rank · click a row to set focus">
+            <div className="bg-white border border-slate-200 rounded-lg p-3 shadow-sm">
+              <div className="overflow-auto max-h-72">
+                <table className="min-w-full text-[10px]">
+                  <thead className="sticky top-0 bg-slate-50 text-slate-500 uppercase tracking-wide">
+                    <tr>
+                      {([
+                        ['rank', 'F'],
+                        ['contract', 'Contract'],
+                        ['expiry', 'Expiry'],
+                        ['F', 'Close'],
+                        ['F_ref', 'Ref close'],
+                        ['delta_t', 'ΔT yr'],
+                        ['implied_carry', 'IC'],
+                        ['realised_carry', 'RC'],
+                        ['spread', 'Spread'],
+                        ['mom_3m', 'Mom 3M'],
+                      ] as const).map(([k, label]) => (
+                        <th
+                          key={k}
+                          className="px-2 py-1 text-left cursor-pointer select-none font-bold"
+                          onClick={() => toggleSort(k as keyof CarryPoint)}
+                        >
+                          {label}{sortKey === k ? (sortDir === 'asc' ? ' ↑' : ' ↓') : ''}
+                        </th>
+                      ))}
+                      <th className="px-2 py-1 text-left font-bold">Pair</th>
+                      <th className="px-2 py-1 text-left font-bold">Flags</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {sortedPoints.map((p) => (
+                      <tr
+                        key={p.contract}
+                        className={`border-t border-slate-100 hover:bg-slate-50 cursor-pointer ${
+                          p.rank_label === tenorFocus ? 'bg-[#000066]/5' : ''
+                        }`}
+                        onClick={() => pickFocus(p.rank_label)}
+                      >
+                        <td className="px-2 py-1 font-bold text-[#000066]">{p.rank_label}</td>
+                        <td className="px-2 py-1 font-mono">{p.contract}</td>
+                        <td className="px-2 py-1">{p.expiry}</td>
+                        <td className="px-2 py-1">{p.F?.toFixed?.(2) ?? '—'}</td>
+                        <td className="px-2 py-1">{p.F_ref != null ? Number(p.F_ref).toFixed(2) : '—'}</td>
+                        <td className="px-2 py-1">{p.delta_t != null ? Number(p.delta_t).toFixed(3) : '—'}</td>
+                        <td className="px-2 py-1">{pct(p.implied_carry)}</td>
+                        <td className="px-2 py-1">{pct(p.realised_carry)}</td>
+                        <td className="px-2 py-1">{pct(p.spread)}</td>
+                        <td className="px-2 py-1">{pct(p.mom_3m)}</td>
+                        <td className="px-2 py-1 font-mono text-slate-500">{pairLabel(p, carryMode)}</td>
+                        <td className="px-2 py-1">
+                          {(p.flags || []).map((f) => (
+                            <span
+                              key={f}
+                              className={`inline-block mr-1 px-1 rounded ${
+                                f === 'incomplete_forward'
+                                  ? 'bg-[#FFF100] text-[#000066]'
+                                  : 'bg-slate-100 text-slate-600'
+                              }`}
+                            >
+                              {f}
+                            </span>
+                          ))}
+                        </td>
+                      </tr>
                     ))}
-                  </Bar>
-                </BarChart>
-              </ResponsiveContainer>
-            </ChartCard>
-          </div>
-          {curve && 'best_mom_contract' in curve && (
-            <p className="text-[10px] text-slate-500 -mt-2">
-              Best mom: <span className="font-mono text-[#000066]">{curve.best_mom_contract || '—'}</span>
-              {' · '}
-              Worst: <span className="font-mono text-[#E20000]">{(curve as any).worst_mom_contract || '—'}</span>
-            </p>
-          )}
+                    {!sortedPoints.length && (
+                      <tr><td colSpan={12} className="px-2 py-4 text-slate-400 text-center">No curve points</td></tr>
+                    )}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          </Section>
         </>
       )}
 
-      <div className="bg-white border border-slate-200 rounded-lg p-4 shadow-sm">
-        <h3 className="text-sm font-bold text-[#000066] mb-2">Cross-sectional snapshot · F ranks</h3>
-        <div className="overflow-auto max-h-72">
-          <table className="min-w-full text-[10px]">
-            <thead className="sticky top-0 bg-slate-50 text-slate-500 uppercase tracking-wide">
-              <tr>
-                {(['rank', 'contract', 'expiry', 'F', 'F_ref', 'delta_t', 'implied_carry', 'realised_carry', 'spread', 'mom_3m'] as const).map((k) => (
-                  <th
-                    key={k}
-                    className="px-2 py-1 text-left cursor-pointer select-none font-bold"
-                    onClick={() => toggleSort(k as keyof CarryPoint)}
-                  >
-                    {k === 'rank' ? 'F' : k}{sortKey === k ? (sortDir === 'asc' ? ' ↑' : ' ↓') : ''}
-                  </th>
-                ))}
-                <th className="px-2 py-1 text-left font-bold">pair</th>
-                <th className="px-2 py-1 text-left font-bold">flags</th>
-              </tr>
-            </thead>
-            <tbody>
-              {sortedPoints.map((p) => (
-                <tr
-                  key={p.contract}
-                  className={`border-t border-slate-100 hover:bg-slate-50 cursor-pointer ${
-                    p.rank_label === tenorFocus ? 'bg-[#000066]/5' : ''
-                  }`}
-                  onClick={() => pickFocus(p.rank_label)}
-                >
-                  <td className="px-2 py-1 font-bold text-[#000066]">{p.rank_label}</td>
-                  <td className="px-2 py-1 font-mono">{p.contract}</td>
-                  <td className="px-2 py-1">{p.expiry}</td>
-                  <td className="px-2 py-1">{p.F?.toFixed?.(2) ?? '—'}</td>
-                  <td className="px-2 py-1">{p.F_ref != null ? Number(p.F_ref).toFixed(2) : '—'}</td>
-                  <td className="px-2 py-1">{p.delta_t != null ? Number(p.delta_t).toFixed(3) : '—'}</td>
-                  <td className="px-2 py-1">{pct(p.implied_carry)}</td>
-                  <td className="px-2 py-1">{pct(p.realised_carry)}</td>
-                  <td className="px-2 py-1">{pct(p.spread)}</td>
-                  <td className="px-2 py-1">{pct(p.mom_3m)}</td>
-                  <td className="px-2 py-1 font-mono text-slate-500">{pairLabel(p, carryMode)}</td>
-                  <td className="px-2 py-1">
-                    {(p.flags || []).map((f) => (
-                      <span
-                        key={f}
-                        className={`inline-block mr-1 px-1 rounded ${
-                          f === 'incomplete_forward'
-                            ? 'bg-[#FFF100] text-[#000066]'
-                            : 'bg-slate-100 text-slate-600'
-                        }`}
-                      >
-                        {f}
-                      </span>
-                    ))}
-                  </td>
-                </tr>
-              ))}
-              {!sortedPoints.length && (
-                <tr><td colSpan={12} className="px-2 py-4 text-slate-400 text-center">No curve points</td></tr>
-              )}
-            </tbody>
-          </table>
-        </div>
-      </div>
-
       {!multi && (
-        <>
-          <div className="bg-white border border-slate-200 rounded-lg p-4 shadow-sm space-y-3">
+        <Section
+          title="2. Rank history"
+          sub={`${tenorFocus} · ${focusContract} · ${start} → ${end}`}
+        >
+          <div className="bg-white border border-slate-200 rounded-lg p-3 shadow-sm space-y-3">
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <h3 className="text-sm font-bold text-[#000066]">
-                Rank focus {tenorFocus} · Implied vs Realised over time
-              </h3>
+              <div className="text-xs font-bold text-[#000066]">
+                2.1 {tenorFocus} history
+              </div>
               <div className="flex flex-wrap gap-2 items-center">
                 <Seg
                   options={[
                     { id: 'chart', label: 'Chart' },
                     { id: 'heatmap', label: 'Heatmap' },
-                    { id: 'table', label: 'Panel table' },
+                    { id: 'table', label: 'Table' },
                   ]}
                   value={histView}
                   onChange={(id) => setHistView(id as 'chart' | 'heatmap' | 'table')}
@@ -753,8 +950,8 @@ const CarryView: React.FC = () => {
                 {histView === 'heatmap' && (
                   <Seg
                     options={[
-                      { id: 'implied', label: 'Implied' },
-                      { id: 'realised', label: 'Realised' },
+                      { id: 'implied', label: 'IC' },
+                      { id: 'realised', label: 'RC' },
                       { id: 'spread', label: 'Spread' },
                     ]}
                     value={heatMetric}
@@ -765,52 +962,69 @@ const CarryView: React.FC = () => {
             </div>
 
             <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-6 gap-2">
-              <Kpi label="Latest front" value={pct(kpis.latest_front_carry as number)} />
-              <Kpi label="Best tenor" value={String(kpis.best_carry_tenor ?? '—')} />
-              <Kpi label="Avg implied" value={pct(kpis.avg_implied as number)} />
-              <Kpi label="Avg realised" value={pct(kpis.avg_realised as number)} />
-              <Kpi label="Avg spread" value={pct(kpis.avg_spread as number)} />
+              <Kpi label="Latest front" value={pct(kpis.latest_front_carry as number)} hint="first non-blank IC" />
+              <Kpi label="Best rank" value={String(kpis.best_carry_tenor ?? '—')} hint="max IC on latest day" />
+              <Kpi label="Avg IC" value={pct(kpis.avg_implied as number)} hint={`${tenorFocus} complete days`} />
+              <Kpi label="Avg RC" value={pct(kpis.avg_realised as number)} hint={`${tenorFocus} complete days`} />
+              <Kpi label="Avg spread" value={pct(kpis.avg_spread as number)} hint={spreadCaption} />
               <Kpi
                 label="Hit rate"
                 value={kpis.hit_rate != null ? `${(Number(kpis.hit_rate) * 100).toFixed(1)}%` : '—'}
+                hint="RC ≥ IC"
               />
             </div>
 
             {histView === 'chart' ? (
-              <ChartZoomFrame data={seriesData as any} yKeys={['implied', 'realised', 'spread']} height={280} dateKey="d">
-                {(win) => (
-                  <ResponsiveContainer width="100%" height="100%">
-                    <ComposedChart data={win.data}>
-                      <CartesianGrid stroke={GRID} strokeDasharray="3 3" />
-                      <XAxis dataKey="d" tick={{ fontSize: 9, fill: '#475569' }} minTickGap={40} />
-                      <YAxis domain={win.yDomain ?? ['auto', 'auto']} allowDataOverflow tick={{ fontSize: 10, fill: '#475569' }} unit="%" />
-                      <Tooltip contentStyle={{ fontSize: 11 }} />
-                      <Legend />
-                      <ReferenceLine y={0} stroke={MUTED} />
-                      <Area type="monotone" dataKey="spread" name="Spread" fill="#EAB308" stroke="#EAB308" fillOpacity={0.25} connectNulls />
-                      <Line type="monotone" dataKey="implied" name="Implied" stroke="#000066" dot={false} strokeWidth={2} connectNulls />
-                      <Line type="monotone" dataKey="realised" name="Realised" stroke="#E20000" dot={false} strokeWidth={2} connectNulls />
-                    </ComposedChart>
-                  </ResponsiveContainer>
-                )}
-              </ChartZoomFrame>
+              <>
+                <p className="text-[10px] text-slate-500 leading-snug">
+                  X = trade date. Y = {unitAxis}. Navy = IC of {tenorFocus}. Red = RC of the two codes held that day. Gold = {spreadCaption}. Focus contract on the latest day: {focusContract}.
+                </p>
+                <ChartZoomFrame data={seriesData as any} yKeys={['implied', 'realised', 'spread']} height={320} dateKey="d">
+                  {(win) => (
+                    <ResponsiveContainer width="100%" height="100%">
+                      <ComposedChart data={win.data} margin={CHART_MARGIN}>
+                        <CartesianGrid stroke={GRID} strokeDasharray="3 3" />
+                        <XAxis
+                          dataKey="d"
+                          tick={{ fontSize: 9, fill: AXIS }}
+                          minTickGap={40}
+                          height={42}
+                          label={{ value: 'Trade date', position: 'insideBottom', offset: -16, ...AXIS_LABEL }}
+                        />
+                        <YAxis domain={win.yDomain ?? ['auto', 'auto']} allowDataOverflow tick={AXIS_TICK} unit="%" width={74} label={yLabel} />
+                        <Tooltip contentStyle={{ fontSize: 11 }} />
+                        <Legend verticalAlign="top" align="right" height={20} wrapperStyle={LEGEND_STYLE} />
+                        <ReferenceLine y={0} stroke={MUTED} />
+                        <Area type="monotone" dataKey="spread" name={`Spread ${spreadCaption}`} fill={GOLD} stroke={GOLD} fillOpacity={0.25} connectNulls />
+                        <Line type="monotone" dataKey="implied" name="Implied IC" stroke={NAVY} dot={false} strokeWidth={2} connectNulls />
+                        <Line type="monotone" dataKey="realised" name="Realised RC" stroke={RED} dot={false} strokeWidth={2} connectNulls />
+                      </ComposedChart>
+                    </ResponsiveContainer>
+                  )}
+                </ChartZoomFrame>
+              </>
             ) : histView === 'heatmap' ? (
               <div className="overflow-auto max-h-96 border border-slate-100 rounded">
                 <table className="text-[9px] border-collapse">
                   <thead className="sticky top-0 bg-white z-10">
                     <tr>
                       <th className="px-1 py-1 text-left text-slate-500">Date \\ F</th>
-                      {heatMatrix.tenors.map((tn) => (
-                        <th
-                          key={tn}
-                          className={`px-1 py-1 text-center font-mono cursor-pointer ${
-                            tn === tenorFocus ? 'text-[#000066] font-bold' : 'text-slate-500'
-                          }`}
-                          onClick={() => pickFocus(tn)}
-                        >
-                          {tn}
-                        </th>
-                      ))}
+                      {heatMatrix.tenors.map((tn) => {
+                        const latest = rankLookup.get(tn);
+                        return (
+                          <th
+                            key={tn}
+                            title={latest ? `${tn} today = ${latest.contract}` : tn}
+                            className={`px-1 py-1 text-center font-mono cursor-pointer ${
+                              tn === tenorFocus ? 'text-[#000066] font-bold' : 'text-slate-500'
+                            }`}
+                            onClick={() => pickFocus(tn)}
+                          >
+                            <div>{tn}</div>
+                            <div className="text-[8px] font-normal text-slate-400">{contractYm(latest) || '—'}</div>
+                          </th>
+                        );
+                      })}
                     </tr>
                   </thead>
                   <tbody>
@@ -824,7 +1038,7 @@ const CarryView: React.FC = () => {
                           return (
                             <td
                               key={tn}
-                              title={`${d} ${tn}: ${pct(v)}${cell?.incomplete ? ' [incomplete_forward]' : ''}`}
+                              title={`${d} ${tn} ${cell?.contract || ''}: ${pct(v)}${cell?.incomplete ? ' [incomplete_forward]' : ''}`}
                               className="px-1 py-0.5 text-center font-mono relative"
                               style={{
                                 background: heatColor(v, heatMatrix.absMax),
@@ -848,7 +1062,7 @@ const CarryView: React.FC = () => {
                   </tbody>
                 </table>
                 <p className="text-[9px] text-slate-400 mt-1 px-1">
-                  Gold dot = incomplete_forward · navy positive / red negative {heatMetric} (annualized %)
+                  Column head = F rank and today’s YYMM. Hover a cell for that day’s contract. Gold dot = incomplete_forward. Navy positive / red negative {heatMetric} ({unitCaption} %).
                 </p>
               </div>
             ) : (
@@ -859,8 +1073,8 @@ const CarryView: React.FC = () => {
                       <th className="px-2 py-1 text-left">Date</th>
                       <th className="px-2 py-1 text-left">F</th>
                       <th className="px-2 py-1 text-left">Contract</th>
-                      <th className="px-2 py-1 text-left">Implied</th>
-                      <th className="px-2 py-1 text-left">Realised</th>
+                      <th className="px-2 py-1 text-left">IC</th>
+                      <th className="px-2 py-1 text-left">RC</th>
                       <th className="px-2 py-1 text-left">Spread</th>
                       <th className="px-2 py-1 text-left">Flags</th>
                     </tr>
@@ -892,7 +1106,7 @@ const CarryView: React.FC = () => {
               </div>
             )}
           </div>
-        </>
+        </Section>
       )}
     </div>
   );
