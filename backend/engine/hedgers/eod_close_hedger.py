@@ -1,4 +1,4 @@
-"""EOD Close IF hedge: short book flat delta; long book threshold band."""
+"""EOD Close IF hedge: short book flat Dollar Δ; long book threshold band."""
 from __future__ import annotations
 
 from typing import Dict, Optional
@@ -62,6 +62,40 @@ class EodCloseDeltaHedger(BaseDeltaHedger):
             return 0.0
         return -opt_delta_pts * (self.m_opt / self.m_fut)
 
+    def _hedge_px(self, ctx: HedgeContext, lots: list[OptionLot]) -> float:
+        state = ctx.market_state or {}
+        for key in ("fut_px", "forward", "spot"):
+            try:
+                px = float(state.get(key))
+            except (TypeError, ValueError):
+                continue
+            if px == px and px > 0:
+                return px
+        fwds = [float(lot.forward) for lot in lots if float(lot.forward) == float(lot.forward) and float(lot.forward) > 0]
+        if fwds:
+            return float(sorted(fwds)[len(fwds) // 2])
+        return 0.0
+
+    def _dollar_delta(self, lots: list[OptionLot], leg: Optional[str], hedge_px: float) -> float:
+        total = 0.0
+        for lot in lots:
+            if leg is not None and lot.leg != leg:
+                continue
+            if abs(float(lot.n)) <= _EPS:
+                continue
+            fwd = float(lot.forward)
+            if not (fwd == fwd and fwd > 0):
+                fwd = float(hedge_px)
+            if not (fwd == fwd and fwd > 0):
+                continue
+            total += float(lot.n) * float(lot.delta) * self.m_opt * fwd
+        return total
+
+    def _dollar_to_fut(self, dollar_delta: float, hedge_px: float) -> float:
+        if self.m_fut <= 0 or not (hedge_px == hedge_px and hedge_px > 0):
+            return 0.0
+        return -float(dollar_delta) / (self.m_fut * float(hedge_px))
+
     def _pt_cash(self, opt_delta_pts: float, fut_contracts: float) -> float:
         """Cash-point hedge residual: Σ n·δ·m_opt + N_fut·m_fut."""
         return float(opt_delta_pts) * self.m_opt + float(fut_contracts) * self.m_fut
@@ -79,6 +113,9 @@ class EodCloseDeltaHedger(BaseDeltaHedger):
         short_d = _sum_delta(live, "short")
         long_d = _sum_delta(live, "long")
         before = short_d + long_d
+        hedge_px = self._hedge_px(ctx, live)
+        short_dollar = self._dollar_delta(live, "short", hedge_px)
+        long_dollar = self._dollar_delta(live, "long", hedge_px)
 
         # Edge: no live options → flatten all hedge futures (expiry / last bar).
         if not live:
@@ -99,7 +136,7 @@ class EodCloseDeltaHedger(BaseDeltaHedger):
         reasons: list[str] = []
 
         if self.flatten_short:
-            targets[self.short_fut_key] = self._opt_to_fut(short_d)
+            targets[self.short_fut_key] = self._dollar_to_fut(short_dollar, hedge_px)
             reasons.append("short_flat")
         else:
             targets.setdefault(
@@ -112,7 +149,7 @@ class EodCloseDeltaHedger(BaseDeltaHedger):
         # thr<=0: always mark long book to target (incl. long_d≈0 → flatten IF_long).
         # thr>0: rehedge only on band breach; otherwise keep yesterday's IF_long.
         if thr <= _EPS or abs(long_d) > thr + _EPS:
-            targets[self.long_fut_key] = self._opt_to_fut(long_d)
+            targets[self.long_fut_key] = self._dollar_to_fut(long_dollar, hedge_px)
             reasons.append("long_flat" if thr <= _EPS else "long_threshold_breach")
         else:
             targets[self.long_fut_key] = prev_long

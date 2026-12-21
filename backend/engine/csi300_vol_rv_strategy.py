@@ -2,7 +2,7 @@
 
 Daily overlapping vintages:
   Short ATM near-month strangle + Long OTM deferred strangle,
-  futures delta hedge via pluggable hedgers (short book → nearest dated
+  futures Dollar-Δ hedge via pluggable hedgers (short book → nearest dated
   future; deferred options → the future of the same contract month),
   premium-based long leverage (Step 3), and Step1/2/3 ablation NAV paths.
 
@@ -545,6 +545,7 @@ def vol_rv_cache_sig(
     # Universe also encoded in tenor_pair PK; keep here for tilt fingerprint clarity.
     # fr1: dated futures leave the hedge the session before expiry, same n_roll as options.
     # tm1: deferred options hedge the future of the same contract month, not the next-nearest.
+    # dd1: futures size to flatten Dollar Δ = Σ n·δ·m·F, including cross-expiry F gaps.
     # bm: both | short_only | long_only book composition.
     # ss: short_only ATM shape strangle|call|put.
     # sk: atm | otm4 short strike book (V1 / V2).
@@ -552,7 +553,7 @@ def vol_rv_cache_sig(
     # tc1: durable ablation + fee/TC knobs (was tc0 placeholder); aligns L0 mem_key with L2.
     return (
         f"u{u}|tilt_{t}|bm_{bm}|ss_{ss}|sk_{sk}|d{d}|th{th}|{hm}|"
-        f"L{lam:.2f}_{lo:.2f}_{hi:.2f}|led1|fr1|tm1|rg4|tc1|"
+        f"L{lam:.2f}_{lo:.2f}_{hi:.2f}|led1|fr1|tm1|dd1|rg4|tc1|"
         f"ab{ab}|of{of:g}|os{os_:g}|ff{ff:g}|fs{fs:g}|ft{ft:g}|vb{vb}"
     )
 
@@ -1837,9 +1838,46 @@ class Csi300VolRvEngine:
         return marks
 
     def _opt_delta_to_fut(self, opt_delta_pts: float) -> float:
+        """Point-delta map. Same-F books match the Dollar-Δ hedge; kept for diagnostics."""
         if self.m_fut <= 0:
             return 0.0
         return -float(opt_delta_pts) * (self.m_opt / self.m_fut)
+
+    @staticmethod
+    def _positive_px(value: Any, fallback: float = float("nan")) -> float:
+        try:
+            px = float(value)
+        except (TypeError, ValueError):
+            px = float("nan")
+        if math.isfinite(px) and px > 0:
+            return px
+        try:
+            fb = float(fallback)
+        except (TypeError, ValueError):
+            return float("nan")
+        return fb if math.isfinite(fb) and fb > 0 else float("nan")
+
+    def _lot_dollar_delta(self, lot: OptionLot, fallback_f: float) -> float:
+        """Dollar Δ = n·δ·m_opt·F. Missing F falls back to the hedge future price."""
+        fwd = self._positive_px(lot.forward, fallback_f)
+        if not math.isfinite(fwd):
+            return 0.0
+        return float(lot.n) * float(lot.delta) * float(self.m_opt) * fwd
+
+    def _dollar_delta_to_fut(self, dollar_delta: float, fut_px: float) -> float:
+        """Futures contracts that flatten option Dollar Δ on this future's price."""
+        px = self._positive_px(fut_px)
+        if self.m_fut <= 0 or not math.isfinite(px) or not math.isfinite(float(dollar_delta)):
+            return 0.0
+        return -float(dollar_delta) / (float(self.m_fut) * px)
+
+    def _ranked_future_px(self, ranked: pd.DataFrame, code: str) -> float:
+        if ranked is None or ranked.empty or not code:
+            return float("nan")
+        hit = ranked[ranked["wind_code"].astype(str) == str(code)]
+        if hit.empty:
+            return float("nan")
+        return self._positive_px(hit.iloc[0]["close"])
 
     def _merge_hedge_lots(self, lots: Sequence[HedgeLot]) -> List[HedgeLot]:
         acc: Dict[Tuple[str, str], HedgeLot] = {}
@@ -1874,18 +1912,26 @@ class Csi300VolRvEngine:
             matched = match_future_to_option_expiry(ranked, str(lot.expiry), self._fut_expiry)
             if matched is None:
                 continue
-            code, _px, ym = matched
+            code, px, ym = matched
             slot = buckets.setdefault(
                 str(lot.expiry)[:10],
-                {"code": code, "tenor_ym": ym or ym_from_expiry(lot.expiry), "delta": 0.0},
+                {
+                    "code": code,
+                    "px": float(px),
+                    "tenor_ym": ym or ym_from_expiry(lot.expiry),
+                    "delta": 0.0,
+                    "dollar": 0.0,
+                },
             )
             slot["delta"] = float(slot["delta"]) + float(lot.n) * float(lot.delta)
+            slot["dollar"] = float(slot["dollar"]) + self._lot_dollar_delta(lot, float(px))
         return buckets
 
     def _roll_held_long_hedges(
         self,
         book: BookState,
         ranked: pd.DataFrame,
+        buckets: Optional[Dict[str, Dict[str, Any]]] = None,
     ) -> List[HedgeLot]:
         ranked_codes = set()
         if ranked is not None and not ranked.empty:
@@ -1907,11 +1953,31 @@ class Csi300VolRvEngine:
             matched = match_future_to_option_expiry(ranked, expiry_proxy, self._fut_expiry)
             if matched is None:
                 continue
-            code, _px, ym = matched
+            code, px, ym = matched
+            # Contract left the chain: re-align Dollar Δ on the replacement future.
+            qty = float(lot.qty)
+            slot = None
+            if buckets:
+                want = str(lot.tenor_ym or ym or "")
+                slot = next(
+                    (
+                        s
+                        for s in buckets.values()
+                        if str(s.get("tenor_ym") or "") == want or str(s.get("code") or "") == code
+                    ),
+                    None,
+                )
+            if slot is not None:
+                qty = self._dollar_delta_to_fut(float(slot["dollar"]), float(slot["px"]))
+            else:
+                old_px = self._ranked_future_px(ranked, lot.code)
+                new_px = self._positive_px(px)
+                if math.isfinite(old_px) and math.isfinite(new_px):
+                    qty = qty * old_px / new_px
             held.append(
                 HedgeLot(
                     code=code,
-                    qty=float(lot.qty),
+                    qty=qty,
                     role="long",
                     tenor_ym=lot.tenor_ym or ym,
                 )
@@ -1927,21 +1993,29 @@ class Csi300VolRvEngine:
         thr: float,
         flatten_short: bool,
     ) -> Tuple[List[HedgeLot], float]:
-        """Short book → nearest future. Deferred options → matching contract month."""
+        """Dollar-Δ hedge. Short book → nearest future. Deferred → matching month.
+
+        Futures qty = −Σ(n·δ·m_opt·F_opt) / (m_fut·F_fut), so book Dollar Δ
+        targets 0 even when option F and hedge-future F differ.
+        Band residual is returned in the same Dollar-Δ units.
+        """
         live = [lot for lot in lots if abs(float(lot.n)) > 1e-12]
         if not live or ranked is None or ranked.empty:
             return [], 0.0
 
         targets: List[HedgeLot] = []
-        short_d = sum(float(lot.n) * float(lot.delta) for lot in live if str(lot.leg) == "short")
-        if flatten_short and abs(short_d) > 1e-12:
-            row = ranked.iloc[0]
+        short_row = ranked.iloc[0]
+        short_px = self._positive_px(short_row["close"])
+        short_dollar = sum(
+            self._lot_dollar_delta(lot, short_px) for lot in live if str(lot.leg) == "short"
+        )
+        if flatten_short and abs(short_dollar) > 1e-8:
             targets.append(
                 HedgeLot(
-                    code=str(row["wind_code"]),
-                    qty=self._opt_delta_to_fut(short_d),
+                    code=str(short_row["wind_code"]),
+                    qty=self._dollar_delta_to_fut(short_dollar, short_px),
                     role="short",
-                    tenor_ym=str(row.get("contract_ym") or ""),
+                    tenor_ym=str(short_row.get("contract_ym") or ""),
                 )
             )
         elif not flatten_short:
@@ -1949,20 +2023,20 @@ class Csi300VolRvEngine:
 
         buckets = self._long_hedge_buckets(live, ranked)
         long_d = sum(float(slot["delta"]) for slot in buckets.values())
-        band_residual_opt = 0.0
+        band_residual = 0.0
         rehedge_long = thr <= 1e-12 or abs(long_d) > thr + 1e-12
         if rehedge_long:
             for slot in buckets.values():
                 targets.append(
                     HedgeLot(
                         code=str(slot["code"]),
-                        qty=self._opt_delta_to_fut(float(slot["delta"])),
+                        qty=self._dollar_delta_to_fut(float(slot["dollar"]), float(slot["px"])),
                         role="long",
                         tenor_ym=str(slot["tenor_ym"] or ""),
                     )
                 )
         else:
-            held = self._roll_held_long_hedges(book, ranked)
+            held = self._roll_held_long_hedges(book, ranked, buckets)
             held_ym = {str(lot.tenor_ym) for lot in held if lot.tenor_ym}
             for expiry, slot in buckets.items():
                 ym = str(slot["tenor_ym"] or ym_from_expiry(expiry))
@@ -1972,16 +2046,21 @@ class Csi300VolRvEngine:
                 held.append(
                     HedgeLot(
                         code=str(slot["code"]),
-                        qty=self._opt_delta_to_fut(float(slot["delta"])),
+                        qty=self._dollar_delta_to_fut(float(slot["dollar"]), float(slot["px"])),
                         role="long",
                         tenor_ym=ym,
                     )
                 )
             targets.extend(held)
-            fut_long = sum(float(lot.qty) for lot in held)
-            band_residual_opt = long_d + fut_long * (self.m_fut / self.m_opt if self.m_opt else 0.0)
+            long_dollar = sum(float(slot["dollar"]) for slot in buckets.values())
+            fut_dollar = 0.0
+            for lot in held:
+                px = self._ranked_future_px(ranked, lot.code)
+                if math.isfinite(px):
+                    fut_dollar += float(lot.qty) * float(self.m_fut) * px
+            band_residual = long_dollar + fut_dollar
 
-        return self._merge_hedge_lots(targets), float(band_residual_opt) * self.m_opt
+        return self._merge_hedge_lots(targets), float(band_residual)
 
     def _hedge_qty_by_code(self, lots: Sequence[HedgeLot]) -> Dict[str, float]:
         out: Dict[str, float] = {}
@@ -3241,8 +3320,8 @@ class Csi300VolRvEngine:
                 "slippage_bp": round(self.option_slippage_pct * 1e4, 4),
                 "fee_pct": round(self.option_fee_pct * 100.0, 6),
                 "cost_rate": self.option_fee_pct + self.option_slippage_pct,
-                "rebalance": (
-                    "daily vintage + EOD delta hedge; short book on nearest future, "
+                    "rebalance": (
+                    "daily vintage + EOD Dollar-Δ hedge; short book on nearest future, "
                     "deferred options on the matching contract-month future"
                 ),
                 "signal_lag": "t close; options and dated futures roll the session before expiry (n_roll)",

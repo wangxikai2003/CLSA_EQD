@@ -411,7 +411,7 @@ const QisLedgerPanel: React.FC<{
           <>
             <div
               className="tabular-nums text-[#000066]"
-              title="Dollar Δ = Σ n·δ_F·m·F（当日同到期 F；不÷100）。点数对冲后同到期净≈0；跨到期因 F 不同可有残差"
+              title="Dollar Δ = Σ n·δ_F·m·F（当日同到期 F；不÷100）。日终按 Dollar Δ 对齐期货后，账面合计应≈0"
             >
               Dollar Δ {num(summary.eod_delta, 0)}
             </div>

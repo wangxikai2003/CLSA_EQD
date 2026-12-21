@@ -145,6 +145,7 @@ def test_cache_sig_stable():
         and a.startswith("u300|")
         and "|tc1|" in a
         and "|tm1|" in a
+        and "|dd1|" in a
         and "|ab1|" in a
     )
     assert vol_rv_cache_sig(
@@ -832,3 +833,75 @@ def test_mtm_leg_refreshes_forward_when_iv_ok():
     assert fwd == pytest.approx(4172.6)
     expect = black76_greeks(4172.6, 4150.0, 0.08, 0.12, 0.02, "C")
     assert g["delta"] == pytest.approx(expect["delta"])
+
+
+def _dollar_hedge_engine() -> Csi300VolRvEngine:
+    eng = Csi300VolRvEngine.__new__(Csi300VolRvEngine)
+    eng.m_opt = 100.0
+    eng.m_fut = 300.0
+    eng._fut_expiry = {
+        "IF2604.CFE": "2026-04-17",
+        "IF2605.CFE": "2026-05-15",
+    }
+    return eng
+
+
+def _short_lot(expiry: str, n: float, delta: float, forward: float, code: str) -> "OptionLot":
+    from engine.hedgers import OptionLot
+
+    return OptionLot(
+        wind_code=code,
+        expiry=expiry,
+        strike=4500.0,
+        cp="C",
+        n=n,
+        delta=delta,
+        gamma=0.0,
+        vega=0.0,
+        theta=0.0,
+        mid=10.0,
+        iv=0.2,
+        ttm=0.05,
+        forward=forward,
+        leg="short",
+        vintage_id="v",
+    )
+
+
+def test_short_dollar_delta_hedge_zeros_cross_expiry_book():
+    """Nearest-future hedge must flatten Dollar Δ even when May F differs from April F."""
+    eng = _dollar_hedge_engine()
+    lots = [
+        _short_lot("2026-04-17", -10.0, 0.50, 4629.0, "IO2604-C-4500.CFE"),
+        _short_lot("2026-05-15", -2.0, 0.40, 4608.8, "IO2605-C-4700.CFE"),
+    ]
+    ranked = pd.DataFrame(
+        [
+            {"wind_code": "IF2604.CFE", "close": 4629.0, "contract_ym": "2604"},
+            {"wind_code": "IF2605.CFE", "close": 4608.8, "contract_ym": "2605"},
+        ]
+    )
+    targets, band = eng._target_hedges(
+        BookState(), lots, ranked, thr=0.0, flatten_short=True
+    )
+    assert band == pytest.approx(0.0)
+    assert len(targets) == 1
+    assert targets[0].code == "IF2604.CFE"
+    opt_dollar = sum(lot.n * lot.delta * eng.m_opt * lot.forward for lot in lots)
+    fut_dollar = float(targets[0].qty) * eng.m_fut * 4629.0
+    assert opt_dollar + fut_dollar == pytest.approx(0.0, abs=1e-6)
+    point_qty = -sum(lot.n * lot.delta for lot in lots) * eng.m_opt / eng.m_fut
+    assert float(targets[0].qty) != pytest.approx(point_qty)
+
+
+def test_same_forward_dollar_hedge_matches_point_hedge():
+    eng = _dollar_hedge_engine()
+    lots = [_short_lot("2026-04-17", -10.0, 0.50, 4629.0, "IO2604-C-4500.CFE")]
+    ranked = pd.DataFrame(
+        [{"wind_code": "IF2604.CFE", "close": 4629.0, "contract_ym": "2604"}]
+    )
+    targets, _band = eng._target_hedges(
+        BookState(), lots, ranked, thr=0.0, flatten_short=True
+    )
+    point_qty = -(-10.0 * 0.50) * eng.m_opt / eng.m_fut
+    assert float(targets[0].qty) == pytest.approx(point_qty)

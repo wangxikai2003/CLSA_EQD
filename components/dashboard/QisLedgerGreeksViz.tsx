@@ -167,7 +167,7 @@ export function LedgerGreeksTimeSeries({
         </div>
       </div>
       <div className="text-[10px] text-slate-500">
-        {metricLabel} 按日加总 · Call / Put / Future 可开关（合计 = 三者之和；同到期点数对冲后 Dollar Δ ≈ 0，跨到期可有 F 残差）
+        {metricLabel} 按日加总 · Call / Put / Future 可开关（合计 = 三者之和；日终按 Dollar Δ 对齐期货后合计 ≈ 0）
       </div>
       <div className="h-64">
         <ResponsiveContainer width="100%" height="100%">
@@ -482,7 +482,7 @@ export function LedgerFormulaPanel({
           <div className="font-bold text-slate-500 mb-1">报表：Dollar Δ / Cash Gamma</div>
           <ul className="list-disc pl-4 space-y-1 leading-relaxed">
             <li>
-              <b>Dollar Δ</b> = Σ n·δ_F·m·F（当日同到期 F，不 ÷100）。点数对冲后同到期净 ≈ 0；跨到期因 F 不同可有残差。
+              <b>Dollar Δ</b> = Σ n·δ_F·m·F（当日同到期 F，不 ÷100）。日终期货按 Dollar Δ 对齐，跨到期 F 不同时仍把账面合计对到 ≈ 0。
               与 Γ_c 同为「绝对 dollar-delta」单位：Γ_c ≈ F +1% 时 Dollar Δ 的变化量。
             </li>
             <li>

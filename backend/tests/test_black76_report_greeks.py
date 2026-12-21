@@ -254,6 +254,55 @@ def test_hedger_short_flat_converges_pt_delta():
     assert abs(dec.net_hedge_pt_delta) < 1e-9
 
 
+def test_hedger_dollar_delta_uses_option_forward_when_f_differs():
+    hedger = EodCloseDeltaHedger(m_opt=100.0, m_fut=300.0, long_delta_threshold=0.0)
+    apr = OptionLot(
+        wind_code="IO2604-C-4500.CFE",
+        expiry="2026-04-17",
+        strike=4500.0,
+        cp="C",
+        n=-10.0,
+        delta=0.5,
+        gamma=0.0,
+        vega=0.0,
+        theta=0.0,
+        mid=10.0,
+        iv=0.2,
+        ttm=0.05,
+        forward=4629.0,
+        leg="short",
+        vintage_id="v1",
+    )
+    may = OptionLot(
+        wind_code="IO2605-C-4700.CFE",
+        expiry="2026-05-15",
+        strike=4700.0,
+        cp="C",
+        n=-2.0,
+        delta=0.4,
+        gamma=0.0,
+        vega=0.0,
+        theta=0.0,
+        mid=10.0,
+        iv=0.2,
+        ttm=0.1,
+        forward=4608.8,
+        leg="short",
+        vintage_id="v2",
+    )
+    ctx = HedgeContext(
+        timestamp="2026-04-13",
+        active_lots=[apr, may],
+        current_futures_positions={"IF_short": 0.0, "IF_long": 0.0},
+        market_state={"fut_px": 4629.0},
+        params={"long_delta_threshold": 0.0},
+    )
+    dec = hedger.compute_eod_hedge(ctx)
+    opt_dollar = apr.n * apr.delta * 100.0 * apr.forward + may.n * may.delta * 100.0 * may.forward
+    fut_dollar = dec.target_futures_positions["IF_short"] * 300.0 * 4629.0
+    assert opt_dollar + fut_dollar == pytest.approx(0.0, abs=1e-6)
+
+
 def test_black76_raw_still_finite():
     g = black76_greeks(4000, 4000, 0.1, 0.2, 0.02, "P")
     assert math.isfinite(g["delta"])
