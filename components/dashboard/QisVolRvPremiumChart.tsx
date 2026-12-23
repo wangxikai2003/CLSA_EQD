@@ -11,6 +11,7 @@ import {
 } from 'recharts';
 import { QisVolRvPremiumHistory } from '../../services/api_v1';
 import ChartZoomFrame from './ChartZoomFrame';
+import { QIS } from './qisTheme';
 
 function toPct(v: number | null | undefined): number | null {
   if (v == null || !Number.isFinite(Number(v))) return null;
@@ -142,7 +143,7 @@ export default function QisVolRvPremiumChart({
                     type="monotone"
                     dataKey="Cashflow receive/pay"
                     name="cashflow ratio"
-                    stroke="#0F766E"
+                    stroke={QIS.navy}
                     strokeWidth={1.5}
                     dot={false}
                     connectNulls
@@ -166,7 +167,7 @@ export default function QisVolRvPremiumChart({
                     type="monotone"
                     dataKey="Premium"
                     name={mode === 'receive_only' ? 'actual / F' : 'Premium'}
-                    stroke={mode === 'pay_only' ? '#C2410C' : '#0F766E'}
+                    stroke={mode === 'pay_only' ? QIS.red : QIS.navy}
                     strokeWidth={1.5}
                     dot={false}
                     connectNulls

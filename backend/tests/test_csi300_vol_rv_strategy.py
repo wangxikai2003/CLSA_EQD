@@ -905,3 +905,59 @@ def test_same_forward_dollar_hedge_matches_point_hedge():
     )
     point_qty = -(-10.0 * 0.50) * eng.m_opt / eng.m_fut
     assert float(targets[0].qty) == pytest.approx(point_qty)
+
+
+def _mark_engine() -> Csi300VolRvEngine:
+    eng = Csi300VolRvEngine.__new__(Csi300VolRvEngine)
+    eng.m_opt = 100.0
+    eng.m_fut = 300.0
+    eng.fut_root = "IF"
+    return eng
+
+
+def _leg(code: str, n: float, forward: float, expiry: str = "2021-06-18") -> LegPos:
+    return LegPos(
+        wind_code=code,
+        expiry=expiry,
+        strike=5300.0,
+        cp="C",
+        n=n,
+        mid=39.4,
+        iv=0.14,
+        ttm=0.02,
+        forward=forward,
+        r=0.02,
+        delta=0.3,
+        gamma=0.003,
+        vega=8.0,
+        theta=-2.0,
+        leg="short" if n < 0 else "long",
+    )
+
+
+def test_eod_marks_forward_uses_gross_lots_when_vintages_offset():
+    """Long and short vintages on one ticker must not inflate F by gross/|net|."""
+    eng = _mark_engine()
+    code = "IO2106-C-5300.CFE"
+    book = BookState(
+        vintages=[
+            Vintage("long", "2021-05-25", "2021-06-18", "2021-06-18", "2021-06-17", legs=[_leg(code, 229.7542, 5268.6)]),
+            Vintage("short", "2021-05-17", "2021-06-18", "2021-06-18", "2021-06-17", legs=[_leg(code, -230.8116, 5268.6)]),
+        ]
+    )
+    day_fut = pd.DataFrame([{"wind_code": "IF2106.CFE", "contract_ym": "2106", "close": 5268.6}])
+    marks = eng._eod_marks(book, day_fut)
+    assert marks[code]["forward"] == pytest.approx(5268.6)
+    assert marks[code]["forward"] < 10_000
+
+
+def test_eod_marks_keeps_option_forward_when_future_differs():
+    eng = _mark_engine()
+    eng.fut_root = "AU"
+    code = "AU2602C1016.SHF"
+    book = BookState(
+        vintages=[Vintage("v", "2025-12-01", "2026-02-25", "2026-02-25", "2026-02-20", legs=[_leg(code, -2.0, 1010.0, "2026-02-25")])]
+    )
+    day_fut = pd.DataFrame([{"wind_code": "AU2602.SHF", "contract_ym": "2602", "close": 1014.24}])
+    marks = eng._eod_marks(book, day_fut)
+    assert marks[code]["forward"] == pytest.approx(1010.0)

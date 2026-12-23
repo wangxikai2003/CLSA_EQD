@@ -11,6 +11,7 @@ import {
 } from 'recharts';
 import { QisVolRvIvHistory } from '../../services/api_v1';
 import ChartZoomFrame from './ChartZoomFrame';
+import { QIS } from './qisTheme';
 
 type CpKey = 'call' | 'put';
 type TenorKey = 'near_atm' | 'far_otm';
@@ -29,10 +30,10 @@ const SERIES_META: Record<
   string,
   { dataKey: keyof QisVolRvIvHistory; label: string; color: string }
 > = {
-  near_atm_call: { dataKey: 'near_atm_call', label: '近端 ATM Call', color: '#0369a1' },
-  near_atm_put: { dataKey: 'near_atm_put', label: '近端 ATM Put', color: '#9f1239' },
-  far_otm_call: { dataKey: 'far_otm_call', label: '远端 OTM Call', color: '#0f766e' },
-  far_otm_put: { dataKey: 'far_otm_put', label: '远端 OTM Put', color: '#a16207' },
+  near_atm_call: { dataKey: 'near_atm_call', label: '近端 ATM Call', color: QIS.blue },
+  near_atm_put: { dataKey: 'near_atm_put', label: '近端 ATM Put', color: QIS.red },
+  far_otm_call: { dataKey: 'far_otm_call', label: '远端 OTM Call', color: QIS.navy },
+  far_otm_put: { dataKey: 'far_otm_put', label: '远端 OTM Put', color: QIS.gold },
 };
 
 function segBtn(active: boolean) {

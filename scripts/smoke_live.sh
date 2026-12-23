@@ -137,7 +137,9 @@ if "qis_basket" not in ids:
     sys.exit(f"qis_basket missing from strategies: {sorted(ids)}")
 if "csi300_vol_rv_otm4" not in ids:
     sys.exit(f"csi300_vol_rv_otm4 missing from strategies: {sorted(ids)}")
-print("OK  qis_basket + csi300_vol_rv_otm4 catalog")
+if "qis_call_skew" not in ids:
+    sys.exit(f"qis_call_skew missing from strategies: {sorted(ids)}")
+print("OK  qis_basket + csi300_vol_rv_otm4 + qis_call_skew catalog")
 PY
 # US equity options (GCS research OPRA; presence check only — no EOD download).
 curl_ok "/api/v1/us-options/universes"

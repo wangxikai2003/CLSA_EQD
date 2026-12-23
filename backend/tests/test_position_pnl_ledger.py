@@ -114,6 +114,49 @@ def test_unique_key_and_cross_day_continuity():
     assert float(by_day["2024-01-04"].loc[ticker, "trade_qty"]) == 1.0
 
 
+def test_option_forward_does_not_fall_back_to_option_close():
+    ticker = "IO2401-C-4000.CFE"
+    days = [
+        {
+            "trade_date": "2024-01-02",
+            "spot": 4000.0,
+            "prev": [],
+            "trades": [
+                {
+                    "ticker": ticker,
+                    "asset_type": "OPTION",
+                    "leg_role": "SHORT_LEG",
+                    "action_type": "OPEN_NEW_VINTAGE",
+                    "vintage_id": "v1",
+                    "qty": -2.0,
+                    "trade_price": 80.0,
+                    "multiplier": M,
+                    "strike": 4000.0,
+                    "cp": "C",
+                    "expiry": "2024-01-19",
+                }
+            ],
+            "marks": {
+                ticker: {
+                    "close": 80.0,
+                    "delta": 0.5,
+                    "gamma": 0.001,
+                    "vega": 2.0,
+                    "theta": -1.0,
+                    "asset_type": "OPTION",
+                    "multiplier": M,
+                }
+            },
+            "gross_pnl": 0.0,
+        }
+    ]
+    ledger, _ = build_position_ledger(days)
+    row = ledger.iloc[0]
+    assert row["forward"] is None or (isinstance(row["forward"], float) and row["forward"] != row["forward"])
+    assert float(row["eod_gamma"]) == pytest.approx(0.0)
+    assert float(row["eod_delta"]) == pytest.approx(0.0)
+
+
 def test_accounting_identity_and_blotter_qty():
     ticker = "IF2401.CFE"
     days = [

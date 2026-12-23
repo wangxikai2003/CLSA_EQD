@@ -160,7 +160,7 @@ const HomQisPanel: React.FC<{ data: QisBacktestResponse }> = ({ data }) => {
                 <Legend wrapperStyle={{ fontSize: 10 }} />
                 <Line yAxisId="lvl" type="monotone" dataKey="implied" name="Implied" stroke="#000066" dot={false} strokeWidth={1.5} />
                 <Line yAxisId="lvl" type="monotone" dataKey="realized" name="Realized" stroke="#EAB308" dot={false} strokeWidth={1.25} />
-                <Line yAxisId="cum" type="monotone" dataKey="spread_cum" name="Cum Spread" stroke="#0F766E" dot={false} strokeWidth={1} strokeDasharray="4 3" />
+                <Line yAxisId="cum" type="monotone" dataKey="spread_cum" name="Cum Spread" stroke="#2563eb" dot={false} strokeWidth={1} strokeDasharray="4 3" />
               </LineChart>
             </ResponsiveContainer>
           )}
@@ -220,9 +220,9 @@ const HomQisPanel: React.FC<{ data: QisBacktestResponse }> = ({ data }) => {
                 <Tooltip contentStyle={{ fontSize: 11 }} />
                 <Legend wrapperStyle={{ fontSize: 10 }} />
                 <Line yAxisId="lev" type="monotone" dataKey="put_leverage" name="Put Lev" stroke="#DC2626" dot={false} strokeWidth={1.25} />
-                <Line yAxisId="lev" type="monotone" dataKey="stress_loss" name="Stress Loss" stroke="#C2410C" dot={false} strokeWidth={1.25} />
+                <Line yAxisId="lev" type="monotone" dataKey="stress_loss" name="Stress Loss" stroke="#EAB308" dot={false} strokeWidth={1.25} />
                 <Line yAxisId="lev" type="monotone" dataKey="put_cap" name="Put Cap" stroke="#DC2626" dot={false} strokeDasharray="4 3" strokeWidth={1} />
-                <Line yAxisId="lev" type="monotone" dataKey="stress_cap" name="Stress Cap" stroke="#C2410C" dot={false} strokeDasharray="4 3" strokeWidth={1} />
+                <Line yAxisId="lev" type="monotone" dataKey="stress_cap" name="Stress Cap" stroke="#EAB308" dot={false} strokeDasharray="4 3" strokeWidth={1} />
                 <Line yAxisId="sc" type="monotone" dataKey="scale" name="Scale" stroke="#000066" dot={false} strokeWidth={1.5} />
               </LineChart>
             </ResponsiveContainer>

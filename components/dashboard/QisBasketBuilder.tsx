@@ -425,7 +425,7 @@ const QisBasketBuilder: React.FC<{
             <button
               type="button"
               disabled={disabled}
-              className="text-slate-400 hover:text-rose-700"
+              className="text-slate-400 hover:text-[#dc2626]"
               title="移除该子策略"
               onClick={() => setCards((prev) => prev.filter((c) => c.uid !== card.uid))}
             >

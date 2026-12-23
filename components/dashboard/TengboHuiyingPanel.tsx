@@ -16,9 +16,9 @@ import { QisBacktestResponse, QisTengboDiagnostics } from '../../services/api_v1
 import ChartZoomFrame from './ChartZoomFrame';
 
 const NAVY = '#000066';
-const TEAL = '#0F766E';
-const GOLD = '#CA8A04';
-const ROSE = '#BE123C';
+const TEAL = '#2563eb';
+const GOLD = '#EAB308';
+const ROSE = '#dc2626';
 const SLATE = '#64748B';
 
 const ATTR_KEYS = ['fut', 'opt', 'mmf', 'fee', 'index'] as const;

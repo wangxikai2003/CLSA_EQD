@@ -28,21 +28,21 @@ import ChartZoomFrame from './ChartZoomFrame';
 
 const NAVY = '#000066';
 const GOLD = '#EAB308';
-const TEAL = '#0F766E';
-const ORANGE = '#C2410C';
-const VIOLET = '#7C3AED';
-const ROSE = '#BE123C';
+const TEAL = '#2563eb';
+const ORANGE = '#dc2626';
+const VIOLET = '#64748b';
+const ROSE = '#E20000';
 
 const STATUS_COLOR: Record<string, string> = {
   lock: '#2563EB',
   safe: '#16A34A',
-  pause: '#CA8A04',
+  pause: '#EAB308',
   called: '#DC2626',
   matured: '#64748B',
   knockout: '#DC2626',
   expired: '#64748B',
   active: '#16A34A',
-  cooling: '#CA8A04',
+  cooling: '#EAB308',
   pending: '#94A3B8',
 };
 

@@ -37,6 +37,10 @@ import {
   QisHomInventoryMode,
   QisTengboMode,
   isHomStrategyId,
+  isCallSkewStrategyId,
+  isVolRvStyleStrategyId,
+  CALL_SKEW_TARGET_OTM_DELTA,
+  CALL_SKEW_OTM_DELTAS,
   isRegime2SignalMode,
   isRegimeSignalMode,
 } from '../../services/api_v1';
@@ -48,7 +52,9 @@ import TengboHuiyingPanel from './TengboHuiyingPanel';
 import QisLedgerPanel from './QisLedgerPanel';
 import QisBasketBuilder, { BasketBuildState } from './QisBasketBuilder';
 import QisVolRvIvChart from './QisVolRvIvChart';
+import QisCallSkewIvChart from './QisCallSkewIvChart';
 import QisVolRvPremiumChart from './QisVolRvPremiumChart';
+import { QIS, QIS_OVERLAY } from './qisTheme';
 import { useSyncAgentContext } from '../../hooks/useSyncAgentContext';
 const CAL_VOL_TENORS: { key: QisTenorPair; label: string }[] = [
   { key: '3M-6M', label: '3M–6M' },
@@ -107,30 +113,30 @@ const WINDOW_LABELS: { key: keyof QisBacktestResponse['metrics']; label: string 
 ];
 
 const DECOMP_COLORS = {
-  vega: '#7C3AED',
-  theta: '#0F766E',
-  gamma: '#C2410C',
-  basis: '#A16207',
-  net_delta: '#64748B',
-  residual: '#94A3B8',
+  vega: QIS.navy,
+  theta: QIS.gold,
+  gamma: QIS.blue,
+  basis: QIS.slate,
+  net_delta: QIS.muted,
+  residual: QIS.ink,
 };
 
-/** Chart palette: NAV/spread yellow; Long red / Short green / Close blue; bands avoid those. */
+/** Chart palette: NAV/spread gold; long red / short green / close blue, matching Vanilla and Event. */
 const CHART = {
-  nav: '#EAB308',
-  spread: '#EAB308',
-  long: '#DC2626',
-  short: '#16A34A',
-  close: '#2563EB',
-  enterBand: '#7C3AED',
-  exitBand: '#64748B',
+  nav: QIS.gold,
+  spread: QIS.gold,
+  long: QIS.red,
+  short: QIS.green,
+  close: QIS.blue,
+  enterBand: QIS.navy,
+  exitBand: QIS.slate,
   /** Regime decision-band colors (match strategy thresholds, not fixed 10/90). */
-  fadeExt: '#7C3AED',
-  accel: '#0EA5E9',
-  exhaust: '#64748B',
-  meanRev: '#A16207',
-  shockExt: '#7C3AED',
-  shockCalm: '#0EA5E9',
+  fadeExt: QIS.navy,
+  accel: QIS.blue,
+  exhaust: QIS.slate,
+  meanRev: QIS.gold,
+  shockExt: QIS.navy,
+  shockCalm: QIS.blue,
 };
 
 function scaleOpt(v: number | null | undefined, mul: number): number | null {
@@ -149,6 +155,7 @@ type FamilyKey =
   | 'calendar_vol'
   | 'csi300_vol_rv'
   | 'csi300_vol_rv_otm4'
+  | 'qis_call_skew'
   | 'qis_long_skew'
   | 'qis_short_kurtosis'
   | 'qis_kurt_corr_var_rv'
@@ -172,6 +179,15 @@ const HOM_FAMILIES: FamilyKey[] = [
   'qis_kurt_corr_var_rv',
   'qis_kurt_term_structure',
 ];
+
+const HOM_STRATEGY_OPTS: { key: FamilyKey; label: string }[] = [
+  { key: 'qis_long_skew', label: 'Long Skew' },
+  { key: 'qis_short_kurtosis', label: 'Short Kurtosis' },
+  { key: 'qis_kurt_corr_var_rv', label: 'Kurtosis–Corridor Var RV' },
+  { key: 'qis_kurt_term_structure', label: 'Kurtosis Term Structure' },
+];
+
+const HIGHER_ORDER_RISK = 'higher_order_risk';
 
 const HOM_UNIVERSES: { key: QisHomUniverse; label: string }[] = [
   { key: '300', label: 'CSI 300' },
@@ -210,7 +226,7 @@ const HOM_INVENTORY: { key: QisHomInventoryMode; label: string }[] = [
   { key: 'ladder', label: 'Ladder (TS)' },
 ];
 
-const BASKET_COLORS = ['#EAB308', '#7C3AED', '#0F766E', '#C2410C', '#2563EB', '#A16207', '#DC2626', '#16A34A'];
+const BASKET_COLORS = [QIS.gold, ...QIS_OVERLAY];
 
 const VOL_RV_TILTS: { key: QisVolRvTilt; label: string }[] = [
   { key: 'balanced', label: 'Balanced' },
@@ -255,18 +271,18 @@ const VOL_RV_UNIVERSES: { key: QisVolRvUniverse; label: string }[] = [
 ];
 
 const VOL_RV_CHART = {
-  step3: '#EAB308',
-  step2: '#64748B',
-  step1: '#94A3B8',
-  short: '#DC2626',
-  long: '#16A34A',
-  fut: '#2563EB',
-  cost: '#A16207',
-  costVolBump: '#C2410C',
-  costFix: '#B45309',
-  costPct: '#CA8A04',
-  costFut: '#78716C',
-  net: '#000066',
+  step3: QIS.gold,
+  step2: QIS.slate,
+  step1: QIS.muted,
+  short: QIS.red,
+  long: QIS.green,
+  fut: QIS.blue,
+  cost: QIS.slate,
+  costVolBump: QIS.red,
+  costFix: QIS.navy,
+  costPct: QIS.gold,
+  costFut: QIS.muted,
+  net: QIS.navy,
 };
 
 /** Overlay presets for multi-strategy NAV compare (same universe / fees as primary). */
@@ -279,6 +295,73 @@ type VolRvCompareId =
   | 'carry_short_put'
   | 'defensive_long'
   | 'csvc300c';
+
+const CALL_SKEW_COMPARE_PRESETS: {
+  id: 'otm20' | 'otm30' | 'fixed' | 'hedge';
+  kind: 'delta' | 'mode';
+  delta?: number;
+  hedge?: boolean;
+  label: string;
+  hint: string;
+  color: string;
+}[] = [
+  {
+    id: 'otm20',
+    kind: 'delta',
+    delta: 0.2,
+    label: '20Δ',
+    hint: 'Call Skew 卖出近月 20Δ call',
+    color: QIS.navy,
+  },
+  {
+    id: 'otm30',
+    kind: 'delta',
+    delta: 0.3,
+    label: '30Δ',
+    hint: 'Call Skew 卖出近月 30Δ call',
+    color: QIS.red,
+  },
+  {
+    id: 'fixed',
+    kind: 'mode',
+    hedge: false,
+    label: '固定',
+    hint: '每日固定开仓，开仓日 vega 中性',
+    color: QIS.blue,
+  },
+  {
+    id: 'hedge',
+    kind: 'mode',
+    hedge: true,
+    label: '对冲开仓',
+    hint: '在固定开仓上，按 ATM−OTM IV 分位调整手数，对冲台账剩余 vega',
+    color: QIS.green,
+  },
+];
+
+type CallSkewCompareId = (typeof CALL_SKEW_COMPARE_PRESETS)[number]['id'];
+
+function callSkewCompareIsPrimary(
+  preset: (typeof CALL_SKEW_COMPARE_PRESETS)[number],
+  delta: number,
+  hedge: boolean,
+): boolean {
+  if (preset.kind === 'delta') return Math.abs((preset.delta ?? 0) - delta) < 1e-9;
+  return Boolean(preset.hedge) === hedge;
+}
+
+function callSkewCompareFetch(
+  preset: (typeof CALL_SKEW_COMPARE_PRESETS)[number],
+  delta: number,
+  hedge: boolean,
+): { delta: number; hedge: boolean } {
+  if (preset.kind === 'delta') return { delta: preset.delta ?? delta, hedge };
+  return { delta, hedge: Boolean(preset.hedge) };
+}
+
+function callSkewDeltaLabel(delta: number): string {
+  return `${Math.round(delta * 100)}Δ`;
+}
 
 const VOL_RV_COMPARE_PRESETS: {
   id: VolRvCompareId;
@@ -299,7 +382,7 @@ const VOL_RV_COMPARE_PRESETS: {
     book_mode: 'both',
     short_structure: 'strangle',
     short_strike_mode: 'atm',
-    color: '#7C3AED',
+    color: QIS.navy,
   },
   {
     id: 'balanced_otm4',
@@ -309,7 +392,7 @@ const VOL_RV_COMPARE_PRESETS: {
     book_mode: 'both',
     short_structure: 'strangle',
     short_strike_mode: 'otm4',
-    color: '#DB2777',
+    color: QIS.red,
   },
   {
     id: 'carry_short_strangle',
@@ -319,7 +402,7 @@ const VOL_RV_COMPARE_PRESETS: {
     book_mode: 'short_only',
     short_structure: 'strangle',
     short_strike_mode: 'atm',
-    color: '#0F766E',
+    color: QIS.blue,
   },
   {
     id: 'carry_short_call',
@@ -329,7 +412,7 @@ const VOL_RV_COMPARE_PRESETS: {
     book_mode: 'short_only',
     short_structure: 'call',
     short_strike_mode: 'atm',
-    color: '#C2410C',
+    color: QIS.green,
   },
   {
     id: 'carry_short_call_otm4',
@@ -339,7 +422,7 @@ const VOL_RV_COMPARE_PRESETS: {
     book_mode: 'short_only',
     short_structure: 'call',
     short_strike_mode: 'otm4',
-    color: '#EA580C',
+    color: QIS.slate,
   },
   {
     id: 'carry_short_put',
@@ -349,7 +432,7 @@ const VOL_RV_COMPARE_PRESETS: {
     book_mode: 'short_only',
     short_structure: 'put',
     short_strike_mode: 'atm',
-    color: '#2563EB',
+    color: QIS.citicRed,
   },
   {
     id: 'defensive_long',
@@ -359,7 +442,7 @@ const VOL_RV_COMPARE_PRESETS: {
     book_mode: 'long_only',
     short_structure: 'strangle',
     short_strike_mode: 'atm',
-    color: '#A16207',
+    color: QIS.ink,
   },
   {
     id: 'csvc300c',
@@ -369,7 +452,7 @@ const VOL_RV_COMPARE_PRESETS: {
     book_mode: 'both',
     short_structure: 'strangle',
     short_strike_mode: 'atm',
-    color: '#BE123C',
+    color: QIS.muted,
     kind: 'benchmark',
   },
 ];
@@ -473,6 +556,7 @@ const markerDot = (fill: string) => (props: { cx?: number; cy?: number }) => {
 const QisView: React.FC = () => {
   const [strategies, setStrategies] = useState<QisStrategyInfo[]>([]);
   const [family, setFamily] = useState<FamilyKey>('csi300_vol_rv_otm4');
+  const [homFamily, setHomFamily] = useState<FamilyKey>('qis_long_skew');
   const [universe, setUniverse] = useState<'50' | '300' | '1000'>('300');
   const [tenorPair, setTenorPair] = useState<QisTenorPair>('3M-6M');
   const [sideMode, setSideMode] = useState<QisSideMode>('both');
@@ -492,6 +576,15 @@ const QisView: React.FC = () => {
   const [lMin, setLMin] = useState(VOL_RV_OTM4_BALANCED_LEVERAGE.l_min);
   const [lMax, setLMax] = useState(VOL_RV_OTM4_BALANCED_LEVERAGE.l_max);
   const [targetOtmDelta, setTargetOtmDelta] = useState(0.15);
+  /** Call Skew short-call |delta|. Discrete 20/30; default 20. */
+  const [callSkewOtmDelta, setCallSkewOtmDelta] = useState(CALL_SKEW_TARGET_OTM_DELTA);
+  /** Off = fixed daily vega-neutral open. On = tilt that open to offset live-book vega. */
+  const [callSkewVegaHedge, setCallSkewVegaHedge] = useState(false);
+  const [callSkewCompareIds, setCallSkewCompareIds] = useState<CallSkewCompareId[]>([]);
+  const [callSkewOverlayNav, setCallSkewOverlayNav] = useState<
+    Partial<Record<CallSkewCompareId, { d: string; nav: number }[]>>
+  >({});
+  const [callSkewCompareStatus, setCallSkewCompareStatus] = useState('');
   const [longDeltaThr, setLongDeltaThr] = useState(0);
   const [hedgerMode, setHedgerMode] = useState<QisHedgerMode>('eod_close');
   /** Multi-select overlay NAV series for Vol RV compare chart. */
@@ -585,6 +678,7 @@ const QisView: React.FC = () => {
     if (family === 'cross_calendar_carry') return 'cross_calendar_carry';
     if (family === 'csi300_vol_rv') return 'csi300_vol_rv';
     if (family === 'csi300_vol_rv_otm4') return 'csi300_vol_rv_otm4';
+    if (family === 'qis_call_skew') return 'qis_call_skew';
     if (family === 'qis_basket') return 'qis_basket';
     if (family === 'autocallable_snowball') {
       return acStrategyType === 'merqube_caie'
@@ -598,7 +692,10 @@ const QisView: React.FC = () => {
 
   const isVolRv =
     strategyId === 'csi300_vol_rv' || strategyId === 'csi300_vol_rv_otm4';
+  const isCallSkew = isCallSkewStrategyId(strategyId);
+  const isVolRvLike = isVolRvStyleStrategyId(strategyId);
   const isVolRvOtm4 = strategyId === 'csi300_vol_rv_otm4';
+  const callSkewFetchDelta = isCallSkew ? callSkewOtmDelta : targetOtmDelta;
   const effectiveShortStrike: QisVolRvShortStrikeMode = isVolRvOtm4
     ? 'otm4'
     : shortStrikeMode;
@@ -631,6 +728,8 @@ const QisView: React.FC = () => {
         bookMode,
         shortStructure,
         shortStrikeMode,
+        callSkewOtmDelta,
+        callSkewVegaHedge,
         hedgerMode,
         basketReady: basketBuild.ready,
         basketMethod: basketBuild.method,
@@ -667,6 +766,8 @@ const QisView: React.FC = () => {
       bookMode,
       shortStructure,
       shortStrikeMode,
+      callSkewOtmDelta,
+      callSkewVegaHedge,
       hedgerMode,
       basketBuild,
       carryOpenEveryN,
@@ -775,7 +876,9 @@ const QisView: React.FC = () => {
     setLoadStatus(
       refresh
         ? '强制重算并覆盖缓存（可能需数分钟）…'
-        : isVolRv
+        : isCallSkew
+          ? '加载 Call Skew（优先读库；未命中时首次可能需数分钟）…'
+          : isVolRv
           ? isVolRvOtm4
             ? '加载 Vol RV OTM4（优先读库；未命中时首次可能需数分钟）…'
             : '加载 Vol RV（优先读库；未命中时首次可能需数分钟）…'
@@ -850,14 +953,15 @@ const QisView: React.FC = () => {
             stopOn,
             maxDdPct / 100,
             reboundRatio,
-            isVolRv
+            isVolRvLike
               ? {
                   universe: volUniverse,
                   tilt: volTilt,
                   book_mode: bookMode,
                   short_structure: shortStructure,
                   short_strike_mode: effectiveShortStrike,
-                  target_otm_delta: targetOtmDelta,
+                  target_otm_delta: callSkewFetchDelta,
+                  vega_hedge_open: isCallSkew ? callSkewVegaHedge : undefined,
                   long_delta_threshold: longDeltaThr,
                   lambda_tilt: lambdaTilt,
                   l_min: lMin,
@@ -1149,6 +1253,130 @@ const QisView: React.FC = () => {
     data?.nav?.length,
     data?.summary?.start,
     data?.summary?.end,
+  ]);
+
+  // Call Skew Compare: overlay the other OTM delta (20 vs 30) without refetching the primary curve.
+  useEffect(() => {
+    if (!isCallSkew) {
+      setCallSkewOverlayNav({});
+      setCallSkewCompareStatus('');
+      return;
+    }
+    const presets = CALL_SKEW_COMPARE_PRESETS.filter(
+      (p) =>
+        callSkewCompareIds.includes(p.id) &&
+        !callSkewCompareIsPrimary(p, callSkewOtmDelta, callSkewVegaHedge),
+    );
+    setCallSkewOverlayNav((prev) => {
+      const next: Partial<Record<CallSkewCompareId, { d: string; nav: number }[]>> = {};
+      for (const p of presets) {
+        const hit = prev[p.id];
+        if (hit) next[p.id] = hit;
+      }
+      return next;
+    });
+    if (!presets.length) {
+      setCallSkewCompareStatus('');
+      return;
+    }
+    if (loading || !data?.nav?.length) {
+      setCallSkewCompareStatus('等待主曲线…');
+      return;
+    }
+
+    const ac = new AbortController();
+    setCallSkewCompareStatus(`Compare 拉取中（${presets.length}）…`);
+
+    Promise.all(
+      presets.map(async (p) => {
+        try {
+          const d = await fetchQisBacktest(
+            'qis_call_skew',
+            false,
+            {
+              signal: ac.signal,
+              onRetry: ({ attempt, maxAttempts, delayMs }) => {
+                setCallSkewCompareStatus(
+                  `Compare ${p.label} 等待缓存/冷启动（${attempt}/${maxAttempts}，~${Math.ceil(delayMs / 1000)}s）…`,
+                );
+              },
+            },
+            252,
+            '3M-6M',
+            'both',
+            'iv',
+            'quantile',
+            false,
+            0.1,
+            0.9,
+            {
+              universe: volUniverse,
+              target_otm_delta: callSkewCompareFetch(p, callSkewOtmDelta, callSkewVegaHedge).delta,
+              vega_hedge_open: callSkewCompareFetch(p, callSkewOtmDelta, callSkewVegaHedge).hedge,
+              long_delta_threshold: longDeltaThr,
+              hedger_mode: hedgerMode,
+              ...volRvCostParams,
+              ablation: true,
+            },
+          );
+          const nav = (d.nav ?? [])
+            .map((r) => ({
+              d: String(r.d ?? '').slice(0, 10),
+              nav: Number(r.nav),
+            }))
+            .filter((r) => r.d && Number.isFinite(r.nav));
+          const hit = d._cache?.hit;
+          const src = d._cache?.source;
+          return {
+            id: p.id,
+            nav,
+            cacheLabel: hit ? `HIT/${src ?? '?'}` : 'MISS',
+          } as const;
+        } catch (e) {
+          if ((e as Error)?.name === 'AbortError' || ac.signal.aborted) throw e;
+          return { id: p.id, nav: [] as { d: string; nav: number }[], cacheLabel: 'FAIL' } as const;
+        }
+      }),
+    )
+      .then((rows) => {
+        if (ac.signal.aborted) return;
+        const next: Partial<Record<CallSkewCompareId, { d: string; nav: number }[]>> = {};
+        let ok = 0;
+        const tags: string[] = [];
+        for (const row of rows) {
+          tags.push(`${row.id}:${row.cacheLabel}`);
+          if (row.nav.length) {
+            next[row.id] = row.nav;
+            ok += 1;
+          }
+        }
+        setCallSkewOverlayNav(next);
+        const fail = presets.length - ok;
+        setCallSkewCompareStatus(
+          fail > 0
+            ? `Compare ${ok}/${presets.length}（失败 ${fail}）· ${tags.join(' · ')}`
+            : `Compare ${ok} 条叠加 · ${tags.join(' · ')}`,
+        );
+      })
+      .catch((e) => {
+        if ((e as Error)?.name === 'AbortError' || ac.signal.aborted) return;
+        setCallSkewCompareStatus(`Compare 拉取失败：${((e as Error)?.message || String(e)).slice(0, 120)}`);
+      });
+
+    return () => ac.abort();
+    // callSkewOverlayNav intentionally omitted: seeded synchronously above.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [
+    isCallSkew,
+    callSkewCompareIds,
+    callSkewOtmDelta,
+    callSkewVegaHedge,
+    volUniverse,
+    longDeltaThr,
+    hedgerMode,
+    volRvCostParams,
+    loading,
+    data?.nav?.length,
   ]);
 
   // Preload CSVC300C metrics aligned to primary Vol RV window (for 绩效指标 toggle).
@@ -1450,6 +1678,19 @@ const QisView: React.FC = () => {
     [volRvCompareIds],
   );
 
+  const callSkewActiveCompare = useMemo(
+    () => CALL_SKEW_COMPARE_PRESETS.filter((p) => callSkewCompareIds.includes(p.id)),
+    [callSkewCompareIds],
+  );
+
+  const callSkewCompareKeys = useMemo(
+    () =>
+      callSkewActiveCompare
+        .filter((p) => !callSkewCompareIsPrimary(p, callSkewOtmDelta, callSkewVegaHedge))
+        .map((p) => `cmp_${p.id}`),
+    [callSkewActiveCompare, callSkewOtmDelta, callSkewVegaHedge],
+  );
+
   const volRvCompareKeys = useMemo(
     () =>
       volRvActiveCompare
@@ -1464,10 +1705,23 @@ const QisView: React.FC = () => {
     const step1ByD = new Map((data.ablation?.step1_eod_vanilla ?? []).map((p) => [p.d, p.nav]));
     const step2ByD = new Map((data.ablation?.step2_long_threshold ?? []).map((p) => [p.d, p.nav]));
     const day = (v: unknown) => String(v ?? '').slice(0, 10);
-    const overlayMaps = new Map<VolRvCompareId, Map<string, number>>();
+    const overlayMaps = new Map<string, Map<string, number>>();
     for (const p of volRvActiveCompare) {
       if (volRvPrimaryMatchesCompare(p, volTilt, bookMode, shortStructure, effectiveShortStrike)) continue;
       const series = volRvOverlayNav[p.id];
+      if (!series?.length) continue;
+      overlayMaps.set(
+        p.id,
+        new Map(
+          series
+            .map((x) => [day(x.d), Number(x.nav)] as const)
+            .filter((x) => x[0] && Number.isFinite(x[1])),
+        ),
+      );
+    }
+    for (const p of callSkewActiveCompare) {
+      if (callSkewCompareIsPrimary(p, callSkewOtmDelta, callSkewVegaHedge)) continue;
+      const series = callSkewOverlayNav[p.id];
       if (!series?.length) continue;
       overlayMaps.set(
         p.id,
@@ -1497,7 +1751,19 @@ const QisView: React.FC = () => {
       }
       return row;
     });
-  }, [data, byKind, volRvActiveCompare, volRvOverlayNav, volTilt, bookMode, shortStructure]);
+  }, [
+    data,
+    byKind,
+    volRvActiveCompare,
+    volRvOverlayNav,
+    volTilt,
+    bookMode,
+    shortStructure,
+    callSkewActiveCompare,
+    callSkewOverlayNav,
+    callSkewOtmDelta,
+    callSkewVegaHedge,
+  ]);
 
   const volRvDailyAttrChart = useMemo(() => {
     const a = data?.pnl_attribution;
@@ -1623,7 +1889,7 @@ const QisView: React.FC = () => {
       tenor_pair: activeTenor,
       side_mode: activeSide,
       spread_mode: activeSpread,
-      vol_universe: isVolRv ? volUniverse : null,
+      vol_universe: isVolRvLike ? volUniverse : null,
       vol_tilt: isVolRv ? volTilt : null,
       vol_book_mode: isVolRv ? bookMode : null,
       vol_short_structure: isVolRv ? shortStructure : null,
@@ -1642,7 +1908,9 @@ const QisView: React.FC = () => {
       cache_hit: data?._cache?.hit ?? null,
       signal_impl_hint: isCalVol
         ? 'backend/engine/calendar_vol_strategy.py'
-        : isVolRv
+        : isCallSkew
+          ? 'backend/engine/call_skew_strategy.py'
+          : isVolRv
           ? 'backend/engine (csi300_vol_rv)'
           : null,
     },
@@ -1837,7 +2105,7 @@ const QisView: React.FC = () => {
             Systematic Trading Strategies
           </h2>
           <p className="text-[11px] text-slate-500 max-w-3xl mt-1">
-            QIS：Vol RV + Long Skew + Short Kurtosis + Kurtosis–Corridor + Kurtosis Term Structure 五支柱，以及 Carry / Calendar Vol / Basket。
+            QIS：Vol RV、Call Skew、Higher Order Risk，以及 Carry / Calendar Vol / Basket。
             缓存 <code className="font-mono">qis_results.sqlite</code>。
           </p>
         </div>
@@ -1845,10 +2113,11 @@ const QisView: React.FC = () => {
           <div className="flex flex-wrap items-center justify-end gap-2">
             <select
               className="px-3 py-1.5 text-xs font-bold border border-slate-200 rounded-md bg-slate-50 text-[#000066] disabled:opacity-60"
-              value={family}
+              value={isHom ? HIGHER_ORDER_RISK : family}
               disabled={loading}
               onChange={(e) => {
-                const next = e.target.value as FamilyKey;
+                const raw = e.target.value;
+                const next = (raw === HIGHER_ORDER_RISK ? homFamily : raw) as FamilyKey;
                 setFamily(next);
                 setData(null);
                 setErr(null);
@@ -1872,10 +2141,8 @@ const QisView: React.FC = () => {
               <option value="calendar_vol">Equity Calendar Vol</option>
               <option value="csi300_vol_rv">Vol RV</option>
               <option value="csi300_vol_rv_otm4">Vol RV OTM4 Calls</option>
-              <option value="qis_long_skew">Long Skew</option>
-              <option value="qis_short_kurtosis">Short Kurtosis</option>
-              <option value="qis_kurt_corr_var_rv">Kurtosis–Corridor Var RV</option>
-              <option value="qis_kurt_term_structure">Kurtosis Term Structure</option>
+              <option value="qis_call_skew">Call Skew</option>
+              <option value={HIGHER_ORDER_RISK}>Higher Order Risk</option>
               <option value="qis_basket">QIS Basket</option>
               <option value="autocallable_snowball">Autocallable Snowball</option>
               <option value="tengbo_huiying">腾波慧盈</option>
@@ -1884,8 +2151,10 @@ const QisView: React.FC = () => {
               type="button"
               disabled={loading}
               onClick={(e) => load(e.shiftKey)}
-              className={`inline-flex items-center gap-1 px-3 py-1.5 text-xs font-bold rounded-md text-white disabled:opacity-60 ${
-                paramsDirty ? 'bg-amber-600 hover:bg-amber-700' : 'bg-[#000066]'
+              className={`inline-flex items-center gap-1 px-3 py-1.5 text-xs font-bold rounded-md disabled:opacity-60 ${
+                paramsDirty
+                  ? 'bg-[#EAB308] text-[#000066] hover:brightness-95'
+                  : 'bg-[#000066] text-white'
               }`}
               title={
                 paramsDirty
@@ -1896,7 +2165,7 @@ const QisView: React.FC = () => {
               <RefreshCw size={12} className={loading ? 'animate-spin' : undefined} />{' '}
               {paramsDirty ? 'Refresh 应用细调' : 'Refresh'}
             </button>
-            {(isCalVol || isVolRv) && (
+            {(isCalVol || isVolRvLike) && (
               <a
                 href={qisHoldingsExcelUrl(
                   strategyId,
@@ -1908,14 +2177,15 @@ const QisView: React.FC = () => {
                   stopOn,
                   maxDdPct / 100,
                   reboundRatio,
-                  isVolRv
+                  isVolRvLike
                     ? {
                         universe: volUniverse,
                         tilt: volTilt,
                         book_mode: bookMode,
                         short_structure: shortStructure,
                         short_strike_mode: effectiveShortStrike,
-                        target_otm_delta: targetOtmDelta,
+                        target_otm_delta: callSkewFetchDelta,
+                        vega_hedge_open: isCallSkew ? callSkewVegaHedge : undefined,
                         long_delta_threshold: longDeltaThr,
                         lambda_tilt: lambdaTilt,
                         l_min: lMin,
@@ -2255,7 +2525,7 @@ const QisView: React.FC = () => {
               )}
             </div>
           )}
-          {isVolRv && (
+          {isVolRvLike && (
             <div className="flex flex-col gap-1.5 w-full max-w-3xl">
               <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5 justify-end">
                 <div className="flex items-center gap-1.5">
@@ -2274,6 +2544,104 @@ const QisView: React.FC = () => {
                     ))}
                   </div>
                 </div>
+                {isCallSkew && (
+                  <>
+                  <span
+                    className="px-2 py-0.5 text-[10px] font-bold rounded-md border border-[#000066]/20 bg-[#000066]/[0.04] text-[#000066]"
+                    title={
+                      callSkewVegaHedge
+                        ? `Daily open tilts lots to offset live-book vega; rich side from ATM−OTM IV vs past ${252} sessions`
+                        : `Near-month long ATM call / short ${callSkewDeltaLabel(callSkewOtmDelta)} call, vega-neutral at open`
+                    }
+                  >
+                    Long ATM Call / Short {callSkewDeltaLabel(callSkewOtmDelta)} Call ·{' '}
+                    {callSkewVegaHedge ? 'vega hedge open' : 'vega-neutral'} · 1M
+                  </span>
+                  <div className="flex items-center gap-1.5">
+                    <span className="text-[9px] font-bold uppercase tracking-wide text-slate-400">Open</span>
+                    <div className="flex rounded-md border border-slate-200 overflow-hidden">
+                      <button
+                        type="button"
+                        disabled={loading}
+                        title="每日固定开仓，开仓日 vega 中性"
+                        onClick={() => setCallSkewVegaHedge(false)}
+                        className={segBtnClass(!callSkewVegaHedge, loading)}
+                      >
+                        固定
+                      </button>
+                      <button
+                        type="button"
+                        disabled={loading}
+                        title="在固定开仓上调整手数，对冲台账剩余 vega"
+                        onClick={() => setCallSkewVegaHedge(true)}
+                        className={segBtnClass(callSkewVegaHedge, loading)}
+                      >
+                        对冲开仓
+                      </button>
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-1.5">
+                    <span className="text-[9px] font-bold uppercase tracking-wide text-slate-400">OTM Δ</span>
+                    <div className="flex rounded-md border border-slate-200 overflow-hidden">
+                      {CALL_SKEW_OTM_DELTAS.map((d) => (
+                        <button
+                          key={d}
+                          type="button"
+                          disabled={loading}
+                          title={`卖出近月 ${callSkewDeltaLabel(d)} call（${d.toFixed(1)}）`}
+                          onClick={() => setCallSkewOtmDelta(d)}
+                          className={segBtnClass(Math.abs(callSkewOtmDelta - d) < 1e-9, loading)}
+                        >
+                          {callSkewDeltaLabel(d)}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-1.5 flex-wrap">
+                    <span className="text-[9px] font-bold uppercase tracking-wide text-slate-400">
+                      Compare
+                    </span>
+                    <div className="flex flex-wrap rounded-md border border-slate-200 overflow-hidden">
+                      {CALL_SKEW_COMPARE_PRESETS.map((p) => {
+                        const selected = callSkewCompareIds.includes(p.id);
+                        const isPrimary = callSkewCompareIsPrimary(p, callSkewOtmDelta, callSkewVegaHedge);
+                        return (
+                          <button
+                            key={p.id}
+                            type="button"
+                            disabled={isPrimary}
+                            title={
+                              isPrimary
+                                ? `${p.hint}（当前主曲线，无需叠加）`
+                                : `叠加净值：${p.hint}（优先读结果库缓存）`
+                            }
+                            onClick={() => {
+                              setCallSkewCompareIds((prev) =>
+                                prev.includes(p.id)
+                                  ? prev.filter((x) => x !== p.id)
+                                  : [...prev, p.id],
+                              );
+                            }}
+                            className={`${segBtnClass(selected || isPrimary, isPrimary)} ${
+                              isPrimary ? 'opacity-70 cursor-default' : ''
+                            }`}
+                            style={
+                              selected || isPrimary
+                                ? { boxShadow: `inset 0 -2px 0 ${p.color}` }
+                                : undefined
+                            }
+                          >
+                            {p.label}
+                            {isPrimary ? ' · 主' : ''}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                  </>
+                )}
+                {isVolRv && (
+                <>
                 <div className="flex items-center gap-1.5">
                   <span className="text-[9px] font-bold uppercase tracking-wide text-slate-400">Tilt</span>
                   <div className="flex rounded-md border border-slate-200 overflow-hidden">
@@ -2417,6 +2785,8 @@ const QisView: React.FC = () => {
                     })}
                   </div>
                 </div>
+                </>
+                )}
                 <div className="flex items-center gap-1.5">
                   <span className="text-[9px] font-bold uppercase tracking-wide text-slate-400">Hedger</span>
                   <div className="flex rounded-md border border-slate-200 overflow-hidden">
@@ -2440,6 +2810,7 @@ const QisView: React.FC = () => {
                 </div>
               </div>
               <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5 justify-end">
+                {isVolRv && (
                 <label
                   className={`flex items-center gap-1 text-[10px] ${
                     bookMode === 'short_only' ? 'text-slate-300' : 'text-slate-500'
@@ -2461,12 +2832,15 @@ const QisView: React.FC = () => {
                     className="w-14 px-1 py-0.5 border border-slate-200 rounded text-[10px] font-bold text-[#000066] disabled:opacity-40"
                   />
                 </label>
+                )}
                 <label
                   className={`flex items-center gap-1 text-[10px] ${
-                    bookMode === 'short_only' ? 'text-slate-300' : 'text-slate-500'
+                    !isCallSkew && bookMode === 'short_only' ? 'text-slate-300' : 'text-slate-500'
                   }`}
                   title={
-                    bookMode === 'short_only'
+                    isCallSkew
+                      ? 'Call Skew 每日 flatten 近月合计 Dollar Δ'
+                      : bookMode === 'short_only'
                       ? '近端卖权书只用空头腿 flatten hedge'
                       : '远端净 delta 超过阈值才再对冲；对冲合约用对应期限期货'
                   }
@@ -2477,7 +2851,7 @@ const QisView: React.FC = () => {
                     min={0}
                     max={0.5}
                     step={0.01}
-                    disabled={loading || bookMode === 'short_only'}
+                    disabled={loading || (!isCallSkew && bookMode === 'short_only')}
                     value={longDeltaThr}
                     onChange={(e) => {
                       const v = Number(e.target.value);
@@ -2486,6 +2860,8 @@ const QisView: React.FC = () => {
                     className="w-14 px-1 py-0.5 border border-slate-200 rounded text-[10px] font-bold text-[#000066] disabled:opacity-40"
                   />
                 </label>
+                {isVolRv && (
+                <>
                 <label
                   className={`flex items-center gap-1 text-[10px] ${
                     bookMode === 'short_only' ? 'text-slate-300' : 'text-slate-500'
@@ -2547,6 +2923,8 @@ const QisView: React.FC = () => {
                     className="w-14 px-1 py-0.5 border border-slate-200 rounded text-[10px] font-bold text-[#000066] disabled:opacity-40"
                   />
                 </label>
+                </>
+                )}
                 <div className="flex items-center gap-1.5">
                   <span className="text-[9px] font-bold uppercase tracking-wide text-slate-400">
                     Vol-bump TC
@@ -2662,6 +3040,29 @@ const QisView: React.FC = () => {
           )}
           {isHom && (
             <div className="flex flex-col gap-1.5 w-full max-w-3xl">
+              <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5 justify-end">
+                <div className="flex items-center gap-1.5">
+                  <span className="text-[9px] font-bold uppercase tracking-wide text-slate-400">Strategy</span>
+                  <div className="flex flex-wrap rounded-md border border-slate-200 overflow-hidden">
+                    {HOM_STRATEGY_OPTS.map((s) => (
+                      <button
+                        key={s.key}
+                        type="button"
+                        disabled={loading}
+                        onClick={() => {
+                          setHomFamily(s.key);
+                          setFamily(s.key);
+                          setData(null);
+                          setErr(null);
+                        }}
+                        className={segBtnClass(family === s.key, loading)}
+                      >
+                        {s.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              </div>
               <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5 justify-end">
                 <div className="flex items-center gap-1.5">
                   <span className="text-[9px] font-bold uppercase tracking-wide text-slate-400">Index</span>
@@ -3029,7 +3430,7 @@ const QisView: React.FC = () => {
       </div>
 
       {paramsDirty && !loading && (
-        <div className="text-[11px] text-amber-900 bg-amber-50 border border-amber-200 rounded px-3 py-2">
+        <div className="text-[11px] text-[#000066] bg-[#EAB308]/15 border border-[#EAB308]/40 rounded px-3 py-2">
           已改细调数值（OTM δ / thr / fee / slip、止损%、Basket lookback/rebal）但尚未应用。改完后点{' '}
           <span className="font-bold">Refresh 应用细调</span>；切换策略 / Index / Method / Target vol / 子指数等会自动刷新。
         </div>
@@ -3054,7 +3455,7 @@ const QisView: React.FC = () => {
         </div>
       )}
       {err && !loading && (
-        <div className="text-xs text-amber-800 bg-amber-50 border border-amber-100 rounded p-2">{err}</div>
+        <div className="text-xs text-[#dc2626] bg-white border border-[#dc2626]/30 rounded p-2">{err}</div>
       )}
 
       {data && data.strategy_id === strategyId && (
@@ -3071,7 +3472,9 @@ const QisView: React.FC = () => {
                 {isCalVol
                   ? ` · tenor=${tenorLabel} · side=${sideLabel} · spread=${spreadLabel} · signal=${signalLabel}`
                   : ''}
-                {isVolRv
+                {isCallSkew
+                  ? ` · u=${String(data.params.universe ?? volUniverse)} · δ=${String(data.params.target_otm_delta ?? CALL_SKEW_TARGET_OTM_DELTA)} · ${data.params.vega_hedge_open ? 'vega-hedge' : 'vega-neutral'} · thr=${String(data.params.long_delta_threshold ?? longDeltaThr)}`
+                  : isVolRv
                   ? ` · u=${String(data.params.universe ?? volUniverse)} · tilt=${String(data.params.tilt ?? volTilt)} · book=${String(data.params.book_mode ?? bookMode)} · sk=${String(data.params.short_strike_mode ?? effectiveShortStrike)}${(data.params.book_mode ?? bookMode) === 'short_only' && (data.params.short_strike_mode ?? effectiveShortStrike) === 'atm' ? ` · short=${String(data.params.short_structure ?? shortStructure)}` : ''} · δ=${String(data.params.target_otm_delta ?? targetOtmDelta)} · thr=${String(data.params.long_delta_threshold ?? longDeltaThr)} · λ=${String(data.params.lambda_tilt ?? lambdaTilt)}`
                   : ''}
                 {isBasket
@@ -3194,6 +3597,15 @@ const QisView: React.FC = () => {
             ) : (
               <div className="text-[11px] text-slate-600 leading-relaxed space-y-1.5 border-t border-slate-100 pt-3">
                 <p>{data.description}</p>
+                {isCallSkew && (
+                  <p>
+                    {callSkewVegaHedge
+                      ? `近月 Long ATM Call / Short ${callSkewDeltaLabel(callSkewOtmDelta)} Call。每日固定开仓之外，用开仓前台账剩余 vega 调整当天手数：ATM(IV)−OTM(IV) 高于过去 252 日中位数时改 ATM 手数，低于中位数时改 OTM 手数。OTM 少卖超过当日新开卖量时允许改为买入。`
+                      : `近月 Long ATM Call / Short ${callSkewDeltaLabel(callSkewOtmDelta)} Call，开仓当日 vega 中性，之后不按日再配平。`}
+                    每日重叠 vintage；剩余 DTE≤n_roll 平仓。EOD 用最近期货对冲合计 Dollar Δ。
+                    Black-76 希腊分解与 Vol RV 台账同口径。
+                  </p>
+                )}
                 {isVolRv && (
                   <p>
                     Book：both=近端卖+远端买；short_only=只做近端卖权+Δ对冲（Carry 默认，可再选 Strangle / Call only / Put only）；
@@ -3212,9 +3624,9 @@ const QisView: React.FC = () => {
                   key={l.id}
                   className={`px-2 py-1 text-[10px] font-bold rounded border ${
                     l.weight > 0
-                      ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
+                      ? 'bg-white text-[#16a34a] border-[#16a34a]/30'
                       : l.weight < 0
-                        ? 'bg-rose-50 text-rose-800 border-rose-200'
+                        ? 'bg-white text-[#dc2626] border-[#dc2626]/30'
                         : 'bg-slate-50 text-slate-700 border-slate-200'
                   }`}
                 >
@@ -3237,7 +3649,7 @@ const QisView: React.FC = () => {
                   <div>MMF: {Number(data.params?.mmf_rate ?? 0.02) * 100}% p.a.</div>
                   <div>Take-profit: {Number(data.params?.take_profit_pa ?? 0.06) * 100}% p.a.</div>
                 </>
-              ) : isVolRv ? (
+              ) : isVolRvLike ? (
                 <>
                   <div>
                     Vol-bump TC: {volRvCostTotals?.useVolBump || data.params?.use_vol_bump_tc ? 'On' : 'Off'}
@@ -3277,7 +3689,11 @@ const QisView: React.FC = () => {
             <ChartZoomFrame
               data={navChart}
               yKeys={
-                isVolRv
+                isCallSkew
+                  ? callSkewCompareKeys.length
+                    ? ['nav', ...callSkewCompareKeys]
+                    : ['nav']
+                  : isVolRv
                   ? volRvCompareKeys.length
                     ? ['nav', ...volRvCompareKeys]
                     : ['nav', 'nav_step2', 'nav_step1']
@@ -3289,7 +3705,11 @@ const QisView: React.FC = () => {
               }
               recalcMode="rebase"
               recalcKeys={
-                isVolRv
+                isCallSkew
+                  ? callSkewCompareKeys.length
+                    ? ['nav', ...callSkewCompareKeys]
+                    : ['nav']
+                  : isVolRv
                   ? volRvCompareKeys.length
                     ? ['nav', ...volRvCompareKeys]
                     : ['nav', 'nav_step2', 'nav_step1']
@@ -3305,7 +3725,7 @@ const QisView: React.FC = () => {
                     data={win.data}
                     onClick={(state) => {
                       const label = (state as { activeLabel?: string | number } | undefined)?.activeLabel;
-                      if ((isVolRv || isHomFamily || isBasket) && label != null) setLedgerChartDate(String(label));
+                      if ((isVolRvLike || isHomFamily || isBasket) && label != null) setLedgerChartDate(String(label));
                       if (isAutocall && label != null) setAcInspectDate(String(label));
                     }}
                   >
@@ -3317,7 +3737,7 @@ const QisView: React.FC = () => {
                       domain={win.yDomain ?? ['auto', 'auto']}
                       allowDataOverflow={!!win.yDomain}
                     />
-                    {!isVolRv && !isBasket && !isAutocall && !isTengbo && (
+                    {!isVolRvLike && !isBasket && !isAutocall && !isTengbo && (
                       <YAxis yAxisId="sos" orientation="right" tick={{ fontSize: 9 }} domain={['auto', 'auto']} />
                     )}
                     <Tooltip contentStyle={{ fontSize: 11 }} />
@@ -3327,7 +3747,9 @@ const QisView: React.FC = () => {
                       type="monotone"
                       dataKey="nav"
                       name={
-                        isVolRv
+                        isCallSkew
+                          ? `Call Skew ${callSkewDeltaLabel(callSkewOtmDelta)}${callSkewVegaHedge ? ' 对冲' : ''} NAV`
+                          : isVolRv
                           ? volRvCompareKeys.length
                             ? `主 · ${volTilt}/${bookMode}/${effectiveShortStrike}${
                                 bookMode === 'short_only' && effectiveShortStrike === 'atm'
@@ -3343,10 +3765,30 @@ const QisView: React.FC = () => {
                                 ? '腾波慧盈 NAV'
                               : 'NAV multiple'
                       }
-                      stroke={isVolRv ? VOL_RV_CHART.step3 : CHART.nav}
+                      stroke={isVolRvLike ? VOL_RV_CHART.step3 : CHART.nav}
                       dot={false}
                       strokeWidth={2}
                     />
+                    {isCallSkew &&
+                      callSkewActiveCompare.map((p) => {
+                        if (callSkewCompareIsPrimary(p, callSkewOtmDelta, callSkewVegaHedge)) return null;
+                        if (!callSkewOverlayNav[p.id]?.length) return null;
+                        return (
+                          <Line
+                            key={p.id}
+                            yAxisId="nav"
+                            type="monotone"
+                            dataKey={`cmp_${p.id}`}
+                            name={`Call Skew ${p.label}`}
+                            stroke={p.color}
+                            dot={false}
+                            strokeWidth={2}
+                            strokeDasharray="6 3"
+                            connectNulls
+                            isAnimationActive={false}
+                          />
+                        );
+                      })}
                     {isVolRv &&
                       volRvActiveCompare.map((p) => {
                         if (volRvPrimaryMatchesCompare(p, volTilt, bookMode, shortStructure, effectiveShortStrike)) {
@@ -3407,7 +3849,7 @@ const QisView: React.FC = () => {
                         strokeDasharray="4 3"
                       />
                     )}
-                    {!isVolRv && !isBasket && !isAutocall && !isTengbo && (
+                    {!isVolRvLike && !isBasket && !isAutocall && !isTengbo && (
                       <>
                         <Line yAxisId="sos" type="monotone" dataKey="sos" name={sosLabel} stroke={CHART.spread} dot={false} strokeWidth={1} strokeOpacity={0.55} />
                         <Line yAxisId="sos" type="monotone" dataKey="long_pt" name="Long" stroke={CHART.long} strokeWidth={0} dot={markerDot(CHART.long)} activeDot={false} legendType="circle" connectNulls={false} isAnimationActive={false} />
@@ -3422,8 +3864,15 @@ const QisView: React.FC = () => {
             {isVolRv && volRvCompareStatus && (
               <p className="text-[10px] text-slate-500 mt-2 font-mono">{volRvCompareStatus}</p>
             )}
+            {isCallSkew && callSkewCompareStatus && (
+              <p className="text-[10px] text-slate-500 mt-2 font-mono">{callSkewCompareStatus}</p>
+            )}
             <p className="text-[9px] text-slate-400 mt-1">
-              {isVolRv
+              {isCallSkew
+                ? callSkewCompareKeys.length
+                  ? '实线为主曲线净值；虚线为 Compare 叠加（另一档 OTM Δ，或固定开仓 / 对冲开仓）。点击日期打开当日持仓台账。贴边滑条可缩放/平移。'
+                  : 'Call Skew 净值（每日 Dollar Δ 对冲）。可选固定开仓或对冲开仓，OTM Δ 可选 20 或 30；Compare 可叠加另一档。点击日期打开当日持仓台账。贴边滑条可缩放/平移。'
+                : isVolRv
                 ? volRvCompareKeys.length
                   ? '实线为主策略净值；彩色虚线为 Compare 叠加（子策略用各自 Tilt λ/L 缓存；CSVC300C 为 Wind 基准，close÷首日）。与主曲线相同的预设显示为「· 主」。点击日期打开台账。'
                   : '主曲线 Step3（动态杠杆，实线）；Step2 长端阈值虚线；Step1 全量 EOD 对冲虚线。可用上方 Compare 叠加 Balanced / Carry / CSVC300C 等。点击曲线上的日期打开当日持仓台账。贴边滑条可缩放/平移。'
@@ -3437,9 +3886,11 @@ const QisView: React.FC = () => {
 
           {isVolRv && <QisVolRvIvChart history={data?.iv_history} />}
 
+          {isCallSkew && <QisCallSkewIvChart history={data?.iv_history} />}
+
           {isVolRv && <QisVolRvPremiumChart history={data?.premium_history} />}
 
-          {isVolRv && (
+          {isVolRvLike && (
             <QisLedgerPanel
               chartDate={ledgerChartDate}
               params={{
@@ -3449,7 +3900,8 @@ const QisView: React.FC = () => {
                 book_mode: bookMode,
                 short_structure: shortStructure,
                 short_strike_mode: effectiveShortStrike,
-                target_otm_delta: targetOtmDelta,
+                target_otm_delta: callSkewFetchDelta,
+                vega_hedge_open: isCallSkew ? callSkewVegaHedge : undefined,
                 long_delta_threshold: longDeltaThr,
                 lambda_tilt: lambdaTilt,
                 l_min: lMin,
@@ -3619,7 +4071,7 @@ const QisView: React.FC = () => {
             </>
           )}
 
-          {isVolRv && volRvCumAttrChart.length > 0 && (
+          {isVolRvLike && volRvCumAttrChart.length > 0 && (
             <>
               {volRvCostTotals && (
                 <div className="bg-white rounded-lg border border-slate-200 p-4 overflow-x-auto">

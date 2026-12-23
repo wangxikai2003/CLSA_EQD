@@ -19,6 +19,7 @@ needs_vol_db = pytest.mark.skipif(
 )
 
 from engine.hom import STRATEGY_IDS, hom_cache_sig, run_hom
+from engine.hom.backtest_core import HomBacktestEngine, OpenBook
 from engine.hom.strategies import KURT_PRESETS, normalize_preset, resolve_depth_and_risk, resolve_min_mid_tick
 from engine.hom.universe import HOM_UNIVERSES, normalize_universe
 
@@ -223,3 +224,35 @@ def test_hom_kurt_ts_ladder_deferred_survives_front_roll():
         if str(t.get("action_type")) == "CLOSE" and str(t.get("vintage_id") or "").endswith("_FRONT")
     ]
     assert front_closes and def_closes
+
+
+def test_hom_eod_marks_forward_uses_gross_lots_when_books_offset():
+    eng = HomBacktestEngine.__new__(HomBacktestEngine)
+    eng.m_opt = 100.0
+    code = "IO2106-C-5300.CFE"
+    books = [
+        OpenBook(
+            legs=[{"wind_code": code, "n": 10.0, "delta": 0.3, "gamma": 0.003, "vega": 8.0, "theta": -2.0, "forward": 5268.6, "mid": 39.4, "strike": 5300.0, "cp": "C", "expiry": "2021-06-18"}],
+            expiry="2021-06-18",
+            open_date="2021-05-25",
+            open_value=0.0,
+            forward0=5268.6,
+            ivar=0.0,
+            iskew=0.0,
+            ikurt=0.0,
+            units=1.0,
+        ),
+        OpenBook(
+            legs=[{"wind_code": code, "n": -10.2, "delta": 0.3, "gamma": 0.003, "vega": 8.0, "theta": -2.0, "forward": 5268.6, "mid": 39.4, "strike": 5300.0, "cp": "C", "expiry": "2021-06-18"}],
+            expiry="2021-06-18",
+            open_date="2021-05-17",
+            open_value=0.0,
+            forward0=5268.6,
+            ivar=0.0,
+            iskew=0.0,
+            ikurt=0.0,
+            units=1.0,
+        ),
+    ]
+    marks = eng._eod_marks(books)
+    assert marks[code]["forward"] == pytest.approx(5268.6)

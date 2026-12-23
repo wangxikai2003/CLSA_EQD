@@ -1115,6 +1115,10 @@ def repair_stale_option_forwards(rows: List[Dict[str, Any]]) -> List[Dict[str, A
         f = fwd_map.get((prod or "", d, exp))
         if f is None:
             continue
+        try:
+            old_f = float(r.get("forward"))
+        except (TypeError, ValueError):
+            old_f = float("nan")
         r["forward"] = f
         try:
             ht = float(r.get("eod_hedge_pt_delta"))
@@ -1122,6 +1126,20 @@ def repair_stale_option_forwards(rows: List[Dict[str, Any]]) -> List[Dict[str, A
                 r["eod_delta"] = ht * f
         except (TypeError, ValueError):
             pass
+        # Cash gamma was marked with the stored F (Γ_c ∝ F²). A repaired F
+        # must rescale gamma too; otherwise the Greeks chart keeps the spike.
+        try:
+            g = float(r.get("eod_gamma"))
+        except (TypeError, ValueError):
+            g = float("nan")
+        if (
+            math.isfinite(g)
+            and math.isfinite(old_f)
+            and old_f > 0
+            and f > 0
+            and abs(old_f - f) > 1e-9
+        ):
+            r["eod_gamma"] = g * (f / old_f) ** 2
     return rows
 
 

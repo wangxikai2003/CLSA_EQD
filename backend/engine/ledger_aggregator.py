@@ -245,20 +245,27 @@ def build_position_ledger(
             # Ledger dollar Δ / Γ_c always mark on F (spot kept on row for display only).
             # Dollar Δ = n·δ·m·F (no ×0.01) — same CNY units as Γ_c's shift in dollar-delta.
             F_mark = _finite(mark.get("forward"))
-            if F_mark is None or F_mark <= 0:
-                F_mark = float(close)
+            if is_fut:
+                # Futures Dollar Δ marks on the futures close.
+                if F_mark is None or F_mark <= 0:
+                    F_mark = float(close) if math.isfinite(float(close)) else None
+            elif F_mark is None or F_mark <= 0:
+                # Option premium is not an underlier. A missing F must not
+                # fall back to the option close, or cash gamma collapses.
+                F_mark = None
+            underlier = float(F_mark) if F_mark is not None and F_mark > 0 else float("nan")
             rg = report_greeks(
                 delta=unit_delta,
                 gamma=unit_gamma,
                 vega=unit_vega,
                 theta=unit_theta,
-                underlier=float(F_mark),
+                underlier=underlier,
                 multiplier=float(mult),
                 spot=None,
                 is_future=is_fut,
             )
             hedge_pt = curr_pos * rg["hedge_pt_delta"]
-            dollar_delta = hedge_pt * float(F_mark)
+            dollar_delta = hedge_pt * underlier if math.isfinite(underlier) and underlier > 0 else 0.0
 
             role = _dominant_role((prev or {}).get("roles") or {}, trades)
             ledger_rows.append(
@@ -287,7 +294,7 @@ def build_position_ledger(
                     "cp": None if cp is None else str(cp).upper()[:1],
                     "expiry": None if expiry is None else str(expiry)[:10],
                     "spot": spot,
-                    "forward": float(F_mark) if math.isfinite(float(F_mark)) else None,
+                    "forward": float(underlier) if math.isfinite(underlier) and underlier > 0 else None,
                 }
             )
             for t in trades:

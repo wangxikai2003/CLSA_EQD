@@ -231,6 +231,71 @@ def _ensure_hom(
 
 
 
+def _attach_call_skew_iv_history(
+    payload: Dict[str, Any],
+    *,
+    universe: str,
+    target_otm_delta: float,
+) -> Dict[str, Any]:
+    """Fill near-month ATM / OTM IV series when a cached Call Skew payload lacks them."""
+    hist = payload.get("iv_history") if isinstance(payload, dict) else None
+    if (
+        isinstance(hist, dict)
+        and hist.get("call_skew_atm_iv")
+        and hist.get("call_skew_iv_spread")
+        and hist.get("call_skew_iv_spread_median")
+    ):
+        return payload
+    if isinstance(hist, dict) and hist.get("call_skew_iv_spread") and not hist.get("call_skew_iv_spread_median"):
+        try:
+            from engine.call_skew_strategy import call_skew_spread_median_series
+
+            payload = dict(payload)
+            merged = dict(hist)
+            merged["call_skew_iv_spread_median"] = call_skew_spread_median_series(
+                hist.get("call_skew_iv_spread") or []
+            )
+            meta = dict(merged.get("call_skew_iv_meta") or {})
+            meta.setdefault("spread_median_window", 252)
+            meta.setdefault("spread_median_min_obs", 20)
+            meta.setdefault("spread_median", "prior finite spreads only")
+            merged["call_skew_iv_meta"] = meta
+            payload["iv_history"] = merged
+            if merged.get("call_skew_atm_iv"):
+                return payload
+            hist = merged
+        except Exception:
+            pass
+    try:
+        from engine.call_skew_strategy import CallSkewEngine
+
+        eng = CallSkewEngine(universe=universe, target_otm_delta=target_otm_delta)
+        opt, spot, fut = eng._load()
+        opt_by_day = {td: g.copy() for td, g in opt.groupby("trade_date")}
+        fut_by_day = eng._fut_map(fut)
+        existing_dates = hist.get("dates") if isinstance(hist, dict) else None
+        if existing_dates:
+            dates = [str(d)[:10] for d in existing_dates]
+        else:
+            dates = sorted(set(opt_by_day) & set(spot.index) & set(fut_by_day))
+            params = payload.get("params") or {}
+            start = params.get("start_date") or (payload.get("summary") or {}).get("start")
+            end = params.get("end_date") or (payload.get("summary") or {}).get("end")
+            if start:
+                dates = [d for d in dates if d >= str(start)[:10]]
+            if end:
+                dates = [d for d in dates if d <= str(end)[:10]]
+        payload = dict(payload)
+        merged = dict(hist) if isinstance(hist, dict) else {}
+        if not merged.get("dates"):
+            merged["dates"] = dates
+        merged.update(eng.build_call_skew_iv_series(dates, opt_by_day))
+        payload["iv_history"] = merged
+    except Exception:
+        pass
+    return payload
+
+
 def _attach_vol_rv_iv_history(payload: Dict[str, Any], *, universe: str, target_otm_delta: float) -> Dict[str, Any]:
     """Fill iv_history for cached payloads that predate the chart field."""
     hist = payload.get("iv_history") if isinstance(payload, dict) else None
@@ -467,6 +532,178 @@ def _ensure_vol_rv(
         signal_mode=sig,
     )
     return _tag_vol_rv_catalog(out, catalog_strategy_id, sk)
+
+
+def _call_skew_otm_delta(target_otm_delta: float) -> float:
+    """Shared QIS query default is Vol RV 0.15; Call Skew default is 0.30."""
+    raw = float(target_otm_delta)
+    if abs(raw - 0.15) < 1e-12:
+        return 0.30
+    return raw
+
+
+def _ensure_call_skew(
+    *,
+    src: str,
+    refresh: bool,
+    universe: str,
+    target_otm_delta: float,
+    long_delta_threshold: float,
+    option_fee_pct: float,
+    option_slippage_pct: float,
+    futures_fee_pct: float,
+    futures_slippage_pct: float,
+    fix_tc: float = 0.0,
+    use_vol_bump_tc: bool = False,
+    vega_hedge_open: bool = False,
+) -> Dict[str, Any]:
+    from api.v1 import qis_results_store as qrs
+    from engine.call_skew_strategy import (
+        CACHE_SIDE,
+        CACHE_SPREAD,
+        STRATEGY_ID,
+        call_skew_cache_sig,
+        call_skew_cache_tenor,
+        run_call_skew,
+    )
+    from engine.csi300_vol_rv_strategy import normalize_universe
+
+    try:
+        uni = normalize_universe(universe)
+    except ValueError as e:
+        raise HTTPException(400, str(e)) from e
+    otm = _call_skew_otm_delta(target_otm_delta)
+    cache_tenor = call_skew_cache_tenor(uni)
+    sig = call_skew_cache_sig(
+        universe=uni,
+        target_otm_delta=otm,
+        long_delta_threshold=float(long_delta_threshold),
+        option_fee_pct=float(option_fee_pct),
+        option_slippage_pct=float(option_slippage_pct),
+        futures_fee_pct=float(futures_fee_pct),
+        futures_slippage_pct=float(futures_slippage_pct),
+        fix_tc=float(fix_tc),
+        use_vol_bump_tc=bool(use_vol_bump_tc),
+        vega_hedge_open=bool(vega_hedge_open),
+    )
+    strategy_id = STRATEGY_ID
+    mem_key = (
+        strategy_id,
+        252,
+        src,
+        _INITIAL_NAV,
+        cache_tenor,
+        CACHE_SIDE,
+        CACHE_SPREAD,
+        sig,
+    )
+    if not refresh:
+        try:
+            hit = qrs.get_cached(
+                strategy_id,
+                252,
+                _INITIAL_NAV,
+                src,
+                tenor_pair=cache_tenor,
+                side_mode=CACHE_SIDE,
+                spread_mode=CACHE_SPREAD,
+                signal_mode=sig,
+            )
+        except Exception as e:
+            from storage.qis_hot_cache import QisCacheStillRunning
+
+            if isinstance(e, QisCacheStillRunning):
+                raise HTTPException(
+                    503,
+                    "Call Skew backtest still running for these params; retry shortly",
+                ) from e
+            raise
+        if hit is not None:
+            filled = _attach_call_skew_iv_history(
+                hit, universe=uni, target_otm_delta=otm
+            )
+            if filled is not hit and (filled.get("iv_history") or {}).get("call_skew_atm_iv"):
+                try:
+                    qrs.put_cached(
+                        strategy_id, 252, _INITIAL_NAV, src, filled,
+                        tenor_pair=cache_tenor, side_mode=CACHE_SIDE,
+                        spread_mode=CACHE_SPREAD, signal_mode=sig,
+                    )
+                except Exception:
+                    pass
+            return filled
+        mem = _cache.get("call_skew_map") or {}
+        if mem_key in mem:
+            mem[mem_key] = _attach_call_skew_iv_history(
+                mem[mem_key], universe=uni, target_otm_delta=otm
+            )
+            return qrs.attach_cache_meta(
+                mem[mem_key],
+                hit=True,
+                source="memory",
+                source_key=src,
+                tenor_pair=cache_tenor,
+                side_mode=CACHE_SIDE,
+                spread_mode=CACHE_SPREAD,
+                signal_mode=sig,
+            )
+    try:
+        payload = run_call_skew(
+            initial_nav=_INITIAL_NAV,
+            universe=uni,
+            target_otm_delta=otm,
+            long_delta_threshold=float(long_delta_threshold),
+            option_fee_pct=option_fee_pct,
+            option_slippage_pct=option_slippage_pct,
+            futures_fee_pct=futures_fee_pct,
+            futures_slippage_pct=futures_slippage_pct,
+            fix_tc=fix_tc,
+            use_vol_bump_tc=use_vol_bump_tc,
+            vega_hedge_open=bool(vega_hedge_open),
+        )
+    except FileNotFoundError as e:
+        qrs.mark_cache_failed(
+            strategy_id, 252, _INITIAL_NAV, src,
+            tenor_pair=cache_tenor, side_mode=CACHE_SIDE,
+            spread_mode=CACHE_SPREAD, signal_mode=sig,
+        )
+        raise HTTPException(503, str(e)) from e
+    except Exception as e:
+        qrs.mark_cache_failed(
+            strategy_id, 252, _INITIAL_NAV, src,
+            tenor_pair=cache_tenor, side_mode=CACHE_SIDE,
+            spread_mode=CACHE_SPREAD, signal_mode=sig,
+        )
+        raise HTTPException(500, f"qis_call_skew failed: {e}") from e
+    payload = _attach_call_skew_iv_history(
+        payload, universe=uni, target_otm_delta=otm
+    )
+    qrs.put_cached(
+        strategy_id,
+        252,
+        _INITIAL_NAV,
+        src,
+        payload,
+        tenor_pair=cache_tenor,
+        side_mode=CACHE_SIDE,
+        spread_mode=CACHE_SPREAD,
+        signal_mode=sig,
+    )
+    clean = {k: v for k, v in payload.items() if not str(k).startswith("_")}
+    mem = _cache.get("call_skew_map") or {}
+    mem[mem_key] = clean
+    _cache["call_skew_map"] = mem
+    return qrs.attach_cache_meta(
+        payload,
+        hit=False,
+        source="miss",
+        source_key=src,
+        persisted=True,
+        tenor_pair=cache_tenor,
+        side_mode=CACHE_SIDE,
+        spread_mode=CACHE_SPREAD,
+        signal_mode=sig,
+    )
 
 
 def _tag_vol_rv_catalog(
@@ -975,6 +1212,36 @@ def list_strategies():
                     "l_max": 0.4,
                 },
             },
+            {
+                "id": "qis_call_skew",
+                "name": "Call Skew",
+                "status": "live",
+                "blurb": (
+                    "Near-month 1M vega-neutral call spread: long ATM call / short OTM call (20Δ or 30Δ), "
+                    "daily overlapping vintages and EOD Dollar-Δ futures hedge. "
+                    f"universes={list(VOL_RV_UNIVERSES)}"
+                ),
+                "family": "qis_call_skew",
+                "universes": [
+                    {
+                        "key": u["key"],
+                        "label": u["label"],
+                        "product": u["product"],
+                        "fut_root": u["fut_root"],
+                    }
+                    for u in VOL_RV_UNIVERSES.values()
+                ],
+                "defaults": {
+                    "universe": "300",
+                    "target_otm_delta": 0.20,
+                    "vega_hedge_open": False,
+                    "daily_budget_frac": 0.0025,
+                    "n_roll": 1,
+                    "short_min_dte": 5,
+                    "long_delta_threshold": 0.0,
+                    "hedger_mode": "eod_close",
+                },
+            },
             *hom_catalog,
             {
                 "id": "qis_basket",
@@ -1383,6 +1650,10 @@ def backtest(
         False,
         description="Vol RV: B76(IV±vol_bump) vs level + fix_tc (default off, VST-167)",
     ),
+    vega_hedge_open: bool = Query(
+        False,
+        description="Call Skew: tilt the daily open to offset live-book cash vega",
+    ),
     ablation: bool = Query(True, description="Return step1/2/3 ablation NAV paths"),
     # QIS Basket
     basket_method: str = Query(
@@ -1512,7 +1783,24 @@ def backtest(
         )
         return public_basket_payload(payload)
 
+    from engine.call_skew_strategy import is_call_skew_strategy_id as _is_call_skew
     from engine.csi300_vol_rv_strategy import is_vol_rv_strategy_id as _is_vol_rv
+
+    if _is_call_skew(strategy_id):
+        return _ensure_call_skew(
+            src=src,
+            refresh=bool(refresh),
+            universe=universe,
+            target_otm_delta=target_otm_delta,
+            long_delta_threshold=long_delta_threshold,
+            option_fee_pct=option_fee_pct,
+            option_slippage_pct=option_slippage_pct,
+            futures_fee_pct=futures_fee_pct,
+            futures_slippage_pct=futures_slippage_pct,
+            fix_tc=fix_tc,
+            use_vol_bump_tc=use_vol_bump_tc,
+            vega_hedge_open=vega_hedge_open,
+        )
 
     if _is_vol_rv(strategy_id):
         return _ensure_vol_rv(
@@ -2046,6 +2334,7 @@ def download_ledger(
     futures_slippage_pct: float = Query(0.0, ge=0.0, le=0.05),
     fix_tc: float = Query(0.0, ge=0.0, le=50.0),
     use_vol_bump_tc: bool = Query(False),
+    vega_hedge_open: bool = Query(False),
     hom_rebalance: str = Query("daily"),
     hom_preset: str = Query("S1"),
     hom_inventory_mode: str = Query("overlapping"),
@@ -2078,6 +2367,7 @@ def download_ledger(
     """Position & P&L ledger for Vol RV, HOM, and QIS basket. Day view or full-sample aggregate."""
     from engine.hom import STRATEGY_IDS as _HOM_IDS
 
+    from engine.call_skew_strategy import is_call_skew_strategy_id as _is_call_skew_led
     from engine.csi300_vol_rv_strategy import is_vol_rv_strategy_id as _is_vol_rv_led
 
     if strategy_id == "qis_basket":
@@ -2137,10 +2427,14 @@ def download_ledger(
             "ledger": {"greek_decomposition": False, "unit": "levered_weight"},
         }
 
-    if not _is_vol_rv_led(strategy_id) and strategy_id not in _HOM_IDS:
+    if (
+        not _is_vol_rv_led(strategy_id)
+        and not _is_call_skew_led(strategy_id)
+        and strategy_id not in _HOM_IDS
+    ):
         raise HTTPException(
             404,
-            f"Ledger export only for Vol RV / HOM / QIS basket; got {strategy_id}",
+            f"Ledger export only for Vol RV / Call Skew / HOM / QIS basket; got {strategy_id}",
         )
     if view not in ("day", "aggregate"):
         raise HTTPException(400, "view must be day or aggregate")
@@ -2171,6 +2465,21 @@ def download_ledger(
             option_fee_pct=option_fee_pct,
             option_slippage_pct=option_slippage_pct,
             corridor_preset=hom_corridor_preset,
+        )
+    elif _is_call_skew_led(strategy_id):
+        payload = _ensure_call_skew(
+            src=src,
+            refresh=bool(refresh),
+            universe=universe,
+            target_otm_delta=target_otm_delta,
+            long_delta_threshold=long_delta_threshold,
+            option_fee_pct=option_fee_pct,
+            option_slippage_pct=option_slippage_pct,
+            futures_fee_pct=futures_fee_pct,
+            futures_slippage_pct=futures_slippage_pct,
+            fix_tc=fix_tc,
+            use_vol_bump_tc=use_vol_bump_tc,
+            vega_hedge_open=vega_hedge_open,
         )
     else:
         # Match the default backtest cache (ablation on). Step3 is the only book that records the ledger.
@@ -2205,6 +2514,7 @@ def download_ledger(
     from engine.csi300_vol_rv_strategy import vol_rv_cache_strategy_id as _vrv_cache_sid
 
     ledger_sid = _vrv_cache_sid(strategy_id) if _is_vol_rv_led(strategy_id) else strategy_id
+    # Call Skew keeps its own durable PK; do not remap onto csi300_vol_rv.
     dates = qrs.ledger_dates(
         ledger_sid, 252, _INITIAL_NAV, tenor, side, spread, sig, src_key=src
     )
@@ -2368,6 +2678,7 @@ def download_holdings(
     futures_slippage_pct: float = Query(0.0, ge=0.0, le=0.05),
     fix_tc: float = Query(0.0, ge=0.0, le=50.0),
     use_vol_bump_tc: bool = Query(False),
+    vega_hedge_open: bool = Query(False),
 ):
     """Concrete holdings ledger (date/contract/dir/qty/price) for calendar-vol or Vol RV."""
     from engine.csi300_vol_rv_strategy import (
@@ -2376,6 +2687,66 @@ def download_holdings(
         vol_rv_leverage_defaults,
         normalize_short_strike_mode,
     )
+
+    from engine.call_skew_strategy import CallSkewEngine, is_call_skew_strategy_id as _is_call_skew_hold
+
+    if _is_call_skew_hold(strategy_id):
+        otm = _call_skew_otm_delta(target_otm_delta)
+        eng = CallSkewEngine(
+            initial_nav=_INITIAL_NAV,
+            universe=universe,
+            target_otm_delta=otm,
+            long_delta_threshold=long_delta_threshold,
+            hedger_mode=hedger_mode,
+            option_fee_pct=option_fee_pct,
+            option_slippage_pct=option_slippage_pct,
+            futures_fee_pct=futures_fee_pct,
+            futures_slippage_pct=futures_slippage_pct,
+            fix_tc=fix_tc,
+            use_vol_bump_tc=use_vol_bump_tc,
+            vega_hedge_open=vega_hedge_open,
+        )
+        try:
+            eng.run()
+        except FileNotFoundError as e:
+            raise HTTPException(503, str(e)) from e
+        except (RuntimeError, ValueError) as e:
+            raise HTTPException(400, str(e)) from e
+        disk = None
+        if persist:
+            from pathlib import Path
+
+            root = Path(__file__).resolve().parents[3]
+            disk = eng.write_holdings_excel(
+                root / "data" / "exports" / f"call_skew_{universe}_holdings.xlsx"
+            )
+        buf = io.BytesIO()
+        df = eng.holdings_dataframe()
+        with pd.ExcelWriter(buf, engine="openpyxl") as xl:
+            df.to_excel(xl, sheet_name="holdings", index=False)
+            meta = pd.DataFrame(
+                [
+                    {"key": "strategy_id", "value": strategy_id},
+                    {"key": "universe", "value": universe},
+                    {"key": "target_otm_delta", "value": otm},
+                    {"key": "long_delta_threshold", "value": long_delta_threshold},
+                    {"key": "hedger_mode", "value": hedger_mode},
+                    {"key": "price", "value": "option close (mid_price) / futures close"},
+                    {"key": "n_rows", "value": len(df)},
+                    {"key": "persisted_path", "value": str(disk) if disk else ""},
+                ]
+            )
+            meta.to_excel(xl, sheet_name="meta", index=False)
+        buf.seek(0)
+        filename = f"qis_call_skew_{universe}_holdings.xlsx"
+        headers = {"Content-Disposition": f'attachment; filename="{filename}"'}
+        if disk is not None:
+            headers["X-Holdings-Path"] = str(disk)
+        return StreamingResponse(
+            buf,
+            media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+            headers=headers,
+        )
 
     if _is_vol_rv_hold(strategy_id):
         from engine.csi300_vol_rv_strategy import Csi300VolRvEngine

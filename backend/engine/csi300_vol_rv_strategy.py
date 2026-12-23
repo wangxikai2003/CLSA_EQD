@@ -1772,8 +1772,19 @@ class Csi300VolRvEngine:
             action = "FUTURES_ROLL" if old_code and old_code != new_code else "EOD_DELTA_HEDGE"
             _push(new_code, new_qty, _px(new_code, new_px), action)
 
+    def _same_month_future_close(self, day_fut: pd.DataFrame, expiry: str) -> Optional[float]:
+        """Dated futures close for the option's contract month, if that future is listed."""
+        ym = ym_from_expiry(expiry)
+        if not ym or day_fut is None or day_fut.empty or "contract_ym" not in day_fut.columns:
+            return None
+        hit = day_fut[day_fut["contract_ym"].astype(str) == str(ym)]
+        if hit.empty:
+            return None
+        px = self._positive_px(hit.iloc[0]["close"])
+        return float(px) if math.isfinite(px) and px > 0 else None
+
     def _eod_marks(self, book: BookState, day_fut: pd.DataFrame) -> Dict[str, Dict[str, Any]]:
-        acc: Dict[str, Dict[str, float]] = {}
+        acc: Dict[str, Dict[str, Any]] = {}
         for v in book.vintages:
             for p in v.legs:
                 slot = acc.setdefault(
@@ -1785,6 +1796,8 @@ class Csi300VolRvEngine:
                         "vega": 0.0,
                         "theta": 0.0,
                         "fwd_w": 0.0,
+                        "fwd_abs": 0.0,
+                        "expiry": str(p.expiry)[:10],
                         "close": float(p.mid),
                     },
                 )
@@ -1796,14 +1809,29 @@ class Csi300VolRvEngine:
                 slot["theta"] += n * float(p.theta)
                 F = float(p.forward) if math.isfinite(float(p.forward)) and float(p.forward) > 0 else float("nan")
                 if math.isfinite(F):
+                    # Weight by gross lots. Net qty can be ~0 when overlapping
+                    # vintages are long and short the same contract; dividing by
+                    # |net| then inflates F and cash gamma (∝ F²).
                     slot["fwd_w"] += abs(n) * F
+                    slot["fwd_abs"] += abs(n)
                 slot["close"] = float(p.mid)
+                if p.expiry:
+                    slot["expiry"] = str(p.expiry)[:10]
         marks: Dict[str, Dict[str, Any]] = {}
         for ticker, slot in acc.items():
             q = slot["qty"]
             scale = (1.0 / q) if abs(q) > 1e-12 else 0.0
-            abs_q = abs(q)
-            fwd = (slot["fwd_w"] / abs_q) if abs_q > 1e-12 else float("nan")
+            fwd_abs = float(slot["fwd_abs"])
+            fwd = (slot["fwd_w"] / fwd_abs) if fwd_abs > 1e-12 else float("nan")
+            fut_px = self._same_month_future_close(day_fut, str(slot.get("expiry") or ""))
+            # Same F as option Dollar Δ. On IO/HO/MO that forward is the
+            # same-month futures close; keep the option forward when the
+            # listed future differs (serial month, or commodity options).
+            if fut_px is not None and math.isfinite(fwd) and fwd > 0:
+                if abs(fut_px - fwd) <= max(0.05, 1e-4 * fwd):
+                    fwd = fut_px
+            elif fut_px is not None and not (math.isfinite(fwd) and fwd > 0):
+                fwd = fut_px
             marks[ticker] = {
                 "close": slot["close"],
                 "delta": slot["delta"] * scale,
@@ -2158,7 +2186,9 @@ class Csi300VolRvEngine:
         nav: float,
         leverage: float,
         vintage_id: str,
+        book: Optional[BookState] = None,
     ) -> Optional[Vintage]:
+        del book
         budget = max(self.daily_budget_frac * nav, 0.0)
         if budget <= 0:
             return None
@@ -2626,7 +2656,9 @@ class Csi300VolRvEngine:
             vin: Optional[Vintage] = None
             if use_dynamic_leverage:
                 # Open at L=1 to observe today's premium, then scale long notionals.
-                vin = self._open_vintage(d, dates, day_opts, nav, leverage=1.0, vintage_id=f"{label}-{d}")
+                vin = self._open_vintage(
+                    d, dates, day_opts, nav, leverage=1.0, vintage_id=f"{label}-{d}", book=book
+                )
                 if vin is not None and math.isfinite(vin.premium_pct):
                     L = dynamic_leverage(
                         vin.premium_pct, pref, self.lambda_tilt, self.l_min, self.l_max
@@ -2657,7 +2689,9 @@ class Csi300VolRvEngine:
                         vin.legs = scaled
                         vin.leverage = float(L)
             else:
-                vin = self._open_vintage(d, dates, day_opts, nav, leverage=L, vintage_id=f"{label}-{d}")
+                vin = self._open_vintage(
+                    d, dates, day_opts, nav, leverage=L, vintage_id=f"{label}-{d}", book=book
+                )
             if vin is not None:
                 open_cost = 0.0
                 for p in vin.legs:

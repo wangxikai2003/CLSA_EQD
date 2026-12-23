@@ -64,6 +64,19 @@ export type QisVolRvShortStructure = 'strangle' | 'call' | 'put';
 /** atm = legacy ATM short; otm4 = four OTM calls at δ=0.2/0.25/0.3/0.35 with equal N/4. */
 export type QisVolRvShortStrikeMode = 'atm' | 'otm4';
 export type QisVolRvUniverse = '300' | '50' | '1000' | 'AU' | 'SC' | 'GC' | 'CL' | 'ES';
+export const CALL_SKEW_STRATEGY_ID = 'qis_call_skew';
+/** Dashboard default short-call |delta|. Engine/API fallback stays 0.30 when the query is omitted. */
+export const CALL_SKEW_TARGET_OTM_DELTA = 0.2;
+export const CALL_SKEW_OTM_DELTAS = [0.2, 0.3] as const;
+
+export function isCallSkewStrategyId(id: string | null | undefined): boolean {
+  return String(id || '') === CALL_SKEW_STRATEGY_ID;
+}
+
+export function isVolRvStyleStrategyId(id: string | null | undefined): boolean {
+  const sid = String(id || '');
+  return sid === 'csi300_vol_rv' || sid === 'csi300_vol_rv_otm4' || sid === CALL_SKEW_STRATEGY_ID;
+}
 
 export const VOL_RV_STYLE_PRESETS: Record<
   QisVolRvTilt,
@@ -209,6 +222,8 @@ export interface QisVolRvParams {
   fix_tc?: number;
   /** B76(IV±bump) TC; default false (VST-167). */
   use_vol_bump_tc?: boolean;
+  /** Call Skew: tilt the daily open to offset live-book cash vega. */
+  vega_hedge_open?: boolean;
   ablation?: boolean;
 }
 
@@ -519,6 +534,23 @@ export interface QisVolRvIvHistory {
   far_otm_call: (number | null)[];
   far_otm_put: (number | null)[];
   rv_30: (number | null)[];
+  /** Call Skew near-month ATM call IV, same strike rule as the open. */
+  call_skew_atm_iv?: (number | null)[];
+  /** Call Skew near-month OTM call IV at the selected target delta. */
+  call_skew_otm_iv?: (number | null)[];
+  /** ATM(IV) − OTM(IV), absolute vol. */
+  call_skew_iv_spread?: (number | null)[];
+  /** Prior-window median of ATM(IV) − OTM(IV). Same rule as the hedge open. */
+  call_skew_iv_spread_median?: (number | null)[];
+  call_skew_iv_meta?: {
+    target_otm_delta?: number;
+    short_min_dte?: number;
+    unit?: string;
+    spread?: string;
+    spread_median_window?: number;
+    spread_median_min_obs?: number;
+    spread_median?: string;
+  };
   meta?: {
     target_otm_delta?: number;
     short_min_dte?: number;
@@ -734,13 +766,16 @@ export function fetchQisBacktest(
     if (hom.option_fee_pct != null) q.set('option_fee_pct', String(hom.option_fee_pct));
     if (hom.option_slippage_pct != null) q.set('option_slippage_pct', String(hom.option_slippage_pct));
   }
-  if ((strategyId === 'csi300_vol_rv' || strategyId === 'csi300_vol_rv_otm4') && volRv) {
+  if (isVolRvStyleStrategyId(strategyId) && volRv) {
     if (volRv.universe) q.set('universe', String(volRv.universe));
     if (volRv.tilt) q.set('tilt', String(volRv.tilt));
     if (volRv.book_mode) q.set('book_mode', String(volRv.book_mode));
     if (volRv.short_structure) q.set('short_structure', String(volRv.short_structure));
     if (volRv.short_strike_mode) q.set('short_strike_mode', String(volRv.short_strike_mode));
     if (volRv.target_otm_delta != null) q.set('target_otm_delta', String(volRv.target_otm_delta));
+    else if (isCallSkewStrategyId(strategyId)) {
+      q.set('target_otm_delta', String(CALL_SKEW_TARGET_OTM_DELTA));
+    }
     if (volRv.long_delta_threshold != null) {
       q.set('long_delta_threshold', String(volRv.long_delta_threshold));
     }
@@ -759,6 +794,9 @@ export function fetchQisBacktest(
     if (volRv.fix_tc != null) q.set('fix_tc', String(volRv.fix_tc));
     if (volRv.use_vol_bump_tc != null) {
       q.set('use_vol_bump_tc', volRv.use_vol_bump_tc ? 'true' : 'false');
+    }
+    if (isCallSkewStrategyId(strategyId)) {
+      q.set('vega_hedge_open', volRv.vega_hedge_open ? 'true' : 'false');
     }
     if (volRv.ablation != null) q.set('ablation', volRv.ablation ? 'true' : 'false');
   }
@@ -923,6 +961,9 @@ export function fetchQisLedger(
   if (params.use_vol_bump_tc != null) {
     q.set('use_vol_bump_tc', params.use_vol_bump_tc ? 'true' : 'false');
   }
+  if (params.vega_hedge_open != null) {
+    q.set('vega_hedge_open', params.vega_hedge_open ? 'true' : 'false');
+  }
   // HOM ledger knobs
   if (params.rebalance && params.strategy_id !== 'qis_basket') q.set('hom_rebalance', String(params.rebalance));
   if (params.preset) q.set('hom_preset', String(params.preset));
@@ -990,13 +1031,16 @@ export function qisHoldingsExcelUrl(
     q.set('max_drawdown_target', String(maxDrawdownTarget));
     q.set('rebound_ratio', String(reboundRatio));
   }
-  if ((strategyId === 'csi300_vol_rv' || strategyId === 'csi300_vol_rv_otm4') && volRv) {
+  if (isVolRvStyleStrategyId(strategyId) && volRv) {
     if (volRv.universe) q.set('universe', String(volRv.universe));
     if (volRv.tilt) q.set('tilt', String(volRv.tilt));
     if (volRv.book_mode) q.set('book_mode', String(volRv.book_mode));
     if (volRv.short_structure) q.set('short_structure', String(volRv.short_structure));
     if (volRv.short_strike_mode) q.set('short_strike_mode', String(volRv.short_strike_mode));
     if (volRv.target_otm_delta != null) q.set('target_otm_delta', String(volRv.target_otm_delta));
+    else if (isCallSkewStrategyId(strategyId)) {
+      q.set('target_otm_delta', String(CALL_SKEW_TARGET_OTM_DELTA));
+    }
     if (volRv.long_delta_threshold != null) {
       q.set('long_delta_threshold', String(volRv.long_delta_threshold));
     }
@@ -1015,6 +1059,9 @@ export function qisHoldingsExcelUrl(
     if (volRv.fix_tc != null) q.set('fix_tc', String(volRv.fix_tc));
     if (volRv.use_vol_bump_tc != null) {
       q.set('use_vol_bump_tc', volRv.use_vol_bump_tc ? 'true' : 'false');
+    }
+    if (isCallSkewStrategyId(strategyId)) {
+      q.set('vega_hedge_open', volRv.vega_hedge_open ? 'true' : 'false');
     }
   }
   q.set('persist', 'true');

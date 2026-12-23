@@ -4,6 +4,8 @@ from __future__ import annotations
 import sqlite3
 from pathlib import Path
 
+import pytest
+
 from api.v1 import qis_results_store as qrs
 
 
@@ -47,6 +49,7 @@ def test_repair_stale_option_forwards_uses_same_day_option_iv(tmp_path: Path, mo
             "expiry": "2020-02-21",
             "eod_hedge_pt_delta": -100.0,
             "eod_delta": -100.0 * 3999.7,  # stale open-day F
+            "eod_gamma": -1.0e6,
             "forward": 3999.7,
         },
         {
@@ -64,6 +67,7 @@ def test_repair_stale_option_forwards_uses_same_day_option_iv(tmp_path: Path, mo
     opt = next(r for r in out if r["asset_type"] == "OPTION")
     assert float(opt["forward"]) == 4172.6
     assert float(opt["eod_delta"]) == -100.0 * 4172.6
+    assert float(opt["eod_gamma"]) == pytest.approx(-1.0e6 * (4172.6 / 3999.7) ** 2)
     fut = next(r for r in out if r["asset_type"] == "FUTURE")
     assert float(fut["forward"]) == 4172.6
 

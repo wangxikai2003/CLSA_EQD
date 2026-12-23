@@ -37,7 +37,7 @@ function num(v: number | null | undefined, digits = 2) {
 
 function pnlClass(v: number | null | undefined) {
   if (v == null || !Number.isFinite(v) || Math.abs(v) < 1e-8) return 'text-slate-500';
-  return v > 0 ? 'text-emerald-700' : 'text-rose-700';
+  return v > 0 ? 'text-[#16a34a]' : 'text-[#dc2626]';
 }
 
 function badges(actions: string[]) {
@@ -258,6 +258,7 @@ const QisLedgerPanel: React.FC<{
     futures_slippage_pct: params.futures_slippage_pct,
     use_vol_bump_tc: params.use_vol_bump_tc,
     fix_tc: params.fix_tc,
+    vega_hedge_open: params.vega_hedge_open,
     lambda_tilt: params.lambda_tilt,
     l_min: params.l_min,
     l_max: params.l_max,
@@ -478,7 +479,7 @@ const QisLedgerPanel: React.FC<{
         </button>
         {loading && <span className="text-[10px] text-slate-400">加载中…</span>}
       </div>
-      {err && <div className="text-[11px] text-rose-700 mb-2">{err}</div>}
+      {err && <div className="text-[11px] text-[#dc2626] mb-2">{err}</div>}
       {toolbar}
       {strip}
       {view === 'day' && !loading && !basketMode && (

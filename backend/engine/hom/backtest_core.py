@@ -965,6 +965,7 @@ class HomBacktestEngine:
                         "vega": 0.0,
                         "theta": 0.0,
                         "fwd_w": 0.0,
+                        "fwd_abs": 0.0,
                         "close": float(leg.get("mid") or 0.0),
                     },
                 )
@@ -976,7 +977,9 @@ class HomBacktestEngine:
                 slot["theta"] += n * _finite(leg.get("theta"), 0.0)
                 F = _finite(leg.get("forward"), float("nan"))
                 if math.isfinite(F) and F > 0:
+                    # Gross-lot weight: offsetting vintages must not inflate F.
                     slot["fwd_w"] += abs(n) * F
+                    slot["fwd_abs"] += abs(n)
                 slot["close"] = float(leg.get("mid") or 0.0)
                 meta[ticker] = {
                     "strike": leg.get("strike"),
@@ -987,8 +990,8 @@ class HomBacktestEngine:
         for ticker, slot in acc.items():
             q = slot["qty"]
             scale = (1.0 / q) if abs(q) > 1e-12 else 0.0
-            abs_q = abs(q)
-            fwd = (slot["fwd_w"] / abs_q) if abs_q > 1e-12 else float("nan")
+            fwd_abs = float(slot["fwd_abs"])
+            fwd = (slot["fwd_w"] / fwd_abs) if fwd_abs > 1e-12 else float("nan")
             marks[ticker] = {
                 "close": slot["close"],
                 "delta": slot["delta"] * scale,
