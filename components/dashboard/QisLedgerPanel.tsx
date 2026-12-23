@@ -79,6 +79,7 @@ function LedgerTable({
   onToggle,
   onOpen,
   aggregate,
+  hideGreeks = false,
 }: {
   rows: QisLedgerRow[];
   blotter: QisBlotterRow[];
@@ -86,6 +87,7 @@ function LedgerTable({
   onToggle: (ticker: string) => void;
   onOpen: (ticker: string) => void;
   aggregate: boolean;
+  hideGreeks?: boolean;
 }) {
   const byTicker = useMemo(() => {
     const m = new Map<string, QisBlotterRow[]>();
@@ -112,7 +114,7 @@ function LedgerTable({
           <th className="py-1.5 pr-2 font-bold text-right">持有盈亏</th>
           <th className="py-1.5 pr-2 font-bold text-right">交易盈亏</th>
           <th className="py-1.5 pr-2 font-bold text-right">总盈亏</th>
-          {!aggregate && (
+          {!aggregate && !hideGreeks && (
             <th
               className="py-1.5 font-bold text-right"
               title="Dollar Δ=δ·m·F（当日同到期 F，不÷100）；Γ_c=γ·m·F²·0.01；ν=IV+1vol；Θ=1日"
@@ -162,7 +164,7 @@ function LedgerTable({
                 <td className={`py-1.5 pr-2 text-right tabular-nums ${pnlClass(r.holding_pnl)}`}>{money(r.holding_pnl)}</td>
                 <td className={`py-1.5 pr-2 text-right tabular-nums ${pnlClass(r.trading_pnl)}`}>{money(r.trading_pnl)}</td>
                 <td className={`py-1.5 pr-2 text-right tabular-nums font-bold ${pnlClass(r.total_pnl)}`}>{money(r.total_pnl)}</td>
-                {!aggregate && (
+                {!aggregate && !hideGreeks && (
                   <td className="py-1.5 text-right tabular-nums text-slate-600">
                     {num(r.eod_delta, 0)} / {num(r.eod_gamma, 2)} / {num(r.eod_vega, 1)} /{' '}
                     {num(r.eod_theta, 1)}
@@ -206,12 +208,25 @@ function LedgerTable({
 }
 
 const QisLedgerPanel: React.FC<{
-  params: QisVolRvParams & QisHomParams & { strategy_id?: string };
+  params: QisVolRvParams & QisHomParams & {
+    strategy_id?: string;
+    method?: string;
+    target_vol?: number;
+    cvar_alpha?: number;
+    lookback?: number;
+    rebalance?: string | number;
+    specs?: string;
+    members?: string;
+  };
   chartDate: string | null;
 }> = ({ params, chartDate }) => {
+  const basketMode = params.strategy_id === 'qis_basket';
+  const roleChoices = basketMode
+    ? ([{ id: 'all', label: '全部' }, { id: 'SUB_STRATEGY', label: '子策略' }] as const)
+    : ROLES;
   const [view, setView] = useState<'day' | 'aggregate'>('day');
   const [tradeDate, setTradeDate] = useState<string | null>(null);
-  const [role, setRole] = useState<(typeof ROLES)[number]['id']>('all');
+  const [role, setRole] = useState<string>('all');
   const [onlyTrades, setOnlyTrades] = useState(false);
   const [data, setData] = useState<QisLedgerResponse | null>(null);
   const [loading, setLoading] = useState(false);
@@ -253,6 +268,13 @@ const QisLedgerPanel: React.FC<{
     put_lev_cap: params.put_lev_cap,
     stress_cap: params.stress_cap,
     shock_pct: params.shock_pct,
+    method: params.method,
+    target_vol: params.target_vol,
+    cvar_alpha: params.cvar_alpha,
+    lookback: params.lookback,
+    basket_rebalance: params.strategy_id === 'qis_basket' ? params.rebalance : undefined,
+    specs: params.specs,
+    members: params.members,
   });
 
   useEffect(() => {
@@ -369,7 +391,7 @@ const QisLedgerPanel: React.FC<{
         </div>
       )}
       <div className="flex rounded-md border border-slate-200 overflow-hidden">
-        {ROLES.map((r) => (
+        {roleChoices.map((r) => (
           <button
             key={r.id}
             type="button"
@@ -387,7 +409,7 @@ const QisLedgerPanel: React.FC<{
       <button
         type="button"
         className="ml-auto inline-flex items-center gap-1 px-2 py-1 text-[10px] font-bold border border-slate-200 rounded"
-        onClick={() => downloadCsv(`vol_rv_ledger_${view}_${tradeDate || 'all'}.csv`, filtered)}
+        onClick={() => downloadCsv(`${basketMode ? 'qis_basket' : 'vol_rv'}_ledger_${view}_${tradeDate || 'all'}.csv`, filtered)}
       >
         <Download size={12} /> CSV
       </button>
@@ -406,8 +428,10 @@ const QisLedgerPanel: React.FC<{
         <div className="font-bold tabular-nums text-[#000066]">{summary.n_trades}</div>
       </div>
       <div className="rounded border border-slate-200 px-2 py-1.5">
-        <div className="text-slate-400 font-bold">收盘净 Greeks</div>
-        {view === 'day' ? (
+        <div className="text-slate-400 font-bold">{basketMode ? '希腊值' : '收盘净 Greeks'}</div>
+        {basketMode ? (
+          <div className="text-slate-500">子策略层面记账，暂不做希腊值分解。</div>
+        ) : view === 'day' ? (
           <>
             <div
               className="tabular-nums text-[#000066]"
@@ -457,13 +481,13 @@ const QisLedgerPanel: React.FC<{
       {err && <div className="text-[11px] text-rose-700 mb-2">{err}</div>}
       {toolbar}
       {strip}
-      {view === 'day' && !loading && (
+      {view === 'day' && !loading && !basketMode && (
         <>
           <LedgerFormulaPanel rows={filtered} summary={summary} params={params} />
           <LedgerGreeksCharts rows={filtered} series={data?.greeks_series} />
         </>
       )}
-      {view === 'aggregate' && !loading && (
+      {view === 'aggregate' && !loading && !basketMode && (
         <LedgerGreeksCharts rows={[]} series={data?.greeks_series} />
       )}
       <div className="overflow-x-auto">
@@ -474,13 +498,16 @@ const QisLedgerPanel: React.FC<{
           onToggle={(t) => setExpanded((cur) => (cur === t ? null : t))}
           onOpen={openTicker}
           aggregate={view === 'aggregate'}
+          hideGreeks={basketMode}
         />
         {!loading && filtered.length === 0 && (
           <p className="text-[11px] text-slate-400 py-3">这一天没有持仓。</p>
         )}
       </div>
       <p className="text-[9px] text-slate-400 mt-2">
-        按 (日期, 合约) 记账。持有盈亏是昨仓盯市，交易盈亏是当日成交相对收盘。费用和滑点不在这张表里。股指期权保证金按中金所卖方公式估算，商品期权不套用。单日视图可看 Greeks 时间序列（Call/Put/Future）与当日横截面；公式面板展开可见算法与当日参数。
+        {basketMode
+          ? '按 (日期, 子策略) 记账。今仓是杠杆后权重，收盘价是子策略净值倍数。持有盈亏 = 当日权重 × 昨日子策略收益 × 昨日 Basket 净值。再平衡只改权重，交易盈亏记 0。首日净值已再基准，持有盈亏为 0。子策略暂不做希腊值分解。'
+          : '按 (日期, 合约) 记账。持有盈亏是昨仓盯市，交易盈亏是当日成交相对收盘。费用和滑点不在这张表里。股指期权保证金按中金所卖方公式估算，商品期权不套用。单日视图可看 Greeks 时间序列（Call/Put/Future）与当日横截面；公式面板展开可见算法与当日参数。'}
       </p>
 
       {drawer && createPortal(
@@ -507,7 +534,7 @@ const QisLedgerPanel: React.FC<{
               {strip}
             </div>
             <div className="min-h-0 flex-1 overflow-auto px-4 pb-4">
-              {view === 'day' && (
+              {view === 'day' && !basketMode && (
                 <>
                   <LedgerFormulaPanel
                     rows={focus ? filtered.filter((r) => r.ticker === focus) : filtered}
@@ -517,7 +544,7 @@ const QisLedgerPanel: React.FC<{
                   {!focus && <LedgerGreeksCharts rows={filtered} series={data?.greeks_series} />}
                 </>
               )}
-              {view === 'aggregate' && !focus && (
+              {view === 'aggregate' && !focus && !basketMode && (
                 <LedgerGreeksCharts rows={[]} series={data?.greeks_series} />
               )}
               <LedgerTable
@@ -527,6 +554,7 @@ const QisLedgerPanel: React.FC<{
                 onToggle={(t) => setExpanded((cur) => (cur === t ? null : t))}
                 onOpen={openTicker}
                 aggregate={view === 'aggregate'}
+                hideGreeks={basketMode}
               />
             </div>
           </div>

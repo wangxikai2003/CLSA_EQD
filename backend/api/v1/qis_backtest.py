@@ -1109,6 +1109,196 @@ def list_strategies():
     }
 
 
+def _ensure_qis_basket(
+    *,
+    refresh: bool,
+    z_window: int,
+    tenor_pair: str,
+    side_mode: str,
+    spread_mode: str,
+    basket_method: str,
+    target_vol: float,
+    cvar_alpha: float,
+    basket_lookback: int,
+    basket_rebalance: int,
+    basket_members: Optional[str],
+    basket_specs: Optional[str],
+    basket_signals: Optional[str],
+    basket_universe: str,
+) -> Dict[str, Any]:
+    """Return the full basket payload, including the sub-strategy ledger."""
+    from api.v1 import qis_results_store as qrs
+    from engine.calendar_vol_strategy import (
+        normalize_side_mode,
+        normalize_spread_mode,
+        normalize_tenor_pair,
+    )
+    from engine.qis_basket import (
+        BASKET_SIGNAL_CHOICES,
+        DEFAULT_MEMBERS,
+        basket_cache_sig,
+        normalize_method,
+        parse_member_specs,
+        run_qis_basket,
+    )
+
+    src = _data_source_key()
+    try:
+        method = normalize_method(basket_method)
+        tp = normalize_tenor_pair(tenor_pair)
+        sm = normalize_side_mode(side_mode)
+        spm = normalize_spread_mode(spread_mode)
+        if basket_specs:
+            specs = parse_member_specs(basket_specs)
+        elif basket_members:
+            specs = parse_member_specs(members=basket_members)
+        elif basket_signals:
+            sigs = [x.strip() for x in basket_signals.replace(";", ",").split(",") if x.strip()]
+            bad = [s for s in sigs if s not in BASKET_SIGNAL_CHOICES]
+            if bad:
+                raise ValueError(f"unknown basket signals {bad}; choose {list(BASKET_SIGNAL_CHOICES)}")
+            specs = parse_member_specs(members=[f"cal:{basket_universe}:{s}" for s in sigs])
+        else:
+            specs = parse_member_specs(members=list(DEFAULT_MEMBERS))
+    except ValueError as e:
+        raise HTTPException(400, str(e)) from e
+
+    mems = [str(s["key"]) for s in specs]
+    sig = basket_cache_sig(
+        method,
+        target_vol,
+        cvar_alpha,
+        basket_lookback,
+        basket_rebalance,
+        mems,
+        tp,
+        sm,
+        spm,
+        specs=specs,
+        z_window=int(z_window),
+    )
+    cache_tenor = "basket"
+    cache_side = "n/a"
+    cache_spread = "n/a"
+    mem_key = (
+        "qis_basket",
+        int(z_window),
+        src,
+        _INITIAL_NAV,
+        cache_tenor,
+        cache_side,
+        cache_spread,
+        sig,
+    )
+    if not refresh:
+        hit = qrs.get_cached(
+            "qis_basket",
+            int(z_window),
+            _INITIAL_NAV,
+            src,
+            tenor_pair=cache_tenor,
+            side_mode=cache_side,
+            spread_mode=cache_spread,
+            signal_mode=sig,
+        )
+        if hit is not None and hit.get("basket_ledger"):
+            return hit
+        mem = _cache.get("basket_map") or {}
+        cached_mem = mem.get(mem_key)
+        if cached_mem is not None and cached_mem.get("basket_ledger"):
+            return qrs.attach_cache_meta(
+                cached_mem,
+                hit=True,
+                source="memory",
+                source_key=src,
+                tenor_pair=cache_tenor,
+                side_mode=cache_side,
+                spread_mode=cache_spread,
+                signal_mode=sig,
+            )
+
+    try:
+        payload = run_qis_basket(
+            initial_nav=_INITIAL_NAV,
+            method=method,
+            target_vol=target_vol,
+            cvar_alpha=cvar_alpha,
+            lookback=basket_lookback,
+            rebalance=basket_rebalance,
+            member_specs=specs,
+            universe=basket_universe,
+            tenor_pair=tp,
+            side_mode=sm,
+            spread_mode=spm,
+            z_window=int(z_window),
+            source_key=src,
+            refresh=bool(refresh),
+        )
+    except FileNotFoundError as e:
+        qrs.mark_cache_failed(
+            "qis_basket", z_window, _INITIAL_NAV, src,
+            tenor_pair="basket", side_mode="n/a",
+            spread_mode="n/a", signal_mode=sig,
+        )
+        raise HTTPException(503, str(e)) from e
+    except ValueError as e:
+        qrs.mark_cache_failed(
+            "qis_basket", z_window, _INITIAL_NAV, src,
+            tenor_pair="basket", side_mode="n/a",
+            spread_mode="n/a", signal_mode=sig,
+        )
+        raise HTTPException(400, str(e)) from e
+    except Exception as e:
+        qrs.mark_cache_failed(
+            "qis_basket", z_window, _INITIAL_NAV, src,
+            tenor_pair="basket", side_mode="n/a",
+            spread_mode="n/a", signal_mode=sig,
+        )
+        raise HTTPException(500, f"qis_basket failed: {e}") from e
+
+    import sqlite3
+    import time
+
+    last_lock: Optional[Exception] = None
+    for attempt in range(6):
+        try:
+            qrs.put_cached(
+                "qis_basket",
+                int(z_window),
+                _INITIAL_NAV,
+                src,
+                payload,
+                tenor_pair=cache_tenor,
+                side_mode=cache_side,
+                spread_mode=cache_spread,
+                signal_mode=sig,
+            )
+            last_lock = None
+            break
+        except sqlite3.OperationalError as e:
+            if "locked" not in str(e).lower():
+                raise
+            last_lock = e
+            time.sleep(0.4 * (attempt + 1))
+    if last_lock is not None:
+        raise HTTPException(503, f"qis_basket cache write locked: {last_lock}") from last_lock
+    clean = {k: v for k, v in payload.items() if not str(k).startswith("_")}
+    mem = _cache.get("basket_map") or {}
+    mem[mem_key] = clean
+    _cache["basket_map"] = mem
+    return qrs.attach_cache_meta(
+        payload,
+        hit=False,
+        source="miss",
+        source_key=src,
+        persisted=True,
+        tenor_pair=cache_tenor,
+        side_mode=cache_side,
+        spread_mode=cache_spread,
+        signal_mode=sig,
+    )
+
+
 @router.get("/backtest/{strategy_id}")
 def backtest(
     strategy_id: str,
@@ -1217,6 +1407,10 @@ def backtest(
         None,
         description="Comma-separated members cal:<uni>:<signal>; default quantile+garch_z+regime2",
     ),
+    basket_specs: Optional[str] = Query(
+        None,
+        description='JSON list of {id, params} sub-strategy specs; overrides basket_members when set',
+    ),
     basket_signals: Optional[str] = Query(
         None,
         description="Comma-separated signals (quantile,garch_z,regime2) under basket_universe",
@@ -1298,155 +1492,25 @@ def backtest(
         )
 
     if strategy_id == "qis_basket":
-        from engine.qis_basket import (
-            BASKET_SIGNAL_CHOICES,
-            basket_cache_sig,
-            normalize_method,
-            parse_members,
-            run_qis_basket,
-        )
-        from engine.calendar_vol_strategy import (
-            normalize_side_mode,
-            normalize_spread_mode,
-            normalize_tenor_pair,
-        )
+        from engine.qis_basket import public_basket_payload
 
-        try:
-            method = normalize_method(basket_method)
-            tp = normalize_tenor_pair(tenor_pair)
-            sm = normalize_side_mode(side_mode)
-            spm = normalize_spread_mode(spread_mode)
-            if basket_members:
-                mems = parse_members(basket_members)
-            elif basket_signals:
-                sigs = [x.strip() for x in basket_signals.replace(";", ",").split(",") if x.strip()]
-                bad = [s for s in sigs if s not in BASKET_SIGNAL_CHOICES]
-                if bad:
-                    raise ValueError(f"unknown basket signals {bad}; choose {list(BASKET_SIGNAL_CHOICES)}")
-                mems = parse_members([f"cal:{basket_universe}:{s}" for s in sigs])
-            else:
-                from engine.qis_basket import DEFAULT_MEMBERS
-
-                mems = parse_members(list(DEFAULT_MEMBERS))
-        except ValueError as e:
-            raise HTTPException(400, str(e)) from e
-
-        sig = basket_cache_sig(
-            method,
-            target_vol,
-            cvar_alpha,
-            basket_lookback,
-            basket_rebalance,
-            mems,
-            tp,
-            sm,
-            spm,
+        payload = _ensure_qis_basket(
+            refresh=bool(refresh),
+            z_window=int(z_window),
+            tenor_pair=tenor_pair,
+            side_mode=side_mode,
+            spread_mode=spread_mode,
+            basket_method=basket_method,
+            target_vol=target_vol,
+            cvar_alpha=cvar_alpha,
+            basket_lookback=basket_lookback,
+            basket_rebalance=basket_rebalance,
+            basket_members=basket_members,
+            basket_specs=basket_specs,
+            basket_signals=basket_signals,
+            basket_universe=basket_universe,
         )
-        # Encode basket fingerprint in signal_mode; other PK slots are sentinels.
-        cache_tenor = "basket"
-        cache_side = "n/a"
-        cache_spread = "n/a"
-        mem_key = (
-            strategy_id,
-            int(z_window),
-            src,
-            _INITIAL_NAV,
-            cache_tenor,
-            cache_side,
-            cache_spread,
-            sig,
-        )
-        if not refresh:
-            hit = qrs.get_cached(
-                strategy_id,
-                int(z_window),
-                _INITIAL_NAV,
-                src,
-                tenor_pair=cache_tenor,
-                side_mode=cache_side,
-                spread_mode=cache_spread,
-                signal_mode=sig,
-            )
-            if hit is not None:
-                return hit
-            mem = _cache.get("basket_map") or {}
-            if mem_key in mem:
-                return qrs.attach_cache_meta(
-                    mem[mem_key],
-                    hit=True,
-                    source="memory",
-                    source_key=src,
-                    tenor_pair=cache_tenor,
-                    side_mode=cache_side,
-                    spread_mode=cache_spread,
-                    signal_mode=sig,
-                )
-
-        try:
-            payload = run_qis_basket(
-                initial_nav=_INITIAL_NAV,
-                method=method,
-                target_vol=target_vol,
-                cvar_alpha=cvar_alpha,
-                lookback=basket_lookback,
-                rebalance=basket_rebalance,
-                members=mems,
-                universe=basket_universe,
-                tenor_pair=tp,
-                side_mode=sm,
-                spread_mode=spm,
-                z_window=int(z_window),
-                source_key=src,
-                refresh=bool(refresh),
-            )
-        except FileNotFoundError as e:
-            qrs.mark_cache_failed(
-                "qis_basket", z_window, _INITIAL_NAV, src,
-                tenor_pair="basket", side_mode="n/a",
-                spread_mode="n/a", signal_mode=sig,
-            )
-            raise HTTPException(503, str(e)) from e
-        except ValueError as e:
-            qrs.mark_cache_failed(
-                "qis_basket", z_window, _INITIAL_NAV, src,
-                tenor_pair="basket", side_mode="n/a",
-                spread_mode="n/a", signal_mode=sig,
-            )
-            raise HTTPException(400, str(e)) from e
-        except Exception as e:
-            qrs.mark_cache_failed(
-                "qis_basket", z_window, _INITIAL_NAV, src,
-                tenor_pair="basket", side_mode="n/a",
-                spread_mode="n/a", signal_mode=sig,
-            )
-            raise HTTPException(500, f"qis_basket failed: {e}") from e
-
-        qrs.put_cached(
-            strategy_id,
-            int(z_window),
-            _INITIAL_NAV,
-            src,
-            payload,
-            tenor_pair=cache_tenor,
-            side_mode=cache_side,
-            spread_mode=cache_spread,
-            signal_mode=sig,
-        )
-        clean = {k: v for k, v in payload.items() if not str(k).startswith("_")}
-        mem = _cache.get("basket_map") or {}
-        mem[mem_key] = clean
-        _cache["basket_map"] = mem
-        return qrs.attach_cache_meta(
-            payload,
-            hit=False,
-            source="miss",
-            source_key=src,
-            persisted=True,
-            tenor_pair=cache_tenor,
-            side_mode=cache_side,
-            spread_mode=cache_spread,
-            signal_mode=sig,
-        )
+        return public_basket_payload(payload)
 
     from engine.csi300_vol_rv_strategy import is_vol_rv_strategy_id as _is_vol_rv
 
@@ -1997,16 +2061,86 @@ def download_ledger(
     hom_stress_cap: Optional[float] = Query(None),
     hom_shock_pct: Optional[float] = Query(None),
     hom_corridor_preset: Optional[str] = Query(None),
+    basket_method: str = Query("vol_rp"),
+    target_vol: float = Query(0.10, gt=0.01, le=0.5),
+    cvar_alpha: float = Query(0.05, gt=0.01, le=0.25),
+    basket_lookback: int = Query(63, ge=20, le=504),
+    basket_rebalance: int = Query(21, ge=1, le=126),
+    basket_members: Optional[str] = Query(None),
+    basket_specs: Optional[str] = Query(None),
+    basket_signals: Optional[str] = Query(None),
+    basket_universe: str = Query("300"),
+    z_window: int = Query(252, ge=20, le=756),
+    tenor_pair: str = Query("3M-6M"),
+    side_mode: str = Query("both"),
+    spread_mode: str = Query("iv"),
 ):
-    """Position & P&L ledger for Vol RV and HOM pillars. Day view or full-sample aggregate."""
+    """Position & P&L ledger for Vol RV, HOM, and QIS basket. Day view or full-sample aggregate."""
     from engine.hom import STRATEGY_IDS as _HOM_IDS
 
     from engine.csi300_vol_rv_strategy import is_vol_rv_strategy_id as _is_vol_rv_led
 
+    if strategy_id == "qis_basket":
+        if view not in ("day", "aggregate"):
+            raise HTTPException(400, "view must be day or aggregate")
+        from engine.qis_basket import slice_basket_ledger
+
+        payload = _ensure_qis_basket(
+            refresh=bool(refresh),
+            z_window=int(z_window),
+            tenor_pair=tenor_pair,
+            side_mode=side_mode,
+            spread_mode=spread_mode,
+            basket_method=basket_method,
+            target_vol=target_vol,
+            cvar_alpha=cvar_alpha,
+            basket_lookback=basket_lookback,
+            basket_rebalance=basket_rebalance,
+            basket_members=basket_members,
+            basket_specs=basket_specs,
+            basket_signals=basket_signals,
+            basket_universe=basket_universe,
+        )
+        ledger = payload.get("basket_ledger") or {}
+        try:
+            pack = slice_basket_ledger(ledger, view=view, trade_date=trade_date)
+        except KeyError:
+            raise HTTPException(404, f"no ledger rows on {trade_date}") from None
+        rows = pack["rows"]
+        blotter = pack["blotter"]
+        summary = {
+            "holding_pnl": _sum_field(rows, "holding_pnl"),
+            "trading_pnl": _sum_field(rows, "trading_pnl"),
+            "total_pnl": _sum_field(rows, "total_pnl"),
+            "n_trades": int(_sum_field(rows, "trade_days")) if view == "aggregate" else len(blotter),
+            "eod_hedge_pt_delta": None,
+            "eod_delta": None,
+            "eod_gamma": None,
+            "eod_vega": None,
+            "eod_theta": None,
+            "option_short_margin": None,
+            "futures_margin": None,
+            "total_margin_required": None,
+            "margin_to_nav_ratio": None,
+            "margin_note": "Basket 台账按子策略记账，不做希腊值与保证金分解",
+            "fee": 0.0,
+        }
+        return {
+            "strategy_id": strategy_id,
+            "view": pack["view"],
+            "trade_date": pack["trade_date"],
+            "dates": pack["dates"],
+            "rows": rows,
+            "blotter": blotter,
+            "summary": summary,
+            "greeks_series": [],
+            "ledger": {"greek_decomposition": False, "unit": "levered_weight"},
+        }
+
     if not _is_vol_rv_led(strategy_id) and strategy_id not in _HOM_IDS:
         raise HTTPException(
             404,
-            f"Ledger export only for Vol RV / HOM strategies; got {strategy_id}",
+            f"Ledger export only for Vol RV / HOM / QIS basket; got {strategy_id}",
         )
     if view not in ("day", "aggregate"):
         raise HTTPException(400, "view must be day or aggregate")

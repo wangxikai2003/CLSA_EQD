@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   LineChart, Line, BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip, Legend, ResponsiveContainer,
 } from 'recharts';
@@ -23,8 +23,6 @@ import {
   QisStrategyInfo,
   QisTenorPair,
   QisTradeMarker,
-  QisBasketMethod,
-  QisBasketSignal,
   QisVolRvBookMode,
   QisVolRvShortStrikeMode,
   QisVolRvShortStructure,
@@ -48,6 +46,7 @@ import AutocallableSnowballPanel from './AutocallableSnowballPanel';
 import AutocallableSnowballInspector from './AutocallableSnowballInspector';
 import TengboHuiyingPanel from './TengboHuiyingPanel';
 import QisLedgerPanel from './QisLedgerPanel';
+import QisBasketBuilder, { BasketBuildState } from './QisBasketBuilder';
 import QisVolRvIvChart from './QisVolRvIvChart';
 import QisVolRvPremiumChart from './QisVolRvPremiumChart';
 import { useSyncAgentContext } from '../../hooks/useSyncAgentContext';
@@ -210,31 +209,6 @@ const HOM_INVENTORY: { key: QisHomInventoryMode; label: string }[] = [
   { key: 'periodic', label: 'Periodic Replace' },
   { key: 'ladder', label: 'Ladder (TS)' },
 ];
-
-const BASKET_METHODS: { key: QisBasketMethod; label: string }[] = [
-  { key: 'vol_rp', label: 'Risk Parity' },
-  { key: 'cvar_rp', label: 'CVaR Risk Parity' },
-];
-
-const BASKET_SIGNALS: { key: QisBasketSignal; label: string }[] = [
-  { key: 'quantile', label: 'Quantile' },
-  { key: 'garch_z', label: 'GARCH-z' },
-  { key: 'regime2', label: 'Regime' },
-];
-
-/** Vol RV: each asset universe is one basket sub-index. */
-const BASKET_VRV_ASSETS: { key: QisVolRvUniverse; label: string }[] = [
-  { key: '300', label: 'VRV CSI300' },
-  { key: '50', label: 'VRV SSE50' },
-  { key: '1000', label: 'VRV CSI1000' },
-  { key: 'AU', label: 'VRV Gold' },
-  { key: 'SC', label: 'VRV Crude' },
-  { key: 'GC', label: 'VRV COMEX Gold' },
-  { key: 'CL', label: 'VRV NYMEX WTI' },
-  { key: 'ES', label: 'VRV E-mini S&P' },
-];
-
-const BASKET_TARGET_VOLS = [0.05, 0.08, 0.1, 0.12, 0.15];
 
 const BASKET_COLORS = ['#EAB308', '#7C3AED', '#0F766E', '#C2410C', '#2563EB', '#A16207', '#DC2626', '#16A34A'];
 
@@ -560,19 +534,25 @@ const QisView: React.FC = () => {
   const [homMinMny, setHomMinMny] = useState(0.85);
   const [homMaxMny, setHomMaxMny] = useState(1.15);
   const [ledgerChartDate, setLedgerChartDate] = useState<string | null>(null);
-  const [basketMethod, setBasketMethod] = useState<QisBasketMethod>('vol_rp');
-  const [basketTargetVol, setBasketTargetVol] = useState(0.1);
-  const [basketCvarAlpha, setBasketCvarAlpha] = useState(0.05);
-  const [basketUniverse, setBasketUniverse] = useState<'50' | '300' | '1000'>('300');
-  /** Cal Vol optional — empty by default so Basket can be Vol-RV-only. */
-  const [basketSignals, setBasketSignals] = useState<QisBasketSignal[]>([]);
-  /** Default legs: equity Vol RV assets (each universe = one sub-index). */
-  const [basketVrvAssets, setBasketVrvAssets] = useState<QisVolRvUniverse[]>(['AU', 'SC']);
-  /** OTM4 Vol RV legs for Basket (`vrv4:<u>:balanced`). */
-  const [basketVrv4Assets, setBasketVrv4Assets] = useState<QisVolRvUniverse[]>(['300', '1000']);
-  const [basketIncludeCarry, setBasketIncludeCarry] = useState(false);
-  const [basketLookback, setBasketLookback] = useState(63);
-  const [basketRebalance, setBasketRebalance] = useState(21);
+  const [basketBuild, setBasketBuild] = useState<BasketBuildState>({
+    ready: true,
+    methodConfirmed: true,
+    method: 'vol_rp',
+    targetVol: 0.1,
+    cvarAlpha: 0.05,
+    lookback: 63,
+    rebalance: 21,
+    specsJson: JSON.stringify([
+      { id: 'vrv4:300:balanced', params: {} },
+      { id: 'vrv4:1000:balanced', params: {} },
+      { id: 'vrv:AU:balanced', params: {} },
+      { id: 'vrv:SC:balanced', params: {} },
+    ]),
+    confirmedCount: 4,
+  });
+  const onBasketBuild = useCallback((state: BasketBuildState) => {
+    setBasketBuild(state);
+  }, []);
   const [carryOpenEveryN, setCarryOpenEveryN] = useState(1);
   const [carryNRoll, setCarryNRoll] = useState(2);
   const [carryBudgetFrac, setCarryBudgetFrac] = useState(1 / 21);
@@ -631,70 +611,6 @@ const QisView: React.FC = () => {
     return 'default';
   }, [family, homKurtPreset, homCorridorPreset, homTsPreset]);
 
-  const basketMemberCount =
-    basketSignals.length +
-    basketVrvAssets.length +
-    basketVrv4Assets.length +
-    (basketIncludeCarry ? 1 : 0);
-
-  const buildBasketMembers = () => {
-    const mems: string[] = [
-      ...basketSignals.map((s) => `cal:${basketUniverse}:${s}`),
-      ...basketVrvAssets.map((u) => `vrv:${u}:balanced`),
-      ...basketVrv4Assets.map((u) => `vrv4:${u}:balanced`),
-    ];
-    if (basketIncludeCarry) mems.push('carry:cross:na');
-    return mems;
-  };
-
-  const toggleBasketSignal = (sig: QisBasketSignal) => {
-    setBasketSignals((prev) => {
-      if (prev.includes(sig)) {
-        const next = prev.filter((s) => s !== sig);
-        if (
-          next.length + basketVrvAssets.length + basketVrv4Assets.length + (basketIncludeCarry ? 1 : 0) <
-          2
-        ) {
-          return prev;
-        }
-        return next;
-      }
-      return [...prev, sig];
-    });
-  };
-
-  const toggleBasketVrv = (uni: QisVolRvUniverse) => {
-    setBasketVrvAssets((prev) => {
-      if (prev.includes(uni)) {
-        const next = prev.filter((u) => u !== uni);
-        if (
-          basketSignals.length + next.length + basketVrv4Assets.length + (basketIncludeCarry ? 1 : 0) <
-          2
-        ) {
-          return prev;
-        }
-        return next;
-      }
-      return [...prev, uni];
-    });
-  };
-
-  const toggleBasketVrv4 = (uni: QisVolRvUniverse) => {
-    setBasketVrv4Assets((prev) => {
-      if (prev.includes(uni)) {
-        const next = prev.filter((u) => u !== uni);
-        if (
-          basketSignals.length + basketVrvAssets.length + next.length + (basketIncludeCarry ? 1 : 0) <
-          2
-        ) {
-          return prev;
-        }
-        return next;
-      }
-      return [...prev, uni];
-    });
-  };
-
   const stopApplies =
     family === 'calendar_vol' &&
     (signalMode === 'quantile' || isRegime2SignalMode(signalMode));
@@ -716,14 +632,13 @@ const QisView: React.FC = () => {
         shortStructure,
         shortStrikeMode,
         hedgerMode,
-        basketMethod,
-        basketTargetVol,
-        basketCvarAlpha,
-        basketUniverse,
-        basketSignals: [...basketSignals].sort(),
-        basketVrvAssets: [...basketVrvAssets].sort(),
-        basketVrv4Assets: [...basketVrv4Assets].sort(),
-        basketIncludeCarry,
+        basketReady: basketBuild.ready,
+        basketMethod: basketBuild.method,
+        basketTargetVol: basketBuild.targetVol,
+        basketCvarAlpha: basketBuild.cvarAlpha,
+        basketLookback: basketBuild.lookback,
+        basketRebalance: basketBuild.rebalance,
+        basketSpecs: basketBuild.specsJson,
         carryOpenEveryN,
         homUniverse,
         homRebalance,
@@ -753,14 +668,7 @@ const QisView: React.FC = () => {
       shortStructure,
       shortStrikeMode,
       hedgerMode,
-      basketMethod,
-      basketTargetVol,
-      basketCvarAlpha,
-      basketUniverse,
-      basketSignals,
-      basketVrvAssets,
-      basketVrv4Assets,
-      basketIncludeCarry,
+      basketBuild,
       carryOpenEveryN,
       homUniverse,
       homRebalance,
@@ -796,8 +704,6 @@ const QisView: React.FC = () => {
         fixTcPts,
         maxDdPct,
         reboundRatio,
-        basketLookback,
-        basketRebalance,
         carryNRoll,
         carryBudgetFrac,
         carryShortMinDte,
@@ -824,8 +730,6 @@ const QisView: React.FC = () => {
       fixTcPts,
       maxDdPct,
       reboundRatio,
-      basketLookback,
-      basketRebalance,
       carryNRoll,
       carryBudgetFrac,
       carryShortMinDte,
@@ -854,9 +758,10 @@ const QisView: React.FC = () => {
   const paramsDirty = appliedManualKey != null && appliedManualKey !== manualParamKey;
 
   const load = (refresh = false, signal?: AbortSignal) => {
-    if (family === 'qis_basket' && buildBasketMembers().length < 2) {
+    if (family === 'qis_basket' && !basketBuild.ready) {
       setLoading(false);
-      setErr('Basket 至少需要 2 个成分（可只选 Vol RV 资产，或混选 Cal Vol / Carry）。');
+      setErr(null);
+      setLoadStatus('请确认组合方法与全部子策略后再进行 Basket 组合（至少 2 个已确认子策略）。');
       return;
     }
     const manualAtRequest = manualParamKey;
@@ -964,16 +869,12 @@ const QisView: React.FC = () => {
               : undefined,
             family === 'qis_basket'
               ? {
-                  method: basketMethod,
-                  target_vol: basketTargetVol,
-                  cvar_alpha: basketCvarAlpha,
-                  lookback: basketLookback,
-                  rebalance: basketRebalance,
-                  universe: basketUniverse,
-                  members: buildBasketMembers().join(','),
-                  tenor_pair: tenorPair,
-                  side_mode: sideMode,
-                  spread_mode: spreadMode,
+                  method: basketBuild.method,
+                  target_vol: basketBuild.targetVol,
+                  cvar_alpha: basketBuild.cvarAlpha,
+                  lookback: basketBuild.lookback,
+                  rebalance: basketBuild.rebalance,
+                  specs: basketBuild.specsJson,
                 }
               : undefined,
             family === 'cross_calendar_carry'
@@ -2106,216 +2007,7 @@ const QisView: React.FC = () => {
             </div>
           )}
           {family === 'qis_basket' && (
-            <div className="flex flex-col gap-1.5 w-full max-w-4xl">
-              <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5 justify-end">
-                <div className="flex items-center gap-1.5">
-                  <span className="text-[9px] font-bold uppercase tracking-wide text-slate-400">Method</span>
-                  <div className="flex rounded-md border border-slate-200 overflow-hidden">
-                    {BASKET_METHODS.map((m) => (
-                      <button
-                        key={m.key}
-                        type="button"
-                        disabled={loading}
-                        onClick={() => setBasketMethod(m.key)}
-                        className={segBtnClass(basketMethod === m.key, loading)}
-                      >
-                        {m.label}
-                      </button>
-                    ))}
-                  </div>
-                </div>
-                <div className="flex items-center gap-1.5">
-                  <span className="text-[9px] font-bold uppercase tracking-wide text-slate-400">Target vol</span>
-                  <div className="flex rounded-md border border-slate-200 overflow-hidden">
-                    {BASKET_TARGET_VOLS.map((v) => (
-                      <button
-                        key={v}
-                        type="button"
-                        disabled={loading}
-                        onClick={() => setBasketTargetVol(v)}
-                        className={segBtnClass(Math.abs(basketTargetVol - v) < 1e-9, loading)}
-                      >
-                        {(v * 100).toFixed(0)}%
-                      </button>
-                    ))}
-                  </div>
-                </div>
-                {basketMethod === 'cvar_rp' && (
-                  <div className="flex items-center gap-1.5">
-                    <span className="text-[9px] font-bold uppercase tracking-wide text-slate-400">CVaR α</span>
-                    <div className="flex rounded-md border border-slate-200 overflow-hidden">
-                      {[0.05, 0.1].map((a) => (
-                        <button
-                          key={a}
-                          type="button"
-                          disabled={loading}
-                          onClick={() => setBasketCvarAlpha(a)}
-                          className={segBtnClass(Math.abs(basketCvarAlpha - a) < 1e-9, loading)}
-                        >
-                          {(a * 100).toFixed(0)}%
-                        </button>
-                      ))}
-                    </div>
-                  </div>
-                )}
-              </div>
-              <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5 justify-end">
-                <div className="flex items-center gap-1.5">
-                  <span className="text-[9px] font-bold uppercase tracking-wide text-slate-400">Vol RV ATM</span>
-                  <div className="flex rounded-md border border-slate-200 overflow-hidden">
-                    {BASKET_VRV_ASSETS.map((u) => (
-                      <button
-                        key={u.key}
-                        type="button"
-                        disabled={loading}
-                        title={
-                          basketMemberCount <= 2 && basketVrvAssets.includes(u.key)
-                            ? '至少保留两个成分'
-                            : 'ATM Vol RV sub-index；可不选 Cal Vol'
-                        }
-                        onClick={() => toggleBasketVrv(u.key)}
-                        className={segBtnClass(basketVrvAssets.includes(u.key), loading)}
-                      >
-                        {u.label}
-                      </button>
-                    ))}
-                  </div>
-                </div>
-                <div className="flex items-center gap-1.5">
-                  <span className="text-[9px] font-bold uppercase tracking-wide text-slate-400">Vol RV OTM4</span>
-                  <div className="flex rounded-md border border-slate-200 overflow-hidden">
-                    {BASKET_VRV_ASSETS.map((u) => (
-                      <button
-                        key={`vrv4-${u.key}`}
-                        type="button"
-                        disabled={loading}
-                        title={
-                          basketMemberCount <= 2 && basketVrv4Assets.includes(u.key)
-                            ? '至少保留两个成分'
-                            : 'OTM4 Calls Vol RV sub-index（vrv4）'
-                        }
-                        onClick={() => toggleBasketVrv4(u.key)}
-                        className={segBtnClass(basketVrv4Assets.includes(u.key), loading)}
-                      >
-                        {u.label.replace('VRV ', 'VRV4 ')}
-                      </button>
-                    ))}
-                  </div>
-                </div>
-                <div className="flex items-center gap-1.5">
-                  <span className="text-[9px] font-bold uppercase tracking-wide text-slate-400">Other</span>
-                  <button
-                    type="button"
-                    disabled={loading}
-                    title={
-                      basketMemberCount <= 2 && basketIncludeCarry
-                        ? '至少保留两个成分'
-                        : undefined
-                    }
-                    onClick={() => {
-                      if (basketIncludeCarry && basketMemberCount <= 2) return;
-                      setBasketIncludeCarry((on) => !on);
-                    }}
-                    className={segBtnClass(basketIncludeCarry, loading)}
-                  >
-                    Cross Carry
-                  </button>
-                </div>
-                <span className="text-[10px] text-slate-400 font-mono">{basketMemberCount} legs</span>
-                <label className="flex items-center gap-1 text-[10px] text-slate-500">
-                  Lookback
-                  <input
-                    type="number"
-                    min={20}
-                    max={504}
-                    step={1}
-                    disabled={loading}
-                    value={basketLookback}
-                    onChange={(e) => {
-                      const v = Number(e.target.value);
-                      if (Number.isFinite(v) && v >= 20 && v <= 504) setBasketLookback(Math.round(v));
-                    }}
-                    className="w-14 px-1 py-0.5 border border-slate-200 rounded text-[10px] font-bold text-[#000066]"
-                  />
-                </label>
-                <label className="flex items-center gap-1 text-[10px] text-slate-500">
-                  Rebal
-                  <input
-                    type="number"
-                    min={1}
-                    max={126}
-                    step={1}
-                    disabled={loading}
-                    value={basketRebalance}
-                    onChange={(e) => {
-                      const v = Number(e.target.value);
-                      if (Number.isFinite(v) && v >= 1 && v <= 126) setBasketRebalance(Math.round(v));
-                    }}
-                    className="w-12 px-1 py-0.5 border border-slate-200 rounded text-[10px] font-bold text-[#000066]"
-                  />
-                  d
-                </label>
-              </div>
-              <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5 justify-end">
-                <div className="flex items-center gap-1.5">
-                  <span className="text-[9px] font-bold uppercase tracking-wide text-slate-400">Cal Vol（可选）</span>
-                  <div className="flex rounded-md border border-slate-200 overflow-hidden">
-                    {BASKET_SIGNALS.map((s) => (
-                      <button
-                        key={s.key}
-                        type="button"
-                        disabled={loading}
-                        title={
-                          basketMemberCount <= 2 && basketSignals.includes(s.key)
-                            ? '至少保留两个成分'
-                            : '可不选；仅选 Vol RV 亦可组 Basket'
-                        }
-                        onClick={() => toggleBasketSignal(s.key)}
-                        className={segBtnClass(basketSignals.includes(s.key), loading)}
-                      >
-                        {s.label}
-                      </button>
-                    ))}
-                  </div>
-                </div>
-                {basketSignals.length > 0 && (
-                  <>
-                    <div className="flex items-center gap-1.5">
-                      <span className="text-[9px] font-bold uppercase tracking-wide text-slate-400">Cal Index</span>
-                      <div className="flex rounded-md border border-slate-200 overflow-hidden">
-                        {CAL_VOL_UNIVERSES.map((u) => (
-                          <button
-                            key={u.key}
-                            type="button"
-                            disabled={loading}
-                            onClick={() => setBasketUniverse(u.key)}
-                            className={segBtnClass(basketUniverse === u.key, loading)}
-                          >
-                            {u.label}
-                          </button>
-                        ))}
-                      </div>
-                    </div>
-                    <div className="flex items-center gap-1.5">
-                      <span className="text-[9px] font-bold uppercase tracking-wide text-slate-400">Tenor</span>
-                      <div className="flex rounded-md border border-slate-200 overflow-hidden">
-                        {CAL_VOL_TENORS.map((t) => (
-                          <button
-                            key={t.key}
-                            type="button"
-                            disabled={loading}
-                            onClick={() => setTenorPair(t.key)}
-                            className={segBtnClass(tenorPair === t.key, loading)}
-                          >
-                            {t.label}
-                          </button>
-                        ))}
-                      </div>
-                    </div>
-                  </>
-                )}
-              </div>
-            </div>
+            <QisBasketBuilder disabled={loading} onChange={onBasketBuild} />
           )}
           {family === 'tengbo_huiying' && (
             <div className="flex flex-col gap-1.5 w-full max-w-4xl">
@@ -3348,6 +3040,9 @@ const QisView: React.FC = () => {
           {loadStatus}
         </div>
       )}
+      {!loading && family === 'qis_basket' && !basketBuild.ready && (
+        <div className="text-xs text-slate-500">{loadStatus}</div>
+      )}
       {!loading && data?._cache && (
         <div className="text-[11px] text-slate-600 bg-slate-50 border border-slate-200 rounded px-3 py-2">
           结果落库复用：同参数首次成功回测写入 <code className="font-mono text-[10px]">qis_results.sqlite</code>
@@ -3380,9 +3075,9 @@ const QisView: React.FC = () => {
                   ? ` · u=${String(data.params.universe ?? volUniverse)} · tilt=${String(data.params.tilt ?? volTilt)} · book=${String(data.params.book_mode ?? bookMode)} · sk=${String(data.params.short_strike_mode ?? effectiveShortStrike)}${(data.params.book_mode ?? bookMode) === 'short_only' && (data.params.short_strike_mode ?? effectiveShortStrike) === 'atm' ? ` · short=${String(data.params.short_structure ?? shortStructure)}` : ''} · δ=${String(data.params.target_otm_delta ?? targetOtmDelta)} · thr=${String(data.params.long_delta_threshold ?? longDeltaThr)} · λ=${String(data.params.lambda_tilt ?? lambdaTilt)}`
                   : ''}
                 {isBasket
-                  ? ` · ${String(data.params.method ?? basketMethod)} · tv=${(
-                      Number(data.params.target_vol ?? basketTargetVol) * 100
-                    ).toFixed(0)}% · members=${Array.isArray(data.params.members) ? (data.params.members as string[]).length : basketSignals.length}`
+                  ? ` · ${String(data.params.method ?? basketBuild.method)} · tv=${(
+                      Number(data.params.target_vol ?? basketBuild.targetVol) * 100
+                    ).toFixed(0)}% · members=${Array.isArray(data.params.members) ? (data.params.members as string[]).length : basketBuild.confirmedCount}`
                   : ''}
                 {isTengbo
                   ? ` · mode=${String(data.params?.mode ?? tbMode)} · opt=${data.params?.enable_option ? 'on' : 'off'} · tp=${data.params?.enable_take_profit ? 'on' : 'off'}`
@@ -3610,7 +3305,7 @@ const QisView: React.FC = () => {
                     data={win.data}
                     onClick={(state) => {
                       const label = (state as { activeLabel?: string | number } | undefined)?.activeLabel;
-                      if ((isVolRv || isHomFamily) && label != null) setLedgerChartDate(String(label));
+                      if ((isVolRv || isHomFamily || isBasket) && label != null) setLedgerChartDate(String(label));
                       if (isAutocall && label != null) setAcInspectDate(String(label));
                     }}
                   >
@@ -3735,7 +3430,7 @@ const QisView: React.FC = () => {
                 : isHomFamily
                   ? 'HOM 净值曲线（降频再平衡，无 δ-hedge）。点击日期打开持仓台账；下方为矩诊断图。'
                 : isBasket
-                  ? '黄线：Basket 净值（目标波动杠杆后）。灰虚线：等权未杠杆参考。权重仅用过去 lookback，无前视。'
+                  ? '黄线：Basket 净值（目标波动杠杆后）。灰虚线：等权未杠杆参考。权重仅用过去 lookback，无前视。点击日期打开子策略持仓台账。'
                   : '黄线：净值（粗）与 IV spread（细）。点落在 spread 轴上：Long/Normal 红 · Short/Reverse 绿 · 平仓蓝（由 executed position 变化推导）。贴边滑条：横向/纵向缩放与平移。'}
             </p>
           </div>
@@ -3783,6 +3478,21 @@ const QisView: React.FC = () => {
                 max_moneyness: homMaxMny,
                 option_fee_pct: optFeePct,
                 option_slippage_pct: optSlipPct,
+              }}
+            />
+          )}
+
+          {isBasket && basketBuild.ready && data?.basket && (
+            <QisLedgerPanel
+              chartDate={ledgerChartDate}
+              params={{
+                strategy_id: 'qis_basket',
+                method: basketBuild.method,
+                target_vol: basketBuild.targetVol,
+                cvar_alpha: basketBuild.cvarAlpha,
+                lookback: basketBuild.lookback,
+                rebalance: basketBuild.rebalance,
+                specs: basketBuild.specsJson,
               }}
             />
           )}

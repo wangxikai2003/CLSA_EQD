@@ -25,6 +25,9 @@ from engine.qis_basket import (
     vol_rv_member_signal_mode,
     vrv_member_id,
     vrv4_member_id,
+    build_basket_position_ledger,
+    parse_member_specs,
+    slice_basket_ledger,
 )
 
 
@@ -209,3 +212,76 @@ def test_default_basket_cache_sig_tracks_otm4_leverage_defaults(monkeypatch):
     )
     assert sig_old != sig
     assert "L0.50_0.20_0.60" in sig_old
+
+
+def test_default_specs_keep_legacy_cache_sig():
+    specs = parse_member_specs(members=list(DEFAULT_MEMBERS))
+    legacy = basket_cache_sig(
+        "vol_rp", 0.10, 0.05, 63, 21, DEFAULT_MEMBERS, "3M-6M", "both", "iv"
+    )
+    with_specs = basket_cache_sig(
+        "vol_rp",
+        0.10,
+        0.05,
+        63,
+        21,
+        [s["key"] for s in specs],
+        "3M-6M",
+        "both",
+        "iv",
+        specs=specs,
+    )
+    assert with_specs == legacy
+    custom = parse_member_specs(
+        '[{"id":"vrv4:300:balanced","params":{"lambda_tilt":0.5,"l_min":0.2,"l_max":0.6}},'
+        '{"id":"vrv:AU:balanced","params":{}}]'
+    )
+    custom_sig = basket_cache_sig(
+        "vol_rp", 0.10, 0.05, 63, 21, [s["key"] for s in custom], "3M-6M", "both", "iv", specs=custom
+    )
+    assert custom_sig != legacy
+    assert "L0.50_0.20_0.60" in custom_sig
+
+
+def test_duplicate_member_ids_get_distinct_keys():
+    specs = parse_member_specs(
+        [
+            {"id": "vrv4:300:balanced", "params": {"lambda_tilt": 0.3}},
+            {"id": "vrv4:300:balanced", "params": {"lambda_tilt": 0.5}},
+        ]
+    )
+    assert [s["key"] for s in specs] == ["vrv4:300:balanced", "vrv4:300:balanced#2"]
+
+
+def test_basket_ledger_holding_pnl_matches_nav_change():
+    idx = pd.bdate_range("2024-01-02", periods=6).astype(str)
+    nav_df = pd.DataFrame(
+        {
+            "a": [1.00, 1.01, 1.02, 1.00, 1.03, 1.04],
+            "b": [1.00, 0.99, 1.01, 1.02, 1.01, 1.05],
+        },
+        index=idx,
+    )
+    weights = pd.DataFrame({"a": 0.6, "b": 0.5}, index=idx[2:])
+    rets = nav_df.pct_change().iloc[2:]
+    basket_ret = (weights * rets).sum(axis=1)
+    nav_mult = (1.0 + basket_ret).cumprod()
+    nav_mult = nav_mult / float(nav_mult.iloc[0])
+    nav_abs = nav_mult * 1_000_000.0
+    ledger = build_basket_position_ledger(
+        nav_df=nav_df,
+        weights=weights,
+        basket_ret=basket_ret,
+        nav_abs=nav_abs,
+        labels={"a": "A", "b": "B"},
+    )
+    assert ledger["greek_decomposition"] is False
+    day = slice_basket_ledger(ledger, view="day", trade_date=str(idx[3]))
+    assert len(day["rows"]) == 2
+    pnl = sum(float(r["total_pnl"]) for r in day["rows"])
+    expected = float(nav_abs.loc[idx[3]] - nav_abs.loc[idx[2]])
+    assert abs(pnl - expected) < 0.05
+    assert all(r.get("eod_delta") is None for r in day["rows"])
+    agg = slice_basket_ledger(ledger, view="aggregate")
+    total = sum(float(r["total_pnl"]) for r in agg["rows"])
+    assert abs(total - float(nav_abs.iloc[-1] - nav_abs.iloc[0])) < 0.05

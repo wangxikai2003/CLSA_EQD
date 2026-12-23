@@ -125,6 +125,8 @@ export interface QisBasketParams {
   signals?: QisBasketSignal[] | string[];
   /** Explicit member ids: cal:… / vrv:… / carry:cross:na */
   members?: string;
+  /** JSON list of {id, params} sub-strategy specs. */
+  specs?: string;
   tenor_pair?: QisTenorPair | string;
   side_mode?: QisSideMode | string;
   spread_mode?: QisSpreadMode | string;
@@ -773,7 +775,8 @@ export function fetchQisBacktest(
     if (basket.lookback != null) q.set('basket_lookback', String(basket.lookback));
     if (basket.rebalance != null) q.set('basket_rebalance', String(basket.rebalance));
     if (basket.universe) q.set('basket_universe', String(basket.universe));
-    if (basket.members) q.set('basket_members', String(basket.members));
+    if (basket.specs) q.set('basket_specs', String(basket.specs));
+    else if (basket.members) q.set('basket_members', String(basket.members));
     else if (basket.signals?.length) q.set('basket_signals', basket.signals.join(','));
     if (basket.tenor_pair) q.set('tenor_pair', String(basket.tenor_pair));
     if (basket.side_mode) q.set('side_mode', String(basket.side_mode));
@@ -888,11 +891,12 @@ export interface QisLedgerResponse {
 }
 
 export function fetchQisLedger(
-  params: (QisVolRvParams & QisHomParams) & {
+  params: (QisVolRvParams & QisHomParams & QisBasketParams) & {
     strategy_id?: string;
     trade_date?: string | null;
     view?: 'day' | 'aggregate';
     refresh?: boolean;
+    z_window?: number;
   },
   opts?: AbortSignal | FetchRetryOpts,
 ) {
@@ -920,7 +924,7 @@ export function fetchQisLedger(
     q.set('use_vol_bump_tc', params.use_vol_bump_tc ? 'true' : 'false');
   }
   // HOM ledger knobs
-  if (params.rebalance) q.set('hom_rebalance', String(params.rebalance));
+  if (params.rebalance && params.strategy_id !== 'qis_basket') q.set('hom_rebalance', String(params.rebalance));
   if (params.preset) q.set('hom_preset', String(params.preset));
   if (params.inventory_mode) q.set('hom_inventory_mode', String(params.inventory_mode));
   if (params.deferred_tenor) q.set('hom_deferred_tenor', String(params.deferred_tenor));
@@ -935,6 +939,20 @@ export function fetchQisLedger(
   if (params.stress_cap != null) q.set('hom_stress_cap', String(params.stress_cap));
   if (params.shock_pct != null) q.set('hom_shock_pct', String(params.shock_pct));
   if (params.corridor_preset) q.set('hom_corridor_preset', String(params.corridor_preset));
+  if (params.method) q.set('basket_method', String(params.method));
+  if (params.target_vol != null) q.set('target_vol', String(params.target_vol));
+  if (params.cvar_alpha != null) q.set('cvar_alpha', String(params.cvar_alpha));
+  if (params.lookback != null) q.set('basket_lookback', String(params.lookback));
+  if (params.rebalance != null && params.strategy_id === 'qis_basket') {
+    q.set('basket_rebalance', String(params.rebalance));
+  }
+  if (params.specs) q.set('basket_specs', String(params.specs));
+  else if (params.members) q.set('basket_members', String(params.members));
+  if (params.universe && params.strategy_id === 'qis_basket') q.set('basket_universe', String(params.universe));
+  if (params.z_window != null) q.set('z_window', String(params.z_window));
+  if (params.tenor_pair) q.set('tenor_pair', String(params.tenor_pair));
+  if (params.side_mode) q.set('side_mode', String(params.side_mode));
+  if (params.spread_mode) q.set('spread_mode', String(params.spread_mode));
   const sid = params.strategy_id || 'csi300_vol_rv';
   const retry = _asRetryOpts(opts);
   return getJsonWithRetry<QisLedgerResponse>(
