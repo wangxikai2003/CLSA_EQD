@@ -7,6 +7,7 @@ import DollarGammaView from './DollarGammaView';
 import RvIvPredictView from './RvIvPredictView';
 import SpreadView from './SpreadView';
 import MomentsView from './MomentsView';
+import CarryView from './CarryView';
 import MarketProductPicker from './MarketProductPicker';
 import { ProductCode } from '../../services/api';
 import { MarketCap } from '../../services/api_v1';
@@ -18,7 +19,7 @@ interface Props {
   onStrikePick?: (payload: StrikePickPayload) => void;
 }
 
-type SubId = 'yield' | 'vol' | 'tquote' | 'rviv' | 'corr' | 'dgamma' | 'spread' | 'moments';
+type SubId = 'yield' | 'vol' | 'tquote' | 'rviv' | 'corr' | 'carry' | 'dgamma' | 'spread' | 'moments';
 
 const SUB_CAP: Partial<Record<SubId, MarketCap>> = {
   vol: 'cone',
@@ -38,7 +39,7 @@ const DashboardLayout: React.FC<Props> = ({ product, tradeDate, onStrikePick }) 
         <div>
           <h2 className="text-lg font-bold text-[#000066]">Market Data</h2>
           <p className="text-[11px] text-slate-500">
-            Yield · Vol · T-Quote · RV/IV · Corr · Dollar Γ · Spread · Moments · A股/港股/美股/上期所/欧美商品
+            Yield · Vol · T-Quote · RV/IV · Corr · Carry · Dollar Γ · Spread · Moments · A股/港股/美股/上期所/欧美商品
           </p>
         </div>
         <div className="flex items-center gap-2">
@@ -54,6 +55,7 @@ const DashboardLayout: React.FC<Props> = ({ product, tradeDate, onStrikePick }) 
           ['tquote', 'T-Quote'],
           ['rviv', 'RV/IV Predict'],
           ['corr', 'Corr'],
+          ['carry', 'Carry'],
           ['dgamma', 'Dollar Γ'],
           ['spread', 'Spread'],
           ['moments', 'Moments'],
@@ -82,6 +84,7 @@ const DashboardLayout: React.FC<Props> = ({ product, tradeDate, onStrikePick }) 
         )}
         {sub === 'rviv' && <RvIvPredictView product={mktProduct} />}
         {sub === 'corr' && <MarketDataCorrPanel />}
+        {sub === 'carry' && <CarryView />}
         {sub === 'dgamma' && <DollarGammaView product={mktProduct} tradeDate={tradeDate || undefined} />}
         {sub === 'spread' && <SpreadView />}
         {sub === 'moments' && <MomentsView />}

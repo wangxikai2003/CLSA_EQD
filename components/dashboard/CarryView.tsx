@@ -26,6 +26,8 @@ import {
 import ChartZoomFrame from './ChartZoomFrame';
 import { useSyncAgentContext } from '../../hooks/useSyncAgentContext';
 import { BRAND, CHART_AXIS, CHART_GRID, CHART_TOOLTIP, seriesColor, UI } from '../../utils/brand';
+import CascadeSelect from '../common/CascadeSelect';
+import { carryInstrumentsToCascade } from '../../utils/marketCascade';
 
 type SectionId =
   | 'overview'
@@ -496,20 +498,12 @@ const CarryView: React.FC = () => {
       )}
 
       <div className={`${UI.card} p-3 flex flex-wrap gap-2 items-end`}>
-        <label className="text-[10px] font-bold text-slate-500">
-          品种
-          <select
-            className={`${selectClass} block mt-0.5`}
-            value={draft.asset}
-            onChange={(e) => setDraft({ ...draft, asset: e.target.value })}
-          >
-            {universe.map((i) => (
-              <option key={i.id} value={i.id} disabled={i.status !== 'available'}>
-                {i.id} · {i.name}{i.status !== 'available' ? ` (${i.status})` : ''}
-              </option>
-            ))}
-          </select>
-        </label>
+        <CascadeSelect
+          label="品种"
+          items={carryInstrumentsToCascade(universe)}
+          value={draft.asset}
+          onChange={(asset) => setDraft({ ...draft, asset })}
+        />
         <label className="text-[10px] font-bold text-slate-500">
           As-of
           <input type="date" className={`${selectClass} block mt-0.5`} value={draft.asOf} onChange={(e) => setDraft({ ...draft, asOf: e.target.value })} />

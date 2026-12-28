@@ -13,6 +13,8 @@ import {
   YAxis,
 } from 'recharts';
 import { fetchMarketMoments, fetchMarketProducts, MarketMomentsResponse, MarketProduct } from '../../services/api_v1';
+import CascadeSelect from '../common/CascadeSelect';
+import { marketProductsToCascade } from '../../utils/marketCascade';
 
 const COLORS = ['#000066', '#D20A10', '#333399', '#1C1C1B', '#6666B3', '#1A1A7A', '#B3B3D6', '#000066'];
 const MOMENTS: { key: 'm1' | 'm2' | 'm3' | 'm4'; label: string; hint: string }[] = [
@@ -38,6 +40,7 @@ const fmt = (v: number | null | undefined, d = 3) =>
 const MomentsView: React.FC = () => {
   const [catalog, setCatalog] = useState<MarketProduct[]>([]);
   const [selected, setSelected] = useState<string[]>(DEFAULT_IDS);
+  const [candidate, setCandidate] = useState('IO');
   const [window, setWindow] = useState(63);
   const [data, setData] = useState<MarketMomentsResponse | null>(null);
   const [err, setErr] = useState<string | null>(null);
@@ -78,18 +81,7 @@ const MomentsView: React.FC = () => {
     return () => ac.abort();
   }, [selected, window]);
 
-  const groups = useMemo(() => {
-    const order: string[] = [];
-    const map = new Map<string, MarketProduct[]>();
-    for (const p of catalog) {
-      if (!map.has(p.group_label)) {
-        map.set(p.group_label, []);
-        order.push(p.group_label);
-      }
-      map.get(p.group_label)!.push(p);
-    }
-    return order.map((label) => ({ label, items: map.get(label)! }));
-  }, [catalog]);
+  const cascadeItems = useMemo(() => marketProductsToCascade(catalog, 'moments'), [catalog]);
 
   const toggle = (id: string) => {
     setSelected((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]));
@@ -162,26 +154,35 @@ const MomentsView: React.FC = () => {
         </div>
       </div>
 
-      <div className="bg-white border border-slate-200 rounded-lg p-3 space-y-2">
-        {groups.map((g) => (
-          <div key={g.label} className="flex flex-wrap items-center gap-1">
-            <span className="text-[9px] font-bold uppercase tracking-wide text-slate-400 w-28">{g.label}</span>
-            {g.items.map((p) => (
-              <button
-                key={p.id}
-                type="button"
-                onClick={() => toggle(p.id)}
-                className={`px-2 py-1 text-[10px] font-bold rounded border ${
-                  selected.includes(p.id)
-                    ? 'bg-[#000066] text-white border-[#000066]'
-                    : 'bg-white text-slate-500 border-slate-200'
-                }`}
-              >
-                {p.id}
-              </button>
-            ))}
-          </div>
-        ))}
+      <div className="bg-white border border-slate-200 rounded-lg p-3 flex flex-wrap items-end gap-3">
+        <CascadeSelect
+          label="品种"
+          items={cascadeItems}
+          value={candidate}
+          onChange={setCandidate}
+        />
+        <button
+          type="button"
+          onClick={() => {
+            if (candidate && !selected.includes(candidate)) setSelected((prev) => [...prev, candidate]);
+          }}
+          className="px-3 py-1.5 text-xs font-bold rounded bg-[#000066] text-white"
+        >
+          加入对比
+        </button>
+        <div className="flex flex-wrap gap-1">
+          {selected.map((id) => (
+            <button
+              key={id}
+              type="button"
+              onClick={() => toggle(id)}
+              className="px-2 py-1 text-[10px] font-bold rounded border bg-[#000066] text-white border-[#000066]"
+              title="移出对比"
+            >
+              {id} ×
+            </button>
+          ))}
+        </div>
       </div>
 
       {loading && <div className="text-xs text-slate-400 py-8 text-center">Computing rolling moments…</div>}
