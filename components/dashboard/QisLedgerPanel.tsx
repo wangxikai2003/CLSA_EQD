@@ -37,7 +37,7 @@ function num(v: number | null | undefined, digits = 2) {
 
 function pnlClass(v: number | null | undefined) {
   if (v == null || !Number.isFinite(v) || Math.abs(v) < 1e-8) return 'text-slate-500';
-  return v > 0 ? 'text-[#16a34a]' : 'text-[#dc2626]';
+  return v > 0 ? 'text-[#000066]' : 'text-[#D20A10]';
 }
 
 function badges(actions: string[]) {
@@ -396,7 +396,7 @@ const QisLedgerPanel: React.FC<{
           <button
             key={r.id}
             type="button"
-            className={`px-2 py-1 text-[10px] font-bold ${role === r.id ? 'bg-slate-800 text-white' : 'bg-white text-slate-600'}`}
+            className={`px-2 py-1 text-[10px] font-bold ${role === r.id ? 'bg-[#000066] text-white' : 'bg-white text-slate-600'}`}
             onClick={() => setRole(r.id)}
           >
             {r.label}
@@ -479,7 +479,7 @@ const QisLedgerPanel: React.FC<{
         </button>
         {loading && <span className="text-[10px] text-slate-400">加载中…</span>}
       </div>
-      {err && <div className="text-[11px] text-[#dc2626] mb-2">{err}</div>}
+      {err && <div className="text-[11px] text-[#D20A10] mb-2">{err}</div>}
       {toolbar}
       {strip}
       {view === 'day' && !loading && !basketMode && (

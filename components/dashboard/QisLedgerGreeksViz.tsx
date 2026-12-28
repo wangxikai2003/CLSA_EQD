@@ -32,8 +32,8 @@ const GREEK_OPTS: { id: GreekKey; label: string }[] = [
 ];
 
 const BUCKET_OPTS: { id: BucketKey; label: string; color: string }[] = [
-  { id: 'call', label: 'Call', color: '#2563eb' },
-  { id: 'put', label: 'Put', color: '#dc2626' },
+  { id: 'call', label: 'Call', color: '#000066' },
+  { id: 'put', label: 'Put', color: '#D20A10' },
   { id: 'future', label: 'Future', color: '#64748b' },
   { id: 'total', label: '合计', color: '#000066' },
 ];
@@ -346,7 +346,7 @@ export function LedgerGreeksCharts({
                   <Bar
                     dataKey="put"
                     name="Put"
-                    fill="#dc2626"
+                    fill="#D20A10"
                     stackId={cp === 'all' ? 'a' : undefined}
                   />
                 )}
@@ -386,9 +386,9 @@ export function LedgerGreeksCharts({
               <Tooltip formatter={(v: number) => fmtTick(v)} />
               <Legend wrapperStyle={{ fontSize: 10 }} />
               <Bar dataKey="Γ_c" fill="#000066" />
-              <Bar dataKey={DOLLAR_DELTA_KEY} fill="#2563eb" />
-              <Bar dataKey="ν" fill="#EAB308" />
-              <Bar dataKey="Θ" fill="#dc2626" />
+              <Bar dataKey={DOLLAR_DELTA_KEY} fill="#333399" />
+              <Bar dataKey="ν" fill="#6666B3" />
+              <Bar dataKey="Θ" fill="#D20A10" />
             </BarChart>
           </ResponsiveContainer>
         </div>

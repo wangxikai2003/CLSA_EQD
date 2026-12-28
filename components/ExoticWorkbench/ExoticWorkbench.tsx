@@ -249,7 +249,7 @@ const ExoticWorkbench: React.FC<Props> = ({ spot, r, vol, computePaused = false 
         </button>
       </div>
       {computePaused && (
-        <div className="px-4 py-2 bg-amber-50 border-b border-amber-100 text-[11px] text-amber-900">
+        <div className="px-4 py-2 bg-[#FFF100]/40 border-b border-[#000066]/20 text-[11px] text-[#000066]">
           Workbench GTS / Price paused — Legacy Exotic Pricer is open. Close the Legacy panel to resume
           (avoids concurrent exotic MC crashing Cloud Run).
         </div>
@@ -291,9 +291,9 @@ const ExoticWorkbench: React.FC<Props> = ({ spot, r, vol, computePaused = false 
             )}
           </div>
           {solveDiag?.solution != null && (
-            <div className="p-3 border border-green-100 bg-green-50 rounded text-[11px]">
-              <div className="text-green-800 font-bold uppercase text-[9px]">Solved {String(solveDiag.solve_for)}</div>
-              <div className="font-mono text-lg font-bold text-green-900">
+            <div className="p-3 border border-[#000066]/20 bg-[#000066]/5 rounded text-[11px]">
+              <div className="text-[#000066] font-bold uppercase text-[9px]">Solved {String(solveDiag.solve_for)}</div>
+              <div className="font-mono text-lg font-bold text-[#000066]">
                 {Number(solveDiag.solution).toFixed(6)}
               </div>
               <div className="text-slate-500">
@@ -302,7 +302,7 @@ const ExoticWorkbench: React.FC<Props> = ({ spot, r, vol, computePaused = false 
             </div>
           )}
           {error && (
-            <div className="p-2 bg-red-50 border border-red-100 text-red-700 text-[10px] rounded">
+            <div className="p-2 bg-[#D20A10]/10 border border-[#D20A10]/20 text-[#D20A10] text-[10px] rounded">
               {error}
             </div>
           )}

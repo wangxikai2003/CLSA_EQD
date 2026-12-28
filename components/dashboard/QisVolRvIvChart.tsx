@@ -33,7 +33,7 @@ const SERIES_META: Record<
   near_atm_call: { dataKey: 'near_atm_call', label: '近端 ATM Call', color: QIS.blue },
   near_atm_put: { dataKey: 'near_atm_put', label: '近端 ATM Put', color: QIS.red },
   far_otm_call: { dataKey: 'far_otm_call', label: '远端 OTM Call', color: QIS.navy },
-  far_otm_put: { dataKey: 'far_otm_put', label: '远端 OTM Put', color: QIS.gold },
+  far_otm_put: { dataKey: 'far_otm_put', label: '远端 OTM Put', color: QIS.ink },
 };
 
 function segBtn(active: boolean) {

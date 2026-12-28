@@ -4,13 +4,32 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>Exotic Option Architect</title>
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Lato:wght@300;400;700;900&family=Noto+Sans+SC:wght@400;700&display=swap" />
     <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.css" crossorigin="anonymous" />
     <script src="https://cdn.tailwindcss.com"></script>
+    <script>
+      tailwind.config = {
+        theme: {
+          extend: {
+            fontFamily: {
+              sans: ['Lato', 'Noto Sans SC', 'sans-serif'],
+            },
+            colors: {
+              clsa: { blue: '#000066', yellow: '#FFF100' },
+              citic: { red: '#D20A10', ink: '#1C1C1B' },
+            },
+          },
+        },
+      };
+    </script>
     <script src="https://cdn.plot.ly/plotly-2.27.0.min.js"></script>
     <style>
       body {
         background-color: #f1f5f9;
-        color: #0f172a;
+        color: #1C1C1B;
+        font-family: Lato, "Noto Sans SC", sans-serif;
       }
       ::-webkit-scrollbar { width: 8px; height: 8px; }
       ::-webkit-scrollbar-track { background: #e2e8f0; }

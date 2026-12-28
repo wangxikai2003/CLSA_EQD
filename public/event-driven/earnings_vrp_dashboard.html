@@ -4,12 +4,13 @@
 <meta charset="utf-8"/>
 <meta name="viewport" content="width=device-width, initial-scale=1"/>
 <title>Earnings VRP 看板 · NDX 成分期权</title>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Lato:wght@400;700&family=Noto+Sans+SC:wght@400;700&display=swap" />
 <script src="https://cdn.plot.ly/plotly-2.35.2.min.js"></script>
 <style>
 :root {
-  --bg:#f1f5f9; --ink:#0f172a; --muted:#64748b; --line:#e2e8f0;
-  --card:#ffffff; --accent:#000066; --gold:#EAB308;
-  --sans: ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
+  --bg:#f1f5f9; --ink:#1C1C1B; --muted:#64748b; --line:#e2e8f0;
+  --card:#ffffff; --accent:#000066; --gold:#333399;
+  --sans: Lato, "Noto Sans SC", sans-serif;
 }
 * { box-sizing: border-box; }
 body { margin:0; background:var(--bg); color:var(--ink); font-family:var(--sans); }
@@ -147,7 +148,7 @@ function renderCharts(rows){
   const y = ok.map(r=>100*r.implied_move);
   const text = ok.map(r=>`${r.ticker}<br>${r.ead_date}<br>RE ${pct(r.realized_c2c)} · IE ${pct(r.implied_move)}`);
   const lim = Math.max(1, ...x, ...y) * 1.05;
-  const colors = ok.map((_,i)=> y[i] >= x[i] ? '#000066' : '#dc2626');
+  const colors = ok.map((_,i)=> y[i] >= x[i] ? '#000066' : '#D20A10');
   const scatter = [{
     x,y,text, type:'scatter', mode:'markers',
     marker:{size:9, color:colors, opacity:0.8},
@@ -162,7 +163,7 @@ function renderCharts(rows){
     const b=(n*sxy-sx*sy)/(n*sxx-sx*sx); const a=(sy-b*sx)/n;
     const xs=[0,lim];
     scatter.push({x:xs,y:xs.map(v=>a+b*v), type:'scatter', mode:'lines',
-      line:{color:'#EAB308'}, name:'OLS', hoverinfo:'skip'});
+      line:{color:'#333399'}, name:'OLS', hoverinfo:'skip'});
   }
   Plotly.newPlot('scatter', scatter, {
     title:'IE vs RE (C2C) %',
@@ -178,7 +179,7 @@ function renderCharts(rows){
     x: sorted.map(r=>r.ead_date),
     y: erpVals,
     type:'bar',
-    marker:{color: erpVals.map(v => v >= 0 ? '#000066' : '#dc2626')},
+    marker:{color: erpVals.map(v => v >= 0 ? '#000066' : '#D20A10')},
     name:'ERP'
   }], {
     title:'ERP (IE − RE) over time (%)',
@@ -193,7 +194,7 @@ function renderCharts(rows){
   }], {
     title:'Surprise Ratio = Realized / Implied',
     xaxis:{title:'Surprise Ratio'}, yaxis:{title:'Count'},
-    shapes:[1,2,3].map(v=>({type:'line',x0:v,x1:v,y0:0,y1:1,yref:'paper',line:{color:'#EAB308',dash:'dash'}})),
+    shapes:[1,2,3].map(v=>({type:'line',x0:v,x1:v,y0:0,y1:1,yref:'paper',line:{color:'#000066',dash:'dash'}})),
     margin:{t:40,r:10,b:40,l:50}, paper_bgcolor:'rgba(0,0,0,0)', plot_bgcolor:'rgba(0,0,0,0)'
   }, {responsive:true, displayModeBar:false});
 

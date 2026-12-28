@@ -134,7 +134,7 @@ const RiskDashboard: React.FC<Props> = ({ risk, solveDiag, childrenGreeks }) => 
             </div>
             <div className="bg-slate-50 rounded p-2">
               <div className="text-slate-400 text-[9px] uppercase">Final KI</div>
-              <div className="font-mono font-bold text-lg text-[#E20000]">
+              <div className="font-mono font-bold text-lg text-[#D20A10]">
                 {((risk?.event_probabilities?.ki_prob ?? 0) * 100).toFixed(1)}%
               </div>
             </div>
@@ -153,7 +153,7 @@ const RiskDashboard: React.FC<Props> = ({ risk, solveDiag, childrenGreeks }) => 
                 <YAxis tick={{ fontSize: 9 }} unit="%" />
                 <Tooltip contentStyle={{ fontSize: 11 }} />
                 <Bar dataKey="marginal" fill="#000066" name="Marginal KO %" />
-                <Bar dataKey="cum" fill="#EAB308" name="Cumulative KO %" />
+                <Bar dataKey="cum" fill="#000066" name="Cumulative KO %" />
               </BarChart>
             </ResponsiveContainer>
           </div>
@@ -163,7 +163,7 @@ const RiskDashboard: React.FC<Props> = ({ risk, solveDiag, childrenGreeks }) => 
       {tab === 'diag' && (
         <div className="space-y-2 text-[11px]">
           {solveDiag?.detail && (
-            <div className="bg-amber-50 border border-amber-200 text-amber-900 rounded px-2 py-1.5">
+            <div className="bg-[#FFF100]/40 border border-[#000066]/20 text-[#000066] rounded px-2 py-1.5">
               {String(solveDiag.detail)}
             </div>
           )}
@@ -184,7 +184,7 @@ const RiskDashboard: React.FC<Props> = ({ risk, solveDiag, childrenGreeks }) => 
             </div>
             <div className="bg-slate-50 rounded p-2">
               <div className="text-slate-400 text-[9px] uppercase">Gap Risk</div>
-              <div className="font-mono font-bold text-[#E20000]">
+              <div className="font-mono font-bold text-[#D20A10]">
                 {Number(risk?.gap_risk ?? 0).toExponential(3)}
               </div>
             </div>

@@ -38,6 +38,13 @@ git switch -c cursor/<task-id> origin/main
 
 冲突若落在 `services/api_v1/index.ts`、`App.tsx`、`Dockerfile`、`backend/app.py`：禁止机械取一侧，由 platform lane 合并。
 
+## UI 与做图
+
+- 改界面、按钮、表格或任何图表前，先读 [docs/ui-design-system.md](docs/ui-design-system.md)。
+- 颜色只从 [`utils/brand.ts`](utils/brand.ts) 取：`BRAND`、`SEMANTIC`、`CHART_SERIES`、`COLORSCALE_*`。禁止新造 hex，禁止使用已废弃的 `#EAB308`、`#E20000` 和 Tailwind 彩虹色。
+- 主序列 navy `#000066`，空头/亏损 citicRed `#D20A10`，`#FFF100` 只做高亮底。英文 Lato，中文 Noto Sans SC。
+- QIS 继续用 `qisTheme.ts`，但其色值必须来自 `BRAND`。
+
 ## 信号 / Regime 变更
 
 - 新 `signal_mode` 必须带确定性单元测试，并在 `QisView` 文案里说明语义。

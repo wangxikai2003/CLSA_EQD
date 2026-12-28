@@ -8,7 +8,7 @@ import { SplitSquareHorizontal } from 'lucide-react';
 import VolSpreadPanel from './VolSpreadPanel';
 import CorrelationSpreadPanel from './CorrelationSpreadPanel';
 
-const COLORS = ['#000066', '#EAB308', '#E20000', '#16a34a', '#7c3aed', '#0891b2'];
+const COLORS = ['#000066', '#D20A10', '#333399', '#1C1C1B', '#6666B3', '#1A1A7A'];
 const FUT_TENORS = ['3M', '6M', '9M', '18M'] as const;
 type FutTenor = (typeof FUT_TENORS)[number];
 type LegKind = FutTenor | 'SPOT';
@@ -123,10 +123,10 @@ const PercentilePanel: React.FC<{ values: number[]; title?: string }> = ({ value
             />
             <Bar dataKey="count" radius={[2, 2, 0, 0]}>
               {bins.map((_, i) => (
-                <Cell key={i} fill={i === activeIdx ? '#E20000' : '#000066'} fillOpacity={i === activeIdx ? 1 : 0.35} />
+                <Cell key={i} fill={i === activeIdx ? '#D20A10' : '#000066'} fillOpacity={i === activeIdx ? 1 : 0.35} />
               ))}
             </Bar>
-            {Number.isFinite(last) && <ReferenceLine x={bins[activeIdx]?.label} stroke="#EAB308" />}
+            {Number.isFinite(last) && <ReferenceLine x={bins[activeIdx]?.label} stroke="#000066" />}
           </BarChart>
         </ResponsiveContainer>
       </div>
@@ -319,7 +319,7 @@ const SpreadView: React.FC = () => {
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div>
           <h2 className="text-lg font-bold text-[#000066] flex items-center gap-2">
-            <SplitSquareHorizontal size={18} className="text-[#EAB308]" />
+            <SplitSquareHorizontal size={18} className="text-[#000066]" />
             Tenor / Basis Spread
           </h2>
           <p className="text-[11px] text-slate-500 max-w-3xl mt-1">
@@ -375,15 +375,15 @@ const SpreadView: React.FC = () => {
 
       {loading && spreadMode !== 'corr' && (
         <div className="text-xs text-slate-500 flex items-center gap-2">
-          <span className="inline-block h-2 w-2 rounded-full bg-[#EAB308] animate-pulse" />
+          <span className="inline-block h-2 w-2 rounded-full bg-[#000066] animate-pulse" />
           {loadStatus}
         </div>
       )}
       {err && !loading && spreadMode !== 'corr' && (
-        <div className="text-xs text-amber-800 bg-amber-50 border border-amber-100 rounded p-2">{err}</div>
+        <div className="text-xs text-[#000066] bg-[#FFF100]/40 border border-[#000066]/20 rounded p-2">{err}</div>
       )}
       {spreadMode === 'price' && data && !data.commodity_enabled && assetFilter !== 'equity' && (
-        <div className="text-[11px] text-amber-800 bg-amber-50 border border-amber-100 rounded px-3 py-2">
+        <div className="text-[11px] text-[#000066] bg-[#FFF100]/40 border border-[#000066]/20 rounded px-3 py-2">
           商品期货库未启用（需 data/commodity_fut.sqlite）。商品现货尚未落地。
         </div>
       )}
@@ -438,7 +438,7 @@ const SpreadView: React.FC = () => {
                 onClick={() => toggleKind(k)}
                 className={`px-2 py-1 text-[10px] font-bold rounded border ${
                   levelKinds.includes(k)
-                    ? 'bg-[#FFF100] text-[#000066] border-[#EAB308]'
+                    ? 'bg-[#FFF100] text-[#000066] border-[#000066]'
                     : 'bg-white text-slate-500 border-slate-200'
                 }`}
               >
@@ -495,12 +495,12 @@ const SpreadView: React.FC = () => {
       </div>
 
       <SpreadBlock title="Spread1" series={spread1} name={spreadLabel(s1L, s1R)} stroke="#000066" />
-      <SpreadBlock title="Spread2" series={spread2} name={spreadLabel(s2L, s2R)} stroke="#EAB308" />
+      <SpreadBlock title="Spread2" series={spread2} name={spreadLabel(s2L, s2R)} stroke="#000066" />
       <SpreadBlock
         title="③ Spread of Spread = Spread1 − Spread2"
         series={sos}
         name={`(${spreadLabel(s1L, s1R)}) − (${spreadLabel(s2L, s2R)})`}
-        stroke="#E20000"
+        stroke="#D20A10"
       />
       </>
       )}

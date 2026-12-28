@@ -330,7 +330,7 @@ const UniversalConfigPanel: React.FC<Props> = ({
                   },
                 })
               }
-              className="border rounded px-1 py-0.5 font-bold text-green-700"
+              className="border rounded px-1 py-0.5 font-bold text-[#000066]"
             />
           </label>
           <label className="flex flex-col gap-0.5">

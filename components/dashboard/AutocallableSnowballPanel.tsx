@@ -27,22 +27,22 @@ import {
 import ChartZoomFrame from './ChartZoomFrame';
 
 const NAVY = '#000066';
-const GOLD = '#EAB308';
-const TEAL = '#2563eb';
-const ORANGE = '#dc2626';
-const VIOLET = '#64748b';
-const ROSE = '#E20000';
+const GOLD = '#333399';
+const TEAL = '#6666B3';
+const ORANGE = '#D20A10';
+const VIOLET = '#1C1C1B';
+const ROSE = '#D20A10';
 
 const STATUS_COLOR: Record<string, string> = {
-  lock: '#2563EB',
-  safe: '#16A34A',
-  pause: '#EAB308',
-  called: '#DC2626',
+  lock: '#000066',
+  safe: '#000066',
+  pause: '#000066',
+  called: '#D20A10',
   matured: '#64748B',
-  knockout: '#DC2626',
+  knockout: '#D20A10',
   expired: '#64748B',
-  active: '#16A34A',
-  cooling: '#EAB308',
+  active: '#000066',
+  cooling: '#000066',
   pending: '#94A3B8',
 };
 

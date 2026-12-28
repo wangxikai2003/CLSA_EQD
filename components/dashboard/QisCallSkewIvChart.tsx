@@ -112,7 +112,7 @@ export default function QisCallSkewIvChart({
                 type="monotone"
                 dataKey="otm"
                 name="OTM IV"
-                stroke={QIS.gold}
+                stroke={QIS.blue}
                 dot={false}
                 strokeWidth={1.6}
                 connectNulls

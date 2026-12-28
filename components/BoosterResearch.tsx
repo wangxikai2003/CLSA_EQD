@@ -9,6 +9,7 @@ import { Settings, RefreshCw, BarChart2, Layers, Edit3, Eye, Move3d, Compass, Gr
 import { JwParams } from '../services/api';
 import JwParamPanel from './JwParamPanel';
 import { useSyncAgentContext } from '../hooks/useSyncAgentContext';
+import { COLORSCALE_NAVY } from '../utils/brand';
 interface Props {
   // Removed spot and r from props to decouple
   volModel?: VolSurfaceModel;
@@ -618,14 +619,14 @@ const BoosterResearch: React.FC<Props> = ({ volModel, volMethod, onMethodChange,
   const dynamicColorscale = useMemo(() => {
      const { min, max } = zRange;
      if (Math.abs(max - min) < 0.00001) {
-        return [[0, min >= 0 ? '#10b981' : '#E20000'], [1, min >= 0 ? '#10b981' : '#E20000']];
+        return [[0, min >= 0 ? '#000066' : '#D20A10'], [1, min >= 0 ? '#000066' : '#D20A10']];
     } else {
         const range = max - min;
         const zeroPos = (0 - min) / range;
         const clampedZero = Math.max(0, Math.min(1, zeroPos));
-        let scale: (string|number)[][] = [[0, '#E20000'], [clampedZero, '#0000FF'], [1, '#10b981']];
-        if (clampedZero <= 0.01) scale = [[0, '#0000FF'], [1, '#10b981']];
-        else if (clampedZero >= 0.99) scale = [[0, '#E20000'], [1, '#0000FF']];
+        let scale: (string|number)[][] = [[0, '#D20A10'], [clampedZero, '#FFFFFF'], [1, '#000066']];
+        if (clampedZero <= 0.01) scale = [[0, '#000066'], [1, '#000066']];
+        else if (clampedZero >= 0.99) scale = [[0, '#D20A10'], [1, '#000066']];
         return scale;
     }
   }, [zRange]);
@@ -833,7 +834,7 @@ const BoosterResearch: React.FC<Props> = ({ volModel, volMethod, onMethodChange,
                                         </button>
                                         
                                         <div className="flex flex-col">
-                                            <span className={`font-bold ${leg.isLong ? 'text-green-600' : 'text-[#E20000]'}`}>{leg.type}</span>
+                                            <span className={`font-bold ${leg.isLong ? 'text-[#000066]' : 'text-[#D20A10]'}`}>{leg.type}</span>
                                             <span className="text-[10px] text-slate-400">{leg.role}</span>
                                         </div>
                                     </div>
@@ -856,7 +857,7 @@ const BoosterResearch: React.FC<Props> = ({ volModel, volMethod, onMethodChange,
                      </h3>
                      
                      <div className="flex items-center gap-2">
-                         <span className={`text-lg font-mono font-bold ${currentTotalMetric >= 0 ? 'text-[#000066]' : 'text-[#E20000]'}`}>
+                         <span className={`text-lg font-mono font-bold ${currentTotalMetric >= 0 ? 'text-[#000066]' : 'text-[#D20A10]'}`}>
                             {currentTotalMetric.toFixed(2)}
                          </span>
                      </div>
@@ -910,7 +911,7 @@ const BoosterResearch: React.FC<Props> = ({ volModel, volMethod, onMethodChange,
                         y: ivSurfaceMiniData.y,
                         z: ivSurfaceMiniData.z,
                         type: 'surface',
-                        colorscale: 'Viridis',
+                        colorscale: COLORSCALE_NAVY,
                         showscale: false,
                         opacity: 0.9,
                         contours: {
@@ -1042,7 +1043,7 @@ const BoosterResearch: React.FC<Props> = ({ volModel, volMethod, onMethodChange,
                     
                     {/* Active Basket Indicator */}
                     {structureMode === 'worst-of' && (
-                        <div className="bg-blue-50 border border-blue-100 text-[#000066] px-3 py-1.5 rounded text-xs flex items-center justify-between">
+                        <div className="bg-[#000066]/5 border border-[#000066]/20 text-[#000066] px-3 py-1.5 rounded text-xs flex items-center justify-between">
                             <span className="font-bold flex items-center gap-1"><Link2 size={12}/> Basket Mode Active</span>
                             <span className="font-mono">Rho = {rho}</span>
                         </div>
@@ -1237,9 +1238,9 @@ const BoosterResearch: React.FC<Props> = ({ volModel, volMethod, onMethodChange,
                                     <div className="flex bg-slate-200 p-0.5 rounded my-2">
                                         {(['JW SVI', 'Cubic Spline', 'Local Volatility', 'Stochastic Volatility'] as InterpolationMethod[]).map(m => {
                                             const activeClass = m === 'JW SVI' || m === 'Local Volatility'
-                                                ? 'bg-[#EAB308] text-white shadow'
+                                                ? 'bg-[#FFF100] text-[#000066] shadow'
                                                 : m === 'Stochastic Volatility' 
-                                                ? 'bg-[#E20000] text-white shadow' 
+                                                ? 'bg-[#D20A10] text-white shadow' 
                                                 : 'bg-[#000066] text-white shadow';
                                             const short = m === 'JW SVI' ? 'JW' : m === 'Cubic Spline' ? 'Cubic' : m === 'Local Volatility' ? 'Local' : 'Stoch';
                                             
@@ -1500,7 +1501,7 @@ const BoosterResearch: React.FC<Props> = ({ volModel, volMethod, onMethodChange,
                                 <input 
                                     type="range" min="0" max="1" step="0.05"
                                     value={planeOpacity} onChange={(e) => setPlaneOpacity(parseFloat(e.target.value))}
-                                    className="w-full accent-[#EAB308] h-1.5 bg-slate-200 rounded-lg appearance-none cursor-pointer"
+                                    className="w-full accent-[#000066] h-1.5 bg-slate-200 rounded-lg appearance-none cursor-pointer"
                                 />
                              </div>
                          </div>

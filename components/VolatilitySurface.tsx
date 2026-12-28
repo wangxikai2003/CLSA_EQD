@@ -7,6 +7,7 @@ import {
 import StrikeAxisToggle from './StrikeAxisToggle';
 import { StrikeAxisMode, paddedDomain } from '../utils/strikeAxis';
 import { useSyncAgentContext } from '../hooks/useSyncAgentContext';
+import { BRAND, COLORSCALE_HIGHLIGHT, COLORSCALE_NAVY } from '../utils/brand';
 export type SurfaceSide = 'otm' | 'call' | 'put';
 
 export interface MarketPoint {
@@ -39,33 +40,25 @@ const SIDE_META: Record<
     label: 'OTM Surface',
     short: 'OTM',
     hint: '虚值 Call+Put 混合微笑',
-    badge: 'bg-[#EAB308] text-white',
-    colorscale: [
-      [0, '#FEFCE8'],
-      [0.5, '#EAB308'],
-      [1, '#713F12'],
-    ],
+    badge: 'bg-[#FFF100] text-[#000066]',
+    colorscale: COLORSCALE_HIGHLIGHT,
   },
   call: {
     label: 'Call Surface',
     short: 'Call',
     hint: '仅认购期权拟合',
     badge: 'bg-[#000066] text-white',
-    colorscale: [
-      [0, '#e0f2fe'],
-      [0.5, '#3b82f6'],
-      [1, '#000066'],
-    ],
+    colorscale: COLORSCALE_NAVY,
   },
   put: {
     label: 'Put Surface',
     short: 'Put',
     hint: '仅认沽期权拟合',
-    badge: 'bg-[#E20000] text-white',
+    badge: 'bg-[#D20A10] text-white',
     colorscale: [
-      [0, '#FEF2F2'],
-      [0.5, '#E20000'],
-      [1, '#7F1D1D'],
+      [0, '#FDF2F2'],
+      [0.5, BRAND.citicRed],
+      [1, BRAND.ink],
     ],
   },
 };
@@ -202,16 +195,12 @@ const VolatilitySurfaceChart: React.FC<Props> = ({
     let colorscale = sideMeta.colorscale;
     if (method === 'Stochastic Volatility' && side === 'otm') {
       colorscale = [
-        [0, '#FEF2F2'],
-        [0.5, '#E20000'],
-        [1, '#7F1D1D'],
+        [0, '#FDF2F2'],
+        [0.5, BRAND.citicRed],
+        [1, BRAND.ink],
       ];
     } else if (method === 'Cubic Spline' && side === 'otm') {
-      colorscale = [
-        [0, '#e0f2fe'],
-        [0.5, '#3b82f6'],
-        [1, '#000066'],
-      ];
+      colorscale = COLORSCALE_NAVY;
     }
 
     const traces: any[] = [
@@ -250,7 +239,7 @@ const VolatilitySurfaceChart: React.FC<Props> = ({
           x: calls.map((p) => toX(p.strike)),
           y: calls.map((p) => p.ttm),
           z: calls.map((p) => p.iv),
-          marker: { size: 2.2, color: '#2563eb', opacity: 0.65 },
+          marker: { size: 2.2, color: BRAND.blue, opacity: 0.65 },
           hovertemplate: sticky
             ? 'Call K%=%{x:.1f}<br>T=%{y:.3f}<br>IV=%{z:.3f}<extra></extra>'
             : 'Call K=%{x:.0f}<br>T=%{y:.3f}<br>IV=%{z:.3f}<extra></extra>',
@@ -264,7 +253,7 @@ const VolatilitySurfaceChart: React.FC<Props> = ({
           x: puts.map((p) => toX(p.strike)),
           y: puts.map((p) => p.ttm),
           z: puts.map((p) => p.iv),
-          marker: { size: 2.2, color: '#dc2626', opacity: 0.65 },
+          marker: { size: 2.2, color: BRAND.citicRed, opacity: 0.65 },
           hovertemplate: sticky
             ? 'Put K%=%{x:.1f}<br>T=%{y:.3f}<br>IV=%{z:.3f}<extra></extra>'
             : 'Put K=%{x:.0f}<br>T=%{y:.3f}<br>IV=%{z:.3f}<extra></extra>',

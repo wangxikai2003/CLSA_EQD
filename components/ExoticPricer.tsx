@@ -433,8 +433,8 @@ const ExoticPricer: React.FC<Props> = ({
   // Colors
   const COLORS = {
       CLSA_BLUE: '#000066',
-      CLSA_YELLOW: '#EAB308', 
-      CITIC_RED: '#E20000' 
+      CLSA_YELLOW: '#000066', 
+      CITIC_RED: '#D20A10' 
   };
 
   return (
@@ -467,10 +467,10 @@ const ExoticPricer: React.FC<Props> = ({
                         </div>
                         
                         {/* Volatility Section */}
-                        <div className="bg-blue-50 p-2 rounded border border-blue-100 mb-2">
+                        <div className="bg-[#000066]/5 p-2 rounded border border-[#000066]/20 mb-2">
                             <div className="flex justify-between items-center mb-2">
-                                <span className="text-[10px] text-blue-800 uppercase font-bold flex items-center gap-1"><RefreshCw size={10}/> Vol Model</span>
-                                <div className="flex bg-white rounded p-0.5 border border-blue-100">
+                                <span className="text-[10px] text-[#000066] uppercase font-bold flex items-center gap-1"><RefreshCw size={10}/> Vol Model</span>
+                                <div className="flex bg-white rounded p-0.5 border border-[#000066]/20">
                                     <button 
                                         onClick={() => setPricingVolType('flat')}
                                         className={`px-2 py-0.5 text-[9px] font-bold rounded transition ${pricingVolType === 'flat' ? 'bg-[#000066] text-white shadow-sm' : 'text-slate-400 hover:text-slate-600'}`}
@@ -485,19 +485,19 @@ const ExoticPricer: React.FC<Props> = ({
                             {pricingVolType === 'flat' ? (
                                 <div>
                                     <div className="flex justify-between text-xs mb-1">
-                                        <span className="text-blue-800 text-[10px] font-bold uppercase">Manual Vol</span>
+                                        <span className="text-[#000066] text-[10px] font-bold uppercase">Manual Vol</span>
                                         <span className="font-mono font-bold text-[#000066]">{(manualVol * 100).toFixed(1)}%</span>
                                     </div>
                                     <input 
                                         type="range" min="0.05" max="0.6" step="0.005" 
                                         value={manualVol} onChange={(e) => setManualVol(parseFloat(e.target.value))}
-                                        className="w-full accent-[#000066] h-1.5 bg-blue-200 rounded-lg appearance-none cursor-pointer"
+                                        className="w-full accent-[#000066] h-1.5 bg-slate-200 rounded-lg appearance-none cursor-pointer"
                                     />
                                 </div>
                             ) : (
                                 <>
                                     <div className="flex justify-between items-center">
-                                        <span className="text-[10px] text-blue-800 uppercase font-bold">ATM Vol</span>
+                                        <span className="text-[10px] text-[#000066] uppercase font-bold">ATM Vol</span>
                                         <span className="font-mono font-bold text-[#000066] text-sm">{(effectiveVol * 100).toFixed(2)}%</span>
                                     </div>
                                     {/* Surface Selector */}
@@ -505,9 +505,9 @@ const ExoticPricer: React.FC<Props> = ({
                                         <div className="flex bg-white/50 p-0.5 rounded mt-2">
                                             {(['JW SVI', 'Cubic Spline', 'Local Volatility', 'Stochastic Volatility'] as InterpolationMethod[]).map(m => {
                                                 const activeClass = m === 'JW SVI' || m === 'Local Volatility'
-                                                    ? 'bg-[#EAB308] text-white shadow-sm'
+                                                    ? 'bg-[#FFF100] text-[#000066] shadow-sm'
                                                     : m === 'Stochastic Volatility' 
-                                                    ? 'bg-[#E20000] text-white shadow-sm' 
+                                                    ? 'bg-[#D20A10] text-white shadow-sm' 
                                                     : 'bg-[#000066] text-white shadow-sm';
                                                 const short = m === 'JW SVI' ? 'JW' : m === 'Cubic Spline' ? 'Cubic' : m === 'Local Volatility' ? 'Local' : 'Stoch';
                                                 
@@ -538,11 +538,11 @@ const ExoticPricer: React.FC<Props> = ({
                                     <div>
                                         <label className="block text-[10px] font-bold text-slate-500 uppercase mb-1">Knock-Out (%)</label>
                                         {/* Changed value text color to green-600 */}
-                                        <input type="number" step="0.01" value={koLevel} onChange={e => setKoLevel(parseFloat(e.target.value))} className="w-full border p-1.5 rounded focus:outline-none focus:border-[#000066] text-green-600 font-bold" />
+                                        <input type="number" step="0.01" value={koLevel} onChange={e => setKoLevel(parseFloat(e.target.value))} className="w-full border p-1.5 rounded focus:outline-none focus:border-[#000066] text-[#000066] font-bold" />
                                     </div>
                                     <div>
                                         <label className="block text-[10px] font-bold text-slate-500 uppercase mb-1">Knock-In (%)</label>
-                                        <input type="number" step="0.01" value={kiLevel} onChange={e => setKiLevel(parseFloat(e.target.value))} className="w-full border p-1.5 rounded text-[#E20000] focus:outline-none focus:border-[#E20000]" />
+                                        <input type="number" step="0.01" value={kiLevel} onChange={e => setKiLevel(parseFloat(e.target.value))} className="w-full border p-1.5 rounded text-[#D20A10] focus:outline-none focus:border-[#D20A10]" />
                                     </div>
                                 </div>
                                 <div className="grid grid-cols-2 gap-3">
@@ -574,12 +574,12 @@ const ExoticPricer: React.FC<Props> = ({
                                 <div className="space-y-3 pt-2 border-t border-slate-100">
                                     <div>
                                         <label className="block text-[10px] font-bold text-slate-500 uppercase mb-1">KO Coupon (%)</label>
-                                        <input type="number" step="0.01" value={koCoupon} onChange={e => setKoCoupon(parseFloat(e.target.value))} className="w-full border p-1.5 rounded text-green-600 font-bold focus:outline-none focus:border-green-600" />
+                                        <input type="number" step="0.01" value={koCoupon} onChange={e => setKoCoupon(parseFloat(e.target.value))} className="w-full border p-1.5 rounded text-[#000066] font-bold focus:outline-none focus:border-[#000066]" />
                                         <span className="text-[9px] text-slate-400">Paid if Knocked Out</span>
                                     </div>
                                     <div>
                                         <label className="block text-[10px] font-bold text-slate-500 uppercase mb-1">Bonus Coupon (%)</label>
-                                        <input type="number" step="0.01" value={divCoupon} onChange={e => setDivCoupon(parseFloat(e.target.value))} className="w-full border p-1.5 rounded text-[#EAB308] font-bold focus:outline-none focus:border-[#EAB308]" />
+                                        <input type="number" step="0.01" value={divCoupon} onChange={e => setDivCoupon(parseFloat(e.target.value))} className="w-full border p-1.5 rounded text-[#000066] font-bold focus:outline-none focus:border-[#000066]" />
                                         <span className="text-[9px] text-slate-400">Paid at Maturity (No KI/KO)</span>
                                     </div>
                                 </div>
@@ -594,17 +594,17 @@ const ExoticPricer: React.FC<Props> = ({
                                 <div className="grid grid-cols-2 gap-3">
                                     <div>
                                         <label className="block text-[10px] font-bold text-slate-500 uppercase mb-1">KO Barrier</label>
-                                        <input type="number" step="0.01" value={koLevel} onChange={e => setKoLevel(parseFloat(e.target.value))} className="w-full border p-1.5 rounded text-green-600 font-bold" />
+                                        <input type="number" step="0.01" value={koLevel} onChange={e => setKoLevel(parseFloat(e.target.value))} className="w-full border p-1.5 rounded text-[#000066] font-bold" />
                                     </div>
                                     <div>
                                         <label className="block text-[10px] font-bold text-slate-500 uppercase mb-1">Strike (Put)</label>
-                                        <input type="number" step="0.01" value={strikePct} onChange={e => setStrikePct(parseFloat(e.target.value))} className="w-full border p-1.5 rounded text-[#E20000] font-bold" />
+                                        <input type="number" step="0.01" value={strikePct} onChange={e => setStrikePct(parseFloat(e.target.value))} className="w-full border p-1.5 rounded text-[#D20A10] font-bold" />
                                     </div>
                                 </div>
                                 <div className="grid grid-cols-2 gap-3">
                                     <div>
                                         <label className="block text-[10px] font-bold text-slate-500 uppercase mb-1">Fixed Coupon p.a.</label>
-                                        <input type="number" step="0.01" value={fixedCouponPa} onChange={e => setFixedCouponPa(parseFloat(e.target.value))} className="w-full border p-1.5 rounded text-[#EAB308] font-bold" />
+                                        <input type="number" step="0.01" value={fixedCouponPa} onChange={e => setFixedCouponPa(parseFloat(e.target.value))} className="w-full border p-1.5 rounded text-[#000066] font-bold" />
                                     </div>
                                     <div>
                                         <label className="block text-[10px] font-bold text-slate-500 uppercase mb-1">Obs Freq</label>
@@ -632,7 +632,7 @@ const ExoticPricer: React.FC<Props> = ({
                                     </div>
                                     <div>
                                         <label className="block text-[10px] font-bold text-slate-500 uppercase mb-1">Barrier (%)</label>
-                                        <input type="number" step="0.01" value={barrierPct} onChange={e => setBarrierPct(parseFloat(e.target.value))} className="w-full border p-1.5 rounded text-[#E20000]" />
+                                        <input type="number" step="0.01" value={barrierPct} onChange={e => setBarrierPct(parseFloat(e.target.value))} className="w-full border p-1.5 rounded text-[#D20A10]" />
                                     </div>
                                 </div>
                                 <div>
@@ -699,7 +699,7 @@ const ExoticPricer: React.FC<Props> = ({
                                             type="range" min={0.5} max={5} step={0.1}
                                             value={smoothingPct}
                                             onChange={(e) => setSmoothingPct(Number(e.target.value))}
-                                            className="w-full accent-[#EAB308]"
+                                            className="w-full accent-[#000066]"
                                         />
                                     </div>
                                     <div className="text-[10px] text-slate-500 leading-relaxed">
@@ -712,7 +712,7 @@ const ExoticPricer: React.FC<Props> = ({
                                         </div>
                                     )}
                                     {reserveInfo && (
-                                        <div className="bg-amber-50 border border-amber-100 rounded px-2 py-1 font-mono text-[10px]">
+                                        <div className="bg-[#FFF100]/40 border border-[#000066]/20 rounded px-2 py-1 font-mono text-[10px]">
                                             Reserve ${(reserveInfo.reserve).toLocaleString(undefined, { maximumFractionDigits: 0 })}
                                             <span className="text-slate-400"> · shifted PV ${(reserveInfo.pv_shifted).toLocaleString(undefined, { maximumFractionDigits: 0 })}</span>
                                         </div>
@@ -911,7 +911,7 @@ const ExoticPricer: React.FC<Props> = ({
                                 {backtestHistory.map((pt, idx) => {
                                     if (pt.isLossEvent) {
                                         // Draw area for loss periods
-                                        return <ReferenceArea key={idx} x1={pt.date} x2={backtestHistory[Math.min(idx+1, backtestHistory.length-1)].date} fill="#E20000" opacity={0.5} strokeOpacity={0} />
+                                        return <ReferenceArea key={idx} x1={pt.date} x2={backtestHistory[Math.min(idx+1, backtestHistory.length-1)].date} fill="#D20A10" opacity={0.5} strokeOpacity={0} />
                                     }
                                     return null;
                                 })}
@@ -927,7 +927,7 @@ const ExoticPricer: React.FC<Props> = ({
                             </div>
                             <div className="flex items-center gap-2">
                                 {/* Changed to Red */}
-                                <span className="w-3 h-3 bg-[#E20000] opacity-50 rounded-sm"></span>
+                                <span className="w-3 h-3 bg-[#D20A10] opacity-50 rounded-sm"></span>
                                 <span>Entry Dates Resulting in Loss</span>
                             </div>
                     </div>
@@ -951,23 +951,23 @@ const ExoticPricer: React.FC<Props> = ({
                                         {productType === ExoticType.SNOWBALL ? 'Knock-Out (Win)' : 'Barrier Hit (Rebate)'}
                                     </td>
                                     <td className="p-2 text-right font-mono text-slate-600">{backtestResult?.knockOutCount}</td>
-                                    <td className="p-2 text-right font-mono font-bold text-green-600">{(backtestResult?.knockOutRate! * 100).toFixed(2)}%</td>
+                                    <td className="p-2 text-right font-mono font-bold text-[#000066]">{(backtestResult?.knockOutRate! * 100).toFixed(2)}%</td>
                                 </tr>
                                 <tr className="border-b border-slate-100">
                                     <td className="p-2 font-semibold text-slate-700">
                                         {productType === ExoticType.SNOWBALL ? 'Dividend/Bonus (Win)' : 'Participation Win'}
                                     </td>
                                     <td className="p-2 text-right font-mono text-slate-600">{backtestResult?.dividendCount}</td>
-                                    <td className="p-2 text-right font-mono font-bold text-green-600">
+                                    <td className="p-2 text-right font-mono font-bold text-[#000066]">
                                         {backtestResult?.totalExpired ? ((backtestResult.dividendCount / backtestResult.totalExpired) * 100).toFixed(2) : 0}%
                                     </td>
                                 </tr>
-                                <tr className="bg-red-50">
-                                    <td className="p-2 font-semibold text-[#E20000]">
+                                <tr className="bg-[#D20A10]/10">
+                                    <td className="p-2 font-semibold text-[#D20A10]">
                                         {productType === ExoticType.SNOWBALL ? 'Loss (KI & No KO)' : 'No Payout (Loss)'}
                                     </td>
-                                    <td className="p-2 text-right font-mono text-[#E20000]">{backtestResult?.lossCount}</td>
-                                    <td className="p-2 text-right font-mono font-bold text-[#E20000]">
+                                    <td className="p-2 text-right font-mono text-[#D20A10]">{backtestResult?.lossCount}</td>
+                                    <td className="p-2 text-right font-mono font-bold text-[#D20A10]">
                                             {backtestResult?.totalExpired ? ((backtestResult.lossCount / backtestResult.totalExpired) * 100).toFixed(2) : 0}%
                                     </td>
                                 </tr>
@@ -993,13 +993,13 @@ const ExoticPricer: React.FC<Props> = ({
                             {productType === ExoticType.SNOWBALL ? (
                                 <div className="bg-white border border-slate-200 p-4 rounded shadow-sm text-center">
                                     <div className="text-[10px] text-slate-400 uppercase font-bold mb-1">Recovery Rate</div>
-                                    <div className="text-xl font-bold text-[#EAB308]">{(backtestResult?.kiThenKoRate! * 100).toFixed(1)}%</div>
+                                    <div className="text-xl font-bold text-[#000066]">{(backtestResult?.kiThenKoRate! * 100).toFixed(1)}%</div>
                                     <div className="text-[9px] text-slate-400 mt-1">(KI then KO)</div>
                                 </div>
                             ) : (
                                 <div className="bg-white border border-slate-200 p-4 rounded shadow-sm text-center">
                                     <div className="text-[10px] text-slate-400 uppercase font-bold mb-1">Rebate Yield</div>
-                                    <div className="text-xl font-bold text-[#EAB308]">{(rebatePct * 100).toFixed(1)}%</div>
+                                    <div className="text-xl font-bold text-[#000066]">{(rebatePct * 100).toFixed(1)}%</div>
                                     <div className="text-[9px] text-slate-400 mt-1">Fixed Rebate</div>
                                 </div>
                             )}
@@ -1014,12 +1014,12 @@ const ExoticPricer: React.FC<Props> = ({
                             <div className="flex text-sm bg-white divide-x divide-slate-100">
                                 <div className="flex-1 p-3 text-center">
                                     <div className="text-xs text-slate-400 mb-1">Safe</div>
-                                    <div className="font-bold text-green-600">{backtestResult?.activeNoKI}</div>
+                                    <div className="font-bold text-[#000066]">{backtestResult?.activeNoKI}</div>
                                 </div>
                                 {productType === ExoticType.SNOWBALL && (
-                                    <div className="flex-1 p-3 text-center bg-red-50">
-                                        <div className="text-xs text-red-400 mb-1">Knocked-In</div>
-                                        <div className="font-bold text-[#E20000]">{backtestResult?.activeKI}</div>
+                                    <div className="flex-1 p-3 text-center bg-[#D20A10]/10">
+                                        <div className="text-xs text-[#D20A10] mb-1">Knocked-In</div>
+                                        <div className="font-bold text-[#D20A10]">{backtestResult?.activeKI}</div>
                                     </div>
                                 )}
                             </div>

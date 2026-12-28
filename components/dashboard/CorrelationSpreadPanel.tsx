@@ -134,7 +134,7 @@ const CorrelationSpreadPanel: React.FC = () => {
     <div className="space-y-4 relative">
       {loading && sourceHint === 'realized' && (
         <div className="absolute right-2 top-0 text-[10px] text-slate-400 flex items-center gap-1 z-10">
-          <span className="h-1.5 w-1.5 rounded-full bg-[#EAB308] animate-pulse" />
+          <span className="h-1.5 w-1.5 rounded-full bg-[#000066] animate-pulse" />
           Loading
         </div>
       )}
@@ -226,13 +226,13 @@ const CorrelationSpreadPanel: React.FC = () => {
                       <td className="p-1 text-center font-mono">{r.r126?.toFixed(3) ?? '—'}</td>
                       <td className="p-1 text-center font-mono">{r.spread?.toFixed(3) ?? '—'}</td>
                       <td className="p-1 text-center font-mono">{r.z?.toFixed(2) ?? '—'}</td>
-                      <td className={`p-1 text-center font-mono ${hot ? 'text-[#E20000] font-bold' : ''}`}>
+                      <td className={`p-1 text-center font-mono ${hot ? 'text-[#D20A10] font-bold' : ''}`}>
                         {r.pctl != null ? (
                           <span className="inline-flex items-center gap-1">
                             {r.pctl.toFixed(0)}%
                             <span className="inline-block h-1.5 w-12 bg-slate-100 rounded overflow-hidden">
                               <span
-                                className={`block h-full ${hot ? 'bg-[#E20000]' : 'bg-[#000066]'}`}
+                                className={`block h-full ${hot ? 'bg-[#D20A10]' : 'bg-[#000066]'}`}
                                 style={{ width: `${Math.max(0, Math.min(100, r.pctl))}%` }}
                               />
                             </span>
@@ -261,10 +261,10 @@ const CorrelationSpreadPanel: React.FC = () => {
                     <Legend wrapperStyle={{ fontSize: 10 }} />
                     <Line type="monotone" dataKey="v" name="Spread" stroke="#000066" strokeWidth={2} dot={false} connectNulls />
                     <Line type="monotone" dataKey="mean" name="Mean" stroke="#94a3b8" strokeDasharray="4 4" dot={false} />
-                    <Line type="monotone" dataKey="p1" name="+1SD" stroke="#16a34a" strokeDasharray="2 2" dot={false} />
-                    <Line type="monotone" dataKey="m1" name="-1SD" stroke="#16a34a" strokeDasharray="2 2" dot={false} />
-                    <Line type="monotone" dataKey="p2" name="+2SD" stroke="#EAB308" strokeDasharray="2 2" dot={false} />
-                    <Line type="monotone" dataKey="m2" name="-2SD" stroke="#EAB308" strokeDasharray="2 2" dot={false} />
+                    <Line type="monotone" dataKey="p1" name="+1SD" stroke="#333399" strokeDasharray="2 2" dot={false} />
+                    <Line type="monotone" dataKey="m1" name="-1SD" stroke="#333399" strokeDasharray="2 2" dot={false} />
+                    <Line type="monotone" dataKey="p2" name="+2SD" stroke="#D20A10" strokeDasharray="2 2" dot={false} />
+                    <Line type="monotone" dataKey="m2" name="-2SD" stroke="#D20A10" strokeDasharray="2 2" dot={false} />
                     <ReferenceLine y={0} stroke="#cbd5e1" />
                   </LineChart>
                 </ResponsiveContainer>

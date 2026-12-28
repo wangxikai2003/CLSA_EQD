@@ -1,4 +1,4 @@
-import { API_BASE, postJson } from './http';
+import { API_BASE, getJson, postJson } from './http';
 
 export type ProductType = 'snowball' | 'fcn' | 'phoenix' | 'booster' | 'airbag' | 'capped_booster';
 

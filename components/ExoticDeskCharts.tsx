@@ -36,7 +36,7 @@ const VARIANT_META = [
     short: 'Hard · No Shift',
     beforeKey: 'before_ki_baseline',
     afterKey: 'after_ki_baseline',
-    color: '#0ea5e9',
+    color: '#333399',
     hard: true,
   },
   {
@@ -45,7 +45,7 @@ const VARIANT_META = [
     short: 'Hard · After Shift',
     beforeKey: 'before_ki_shift',
     afterKey: 'after_ki_shift',
-    color: '#f97316',
+    color: '#D20A10',
     hard: true,
   },
   {
@@ -54,7 +54,7 @@ const VARIANT_META = [
     short: 'Smooth · No Shift',
     beforeKey: 'before_ki_smooth',
     afterKey: 'after_ki_smooth',
-    color: '#16a34a',
+    color: '#000066',
     hard: false,
   },
   {
@@ -63,7 +63,7 @@ const VARIANT_META = [
     short: 'Desk (Shift+Smooth)',
     beforeKey: 'before_ki_desk',
     afterKey: 'after_ki_desk',
-    color: '#7c3aed',
+    color: '#1A1A7A',
     hard: false,
   },
 ] as const;
@@ -327,7 +327,7 @@ const ExoticDeskCharts: React.FC<Props> = ({
                 checked={enabled.baseline !== false}
                 onChange={(e) => setEnabled((prev) => ({ ...prev, baseline: e.target.checked }))}
               />
-              <span style={{ color: '#0ea5e9' }} className="font-bold">
+              <span style={{ color: '#333399' }} className="font-bold">
                 Before Barrier Shift (bps)
               </span>
             </label>
@@ -337,7 +337,7 @@ const ExoticDeskCharts: React.FC<Props> = ({
                 checked={enabled.shift !== false}
                 onChange={(e) => setEnabled((prev) => ({ ...prev, shift: e.target.checked }))}
               />
-              <span style={{ color: '#f97316' }} className="font-bold">
+              <span style={{ color: '#D20A10' }} className="font-bold">
                 After Barrier Shift (bps)
               </span>
             </label>
@@ -357,7 +357,7 @@ const ExoticDeskCharts: React.FC<Props> = ({
                 checked={enabled.smooth !== false}
                 onChange={(e) => setEnabled((prev) => ({ ...prev, smooth: e.target.checked }))}
               />
-              <span style={{ color: '#16a34a' }} className="font-bold">
+              <span style={{ color: '#000066' }} className="font-bold">
                 After Smoothing Spread (%) · No Shift
               </span>
             </label>
@@ -367,7 +367,7 @@ const ExoticDeskCharts: React.FC<Props> = ({
                 checked={enabled.desk !== false}
                 onChange={(e) => setEnabled((prev) => ({ ...prev, desk: e.target.checked }))}
               />
-              <span style={{ color: '#7c3aed' }} className="font-bold">
+              <span style={{ color: '#1A1A7A' }} className="font-bold">
                 After Smoothing + After Shift (Desk)
               </span>
             </label>
@@ -404,24 +404,24 @@ const ExoticDeskCharts: React.FC<Props> = ({
             />
             <Legend wrapperStyle={{ fontSize: 9 }} />
             <ReferenceLine x={1} stroke="#94a3b8" strokeDasharray="2 2" />
-            <ReferenceLine x={kiM.raw} stroke="#ef4444" strokeDasharray="4 2" label={{ value: 'KI', fontSize: 9, fill: '#ef4444' }} />
+            <ReferenceLine x={kiM.raw} stroke="#D20A10" strokeDasharray="4 2" label={{ value: 'KI', fontSize: 9, fill: '#D20A10' }} />
             {shiftBps > 0 && (
               <ReferenceLine
                 x={kiM.shifted}
-                stroke="#ef4444"
+                stroke="#D20A10"
                 strokeDasharray="2 2"
                 strokeOpacity={0.45}
-                label={{ value: 'KI′', fontSize: 9, fill: '#ef4444' }}
+                label={{ value: 'KI′', fontSize: 9, fill: '#D20A10' }}
               />
             )}
-            <ReferenceLine x={koM.raw} stroke="#16a34a" strokeDasharray="6 3" label={{ value: 'KO', fontSize: 9, fill: '#16a34a' }} />
+            <ReferenceLine x={koM.raw} stroke="#000066" strokeDasharray="6 3" label={{ value: 'KO', fontSize: 9, fill: '#000066' }} />
             {shiftBps > 0 && (
               <ReferenceLine
                 x={koM.shifted}
-                stroke="#16a34a"
+                stroke="#000066"
                 strokeDasharray="2 2"
                 strokeOpacity={0.45}
-                label={{ value: 'KO′', fontSize: 9, fill: '#16a34a' }}
+                label={{ value: 'KO′', fontSize: 9, fill: '#000066' }}
               />
             )}
             {lines.map((ln) => (

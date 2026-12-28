@@ -114,27 +114,27 @@ const WINDOW_LABELS: { key: keyof QisBacktestResponse['metrics']; label: string 
 
 const DECOMP_COLORS = {
   vega: QIS.navy,
-  theta: QIS.gold,
-  gamma: QIS.blue,
+  theta: QIS.blue,
+  gamma: QIS.ink,
   basis: QIS.slate,
   net_delta: QIS.muted,
   residual: QIS.ink,
 };
 
-/** Chart palette: NAV/spread gold; long red / short green / close blue, matching Vanilla and Event. */
+/** Chart palette: NAV navy; long navy / short citicRed / close ink. */
 const CHART = {
-  nav: QIS.gold,
-  spread: QIS.gold,
-  long: QIS.red,
-  short: QIS.green,
-  close: QIS.blue,
+  nav: QIS.navy,
+  spread: QIS.blue,
+  long: QIS.navy,
+  short: QIS.red,
+  close: QIS.ink,
   enterBand: QIS.navy,
   exitBand: QIS.slate,
   /** Regime decision-band colors (match strategy thresholds, not fixed 10/90). */
   fadeExt: QIS.navy,
   accel: QIS.blue,
   exhaust: QIS.slate,
-  meanRev: QIS.gold,
+  meanRev: QIS.blue,
   shockExt: QIS.navy,
   shockCalm: QIS.blue,
 };
@@ -226,7 +226,7 @@ const HOM_INVENTORY: { key: QisHomInventoryMode; label: string }[] = [
   { key: 'ladder', label: 'Ladder (TS)' },
 ];
 
-const BASKET_COLORS = [QIS.gold, ...QIS_OVERLAY];
+const BASKET_COLORS = [QIS.navy, ...QIS_OVERLAY];
 
 const VOL_RV_TILTS: { key: QisVolRvTilt; label: string }[] = [
   { key: 'balanced', label: 'Balanced' },
@@ -271,16 +271,16 @@ const VOL_RV_UNIVERSES: { key: QisVolRvUniverse; label: string }[] = [
 ];
 
 const VOL_RV_CHART = {
-  step3: QIS.gold,
+  step3: QIS.navy,
   step2: QIS.slate,
   step1: QIS.muted,
   short: QIS.red,
-  long: QIS.green,
+  long: QIS.navy,
   fut: QIS.blue,
   cost: QIS.slate,
   costVolBump: QIS.red,
   costFix: QIS.navy,
-  costPct: QIS.gold,
+  costPct: QIS.blue,
   costFut: QIS.muted,
   net: QIS.navy,
 };
@@ -2101,7 +2101,7 @@ const QisView: React.FC = () => {
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div>
           <h2 className="text-lg font-bold text-[#000066] flex items-center gap-2">
-            <Layers size={18} className="text-[#EAB308]" />
+            <Layers size={18} className="text-[#000066]" />
             Systematic Trading Strategies
           </h2>
           <p className="text-[11px] text-slate-500 max-w-3xl mt-1">
@@ -2153,7 +2153,7 @@ const QisView: React.FC = () => {
               onClick={(e) => load(e.shiftKey)}
               className={`inline-flex items-center gap-1 px-3 py-1.5 text-xs font-bold rounded-md disabled:opacity-60 ${
                 paramsDirty
-                  ? 'bg-[#EAB308] text-[#000066] hover:brightness-95'
+                  ? 'bg-[#FFF100] text-[#000066] hover:brightness-95'
                   : 'bg-[#000066] text-white'
               }`}
               title={
@@ -3430,14 +3430,14 @@ const QisView: React.FC = () => {
       </div>
 
       {paramsDirty && !loading && (
-        <div className="text-[11px] text-[#000066] bg-[#EAB308]/15 border border-[#EAB308]/40 rounded px-3 py-2">
+        <div className="text-[11px] text-[#000066] bg-[#FFF100]/40 border border-[#000066]/20 rounded px-3 py-2">
           已改细调数值（OTM δ / thr / fee / slip、止损%、Basket lookback/rebal）但尚未应用。改完后点{' '}
           <span className="font-bold">Refresh 应用细调</span>；切换策略 / Index / Method / Target vol / 子指数等会自动刷新。
         </div>
       )}
       {loading && (
         <div className="text-xs text-slate-500 flex items-center gap-2">
-          <span className="inline-block h-2 w-2 rounded-full bg-[#EAB308] animate-pulse" />
+          <span className="inline-block h-2 w-2 rounded-full bg-[#FFF100] animate-pulse" />
           {loadStatus}
         </div>
       )}
@@ -3455,7 +3455,7 @@ const QisView: React.FC = () => {
         </div>
       )}
       {err && !loading && (
-        <div className="text-xs text-[#dc2626] bg-white border border-[#dc2626]/30 rounded p-2">{err}</div>
+        <div className="text-xs text-[#D20A10] bg-white border border-[#D20A10]/30 rounded p-2">{err}</div>
       )}
 
       {data && data.strategy_id === strategyId && (
@@ -3624,9 +3624,9 @@ const QisView: React.FC = () => {
                   key={l.id}
                   className={`px-2 py-1 text-[10px] font-bold rounded border ${
                     l.weight > 0
-                      ? 'bg-white text-[#16a34a] border-[#16a34a]/30'
+                      ? 'bg-white text-[#000066] border-[#000066]/30'
                       : l.weight < 0
-                        ? 'bg-white text-[#dc2626] border-[#dc2626]/30'
+                        ? 'bg-white text-[#D20A10] border-[#D20A10]/30'
                         : 'bg-slate-50 text-slate-700 border-slate-200'
                   }`}
                 >

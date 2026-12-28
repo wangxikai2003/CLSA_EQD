@@ -143,10 +143,10 @@ interface Payload {
 }
 
 const NAVY = '#000066';
-const GOLD = '#EAB308';
+const GOLD = '#333399';
 const MUTED = '#94a3b8';
 const SLATE = '#64748b';
-const ROSE = '#dc2626';
+const ROSE = '#D20A10';
 const AXIS = '#475569';
 /** Trading-session windows for IE Evolution (payload stores up to ~42). */
 const IE_LOOKBACK_OPTIONS: { days: number; label: string }[] = [
@@ -718,12 +718,12 @@ const EventDrivenStudyView: React.FC = () => {
 
       {loading && (
         <div className="text-xs text-slate-400 py-10 text-center flex items-center justify-center gap-2">
-          <span className="inline-block h-2 w-2 rounded-full bg-[#EAB308] animate-pulse" />
+          <span className="inline-block h-2 w-2 rounded-full bg-[#000066] animate-pulse" />
           Loading earnings ERP panel…
         </div>
       )}
       {err && (
-        <div className="text-xs text-rose-600 bg-rose-50 border border-rose-100 rounded-lg px-3 py-2">{err}</div>
+        <div className="text-xs text-[#D20A10] bg-[#D20A10]/10 border border-[#D20A10]/20 rounded-lg px-3 py-2">{err}</div>
       )}
 
       {!loading && modeData && (
@@ -1071,7 +1071,7 @@ const EventDrivenStudyView: React.FC = () => {
                       })}
                     </div>
                     {trajMaxLookback > 0 && ieLookbackDays > trajMaxLookback ? (
-                      <span className="text-[10px] text-amber-600">avail {trajMaxLookback}d</span>
+                      <span className="text-[10px] text-[#000066]">avail {trajMaxLookback}d</span>
                     ) : null}
                   </div>
                   <label className="text-[10px] text-slate-500 flex items-center gap-1 cursor-pointer">
@@ -1396,8 +1396,8 @@ const EventDrivenStudyView: React.FC = () => {
                   <span
                     className={`px-2 py-0.5 rounded font-bold ${
                       crossMode.dislocation
-                        ? 'bg-rose-50 text-rose-700 border border-rose-100'
-                        : 'bg-emerald-50 text-emerald-700 border border-emerald-100'
+                        ? 'bg-[#D20A10]/10 text-[#D20A10] border border-[#D20A10]/20'
+                        : 'bg-[#000066]/5 text-[#000066] border border-[#000066]/20'
                     }`}
                   >
                     {crossMode.dislocation
@@ -1432,7 +1432,7 @@ const EventDrivenStudyView: React.FC = () => {
                       return (
                         <tr
                           key={`${key}-${i}`}
-                          className={`border-t border-slate-100 cursor-pointer ${active ? 'bg-amber-50' : 'hover:bg-slate-50'}`}
+                          className={`border-t border-slate-100 cursor-pointer ${active ? 'bg-[#FFF100]/40' : 'hover:bg-slate-50'}`}
                           onClick={() => setSelectedKey(key)}
                         >
                           <td className="px-2 py-1.5 text-left font-bold text-[#000066]">{r.ticker}</td>
@@ -1442,7 +1442,7 @@ const EventDrivenStudyView: React.FC = () => {
                           <td className="px-2 py-1.5 text-right tabular-nums">{pct(r.realised_earning_move)}</td>
                           <td
                             className={`px-2 py-1.5 text-right tabular-nums font-bold ${
-                              (r.earning_risk_premium ?? 0) < 0 ? 'text-rose-600' : 'text-[#000066]'
+                              (r.earning_risk_premium ?? 0) < 0 ? 'text-[#D20A10]' : 'text-[#000066]'
                             }`}
                           >
                             {pct(r.earning_risk_premium)}
@@ -1469,10 +1469,10 @@ const EventDrivenStudyView: React.FC = () => {
                             <span
                               className={`px-1.5 py-0.5 rounded text-[10px] font-bold ${
                                 isInvertedOk(r.wls_status)
-                                  ? 'bg-emerald-50 text-emerald-700'
+                                  ? 'bg-[#000066]/5 text-[#000066]'
                                   : r.wls_status?.includes('NON_INVERTED')
-                                    ? 'bg-amber-50 text-amber-700'
-                                    : 'bg-rose-50 text-rose-700'
+                                    ? 'bg-[#FFF100]/40 text-[#000066]'
+                                    : 'bg-[#D20A10]/10 text-[#D20A10]'
                               }`}
                             >
                               {r.wls_status ?? '—'}
@@ -1513,7 +1513,7 @@ const EventDrivenStudyView: React.FC = () => {
                       <td className="px-2 py-1.5 text-right tabular-nums">{pct(r.mean_realised_earning_move)}</td>
                       <td
                         className={`px-2 py-1.5 text-right tabular-nums font-bold ${
-                          (r.mean_earning_risk_premium ?? 0) < 0 ? 'text-rose-600' : 'text-[#000066]'
+                          (r.mean_earning_risk_premium ?? 0) < 0 ? 'text-[#D20A10]' : 'text-[#000066]'
                         }`}
                       >
                         {pct(r.mean_earning_risk_premium)}

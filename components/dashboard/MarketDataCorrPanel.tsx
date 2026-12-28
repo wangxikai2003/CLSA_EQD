@@ -25,9 +25,9 @@ import { ArrowLeftRight } from 'lucide-react';
 
 const WINS = [21, 63, 126] as const;
 const WIN_COLORS: Record<number, string> = {
-  21: '#EAB308',
+  21: '#333399',
   63: '#000066',
-  126: '#0891b2',
+  126: '#1C1C1B',
 };
 
 const METRICS = [
@@ -174,7 +174,7 @@ const MarketDataCorrPanel: React.FC = () => {
     <div className="space-y-4 relative">
       {busy && (
         <div className="absolute right-2 top-0 text-[10px] text-slate-400 flex items-center gap-1 z-10">
-          <span className="h-1.5 w-1.5 rounded-full bg-[#EAB308] animate-pulse" />
+          <span className="h-1.5 w-1.5 rounded-full bg-[#000066] animate-pulse" />
           Loading
         </div>
       )}
@@ -260,7 +260,7 @@ const MarketDataCorrPanel: React.FC = () => {
                   );
                 })}
                 {focusPair.desk_mark != null && (
-                  <span className="ml-2 text-[#E20000] font-bold">
+                  <span className="ml-2 text-[#D20A10] font-bold">
                     DeskMark@{focusWin}D={focusPair.desk_mark.toFixed(3)}
                   </span>
                 )}
@@ -303,7 +303,7 @@ const MarketDataCorrPanel: React.FC = () => {
                       />
                     ))}
                     {focusPair?.desk_mark != null && (
-                      <ReferenceLine y={focusPair.desk_mark} stroke="#E20000" strokeDasharray="6 4" label={`Desk@${focusWin}D`} />
+                      <ReferenceLine y={focusPair.desk_mark} stroke="#D20A10" strokeDasharray="6 4" label={`Desk@${focusWin}D`} />
                     )}
                   </ComposedChart>
                 </ResponsiveContainer>

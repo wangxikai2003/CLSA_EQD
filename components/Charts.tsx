@@ -14,6 +14,7 @@ import {
 } from 'recharts';
 import { OptionLeg } from '../types';
 import { StrikeAxisMode } from '../utils/strikeAxis';
+import { BRAND, CHART_GRID, CHART_SERIES, CHART_TOOLTIP } from '../utils/brand';
 
 interface ChartProps {
   data: any[];
@@ -26,7 +27,7 @@ interface ChartProps {
   xAxisMode?: StrikeAxisMode;
 }
 
-const LEG_COLORS = ['#3b82f6', '#8b5cf6', '#ec4899', '#14b8a6', '#f97316', '#6366f1'];
+const LEG_COLORS = CHART_SERIES;
 
 const formatYAxis = (val: number) => {
   if (val === 0) return '0';
@@ -45,7 +46,7 @@ const xAxisLabelProps = (mode: StrikeAxisMode) => ({
   value: xAxisVariableLabel(mode),
   position: 'insideBottom' as const,
   offset: -2,
-  style: { fill: '#64748b', fontSize: 11, fontWeight: 600 },
+  style: { fill: BRAND.muted, fontSize: 11, fontWeight: 600 },
 });
 
 const getDomain = (data: any[], key: string | string[], scale: number = 1.1) => {
@@ -88,34 +89,34 @@ export const PayoffChart: React.FC<PayoffChartProps> = ({
         <ComposedChart data={data} margin={{ top: 10, right: 30, left: 10, bottom: 22 }}>
           <defs>
             <linearGradient id="colorPnL" x1="0" y1="0" x2="0" y2="1">
-              <stop offset="5%" stopColor="#10b981" stopOpacity={0.3} />
-              <stop offset="95%" stopColor="#E20000" stopOpacity={0.3} />
+              <stop offset="5%" stopColor={BRAND.blue} stopOpacity={0.3} />
+              <stop offset="95%" stopColor={BRAND.citicRed} stopOpacity={0.3} />
             </linearGradient>
           </defs>
-          <CartesianGrid strokeDasharray="3 3" stroke="#e2e8f0" strokeOpacity={1} />
+          <CartesianGrid strokeDasharray="3 3" stroke={CHART_GRID} strokeOpacity={1} />
           
           <XAxis 
             dataKey={xKey}
-            stroke="#64748b" 
+            stroke={BRAND.muted} 
             tickFormatter={(val) =>
               xAxisMode === 'strike' ? `${Number(val).toFixed(0)}` : `${Number(val).toFixed(0)}%`
             }
             type="number"
             domain={['dataMin', 'dataMax']}
             allowDataOverflow
-            tick={{ fill: '#64748b', fontSize: 12 }}
+            tick={{ fill: BRAND.muted, fontSize: 12 }}
             label={xAxisLabelProps(xAxisMode)}
           />
           <YAxis 
-            stroke="#64748b"
-            tick={{ fill: '#64748b', fontSize: 12 }}
+            stroke={BRAND.muted}
+            tick={{ fill: BRAND.muted, fontSize: 12 }}
             tickFormatter={(val) => `${((val / marketSpot) * 100).toFixed(1)}%`}
             domain={yDomain}
             allowDataOverflow={true}
             width={45}
           />
           <Tooltip
-            contentStyle={{ backgroundColor: 'rgba(255, 255, 255, 0.8)', borderColor: '#e2e8f0', color: '#0f172a', padding: '2px 5px', fontSize: '10px' }}
+            contentStyle={CHART_TOOLTIP}
             itemStyle={{ padding: 0, margin: 0 }}
             formatter={(value: number, name: string) => {
                if(name.startsWith('val_')) {
@@ -132,7 +133,7 @@ export const PayoffChart: React.FC<PayoffChartProps> = ({
                 : `K%: ${Number(label).toFixed(0)}%`
             }
           />
-          <ReferenceLine y={referenceLineY} stroke="#EAB308" strokeWidth={2} strokeDasharray="3 3" label={{ value: referenceLineY !== 0 ? 'Net Cost' : '0', fill: '#EAB308', fontSize: 9, position: 'insideTopLeft' }} />
+          <ReferenceLine y={referenceLineY} stroke="#000066" strokeWidth={2} strokeDasharray="3 3" label={{ value: referenceLineY !== 0 ? 'Net Cost' : '0', fill: '#000066', fontSize: 9, position: 'insideTopLeft' }} />
           <ReferenceLine x={atmX} stroke="#000066" strokeDasharray="3 3" />
           
           {/* Main Strategy Area */}
@@ -182,7 +183,7 @@ interface GreeksChartProps extends ChartProps {
 
 export const GreeksChart: React.FC<GreeksChartProps> = ({
   data, marketSpot, dataKey, color, name, yScale = 1.1, legs, legOpacity,
-  altDataKey, altColor = '#EAB308', altName = 'Desk', showPrimary = true, showAlt = true,
+  altDataKey, altColor = BRAND.navy60, altName = 'Desk', showPrimary = true, showAlt = true,
   xAxisMode = 'sticky_delta', overlaySeries,
 }) => {
   const domainKeys = useMemo(() => {
@@ -200,31 +201,31 @@ export const GreeksChart: React.FC<GreeksChartProps> = ({
     <div className={hasOverlays ? 'h-[260px] w-full' : 'h-[200px] w-full'}>
       <ResponsiveContainer width="100%" height="100%">
         <LineChart data={data} margin={{ top: 5, right: 20, left: 10, bottom: hasOverlays ? 36 : 22 }}>
-          <CartesianGrid strokeDasharray="3 3" stroke="#e2e8f0" strokeOpacity={1} />
+          <CartesianGrid strokeDasharray="3 3" stroke={CHART_GRID} strokeOpacity={1} />
           <XAxis 
             dataKey={xKey}
-            stroke="#64748b" 
+            stroke={BRAND.muted}
             tickFormatter={(val) =>
               xAxisMode === 'strike' ? `${Number(val).toFixed(0)}` : `${Number(val).toFixed(0)}%`
             }
             type="number"
             domain={['dataMin', 'dataMax']}
             allowDataOverflow
-            tick={{ fill: '#64748b', fontSize: 10 }}
+            tick={{ fill: BRAND.muted, fontSize: 10 }}
             interval="preserveStartEnd"
             label={xAxisLabelProps(xAxisMode)}
           />
           <YAxis 
-            stroke="#64748b" 
+            stroke={BRAND.muted} 
             fontSize={12} 
             tickFormatter={formatYAxis} 
-            tick={{ fill: '#64748b' }} 
+            tick={{ fill: BRAND.muted }} 
             domain={yDomain}
             allowDataOverflow={true}
             width={45}
           />
           <Tooltip
-            contentStyle={{ backgroundColor: 'rgba(255, 255, 255, 0.8)', borderColor: '#e2e8f0', color: '#0f172a', padding: '2px 5px', fontSize: '10px' }}
+            contentStyle={CHART_TOOLTIP}
             formatter={(value: number, nameProp: string) => {
                 if (nameProp.includes('_')) return [value.toFixed(4), 'Leg'];
                 return [value.toFixed(4), nameProp];
@@ -236,7 +237,7 @@ export const GreeksChart: React.FC<GreeksChartProps> = ({
             }
             itemStyle={{ padding: 0, margin: 0 }}
           />
-          <ReferenceLine y={0} stroke="#64748b" strokeWidth={1} />
+          <ReferenceLine y={0} stroke={BRAND.muted} strokeWidth={1} />
           <ReferenceLine x={atmX} stroke="#000066" strokeDasharray="3 3" />
           
           {hasOverlays && (

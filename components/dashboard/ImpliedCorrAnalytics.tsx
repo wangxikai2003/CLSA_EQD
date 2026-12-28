@@ -34,8 +34,8 @@ const selectClass =
   'px-2 py-1.5 text-xs font-bold border border-slate-200 rounded-md bg-slate-50 text-[#000066]';
 
 const METRIC_COLORS: Record<ImpliedCrpMetric, string> = {
-  rho_imp: '#0891b2',
-  rho_real: '#EAB308',
+  rho_imp: '#333399',
+  rho_real: '#D20A10',
   crp: '#000066',
 };
 const METRIC_LABEL: Record<ImpliedCrpMetric, string> = {
@@ -43,7 +43,7 @@ const METRIC_LABEL: Record<ImpliedCrpMetric, string> = {
   rho_real: 'ρ_real',
   crp: 'CRP',
 };
-const LINE_PALETTE = ['#000066', '#EAB308', '#0891b2', '#E20000', '#16a34a', '#7c3aed', '#dc2626', '#0ea5e9'];
+const LINE_PALETTE = ['#000066', '#D20A10', '#333399', '#1C1C1B', '#6666B3', '#1A1A7A', '#B3B3D6', '#000066'];
 const BASKETS: ImpliedCrpBasket[] = ['NDX', 'SPX', 'HSI'];
 
 function toggleKeepOne<T>(prev: T[], item: T): T[] {
@@ -115,10 +115,10 @@ const PercentilePanel: React.FC<{ values: number[]; title?: string }> = ({ value
             <YAxis tick={{ fontSize: 8 }} width={28} />
             <Bar dataKey="count" radius={[2, 2, 0, 0]}>
               {bins.map((_, i) => (
-                <Cell key={i} fill={i === activeIdx ? '#E20000' : '#000066'} fillOpacity={i === activeIdx ? 1 : 0.35} />
+                <Cell key={i} fill={i === activeIdx ? '#D20A10' : '#000066'} fillOpacity={i === activeIdx ? 1 : 0.35} />
               ))}
             </Bar>
-            {Number.isFinite(last) && <ReferenceLine x={bins[activeIdx]?.label} stroke="#EAB308" />}
+            {Number.isFinite(last) && <ReferenceLine x={bins[activeIdx]?.label} stroke="#000066" />}
           </BarChart>
         </ResponsiveContainer>
       </div>
@@ -293,7 +293,7 @@ const ImpliedCorrAnalytics: React.FC = () => {
     <div className="space-y-4 relative">
       {levelsLoading && (
         <div className="absolute right-2 top-0 text-[10px] text-slate-400 flex items-center gap-1 z-10">
-          <span className="h-1.5 w-1.5 rounded-full bg-[#EAB308] animate-pulse" />
+          <span className="h-1.5 w-1.5 rounded-full bg-[#000066] animate-pulse" />
           Loading
         </div>
       )}
@@ -345,7 +345,7 @@ const ImpliedCorrAnalytics: React.FC = () => {
               </span>
             )}
             {isBootstrap && (
-              <span className="ml-2 text-[#E20000] font-bold">bootstrap panel — replace via CMDS</span>
+              <span className="ml-2 text-[#D20A10] font-bold">bootstrap panel — replace via CMDS</span>
             )}
           </div>
 
@@ -364,7 +364,7 @@ const ImpliedCorrAnalytics: React.FC = () => {
                   className={`px-2 py-1 text-[10px] font-bold rounded border ${
                     levelFamilies.includes(f)
                       ? f === 'rho_real'
-                        ? 'bg-[#FFF100] text-[#000066] border-[#EAB308]'
+                        ? 'bg-[#FFF100] text-[#000066] border-[#000066]'
                         : 'bg-[#000066] text-white border-[#000066]'
                       : 'bg-white text-slate-500 border-slate-200'
                   }`}
@@ -397,7 +397,7 @@ const ImpliedCorrAnalytics: React.FC = () => {
                       onClick={() => setLevelMny((prev) => toggleKeepOne(prev, m))}
                       className={`px-2 py-1 text-[10px] font-bold rounded border ${
                         levelMny.some((x) => Math.abs(x - m) < 1e-9)
-                          ? 'bg-[#E20000]/10 text-[#E20000] border-[#E20000]'
+                          ? 'bg-[#D20A10]/10 text-[#D20A10] border-[#D20A10]'
                           : 'bg-white text-slate-500 border-slate-200'
                       }`}
                     >
@@ -480,13 +480,13 @@ const ImpliedCorrAnalytics: React.FC = () => {
                       <YAxis tick={{ fontSize: 10 }} domain={['auto', 'auto']} />
                       <Tooltip contentStyle={{ fontSize: 11 }} />
                       <Legend wrapperStyle={{ fontSize: 10 }} />
-                      <Line type="monotone" dataKey="rho_imp" name="ρ_imp" stroke="#0891b2" strokeWidth={2} dot={{ r: 3 }} />
+                      <Line type="monotone" dataKey="rho_imp" name="ρ_imp" stroke="#333399" strokeWidth={2} dot={{ r: 3 }} />
                       <Line type="monotone" dataKey="crp" name="CRP" stroke="#000066" strokeWidth={2} dot={{ r: 3 }} />
                       <Line
                         type="monotone"
                         dataKey="rho_real"
                         name="ρ_real"
-                        stroke="#EAB308"
+                        stroke="#D20A10"
                         strokeWidth={1.5}
                         strokeDasharray="4 3"
                         dot={false}
@@ -517,7 +517,7 @@ const ImpliedCorrAnalytics: React.FC = () => {
                       onClick={() => setTermMny(m)}
                       className={`px-2 py-1 text-[10px] font-bold rounded border ${
                         Math.abs(termMny - m) < 1e-9
-                          ? 'bg-[#E20000]/10 text-[#E20000] border-[#E20000]'
+                          ? 'bg-[#D20A10]/10 text-[#D20A10] border-[#D20A10]'
                           : 'bg-white text-slate-500 border-slate-200'
                       }`}
                     >
@@ -536,12 +536,12 @@ const ImpliedCorrAnalytics: React.FC = () => {
                       <YAxis tick={{ fontSize: 10 }} domain={['auto', 'auto']} />
                       <Tooltip contentStyle={{ fontSize: 11 }} />
                       <Legend wrapperStyle={{ fontSize: 10 }} />
-                      <Line type="monotone" dataKey="rho_imp" name="ρ_imp" stroke="#0891b2" strokeWidth={2} dot={{ r: 3 }} />
+                      <Line type="monotone" dataKey="rho_imp" name="ρ_imp" stroke="#333399" strokeWidth={2} dot={{ r: 3 }} />
                       <Line
                         type="monotone"
                         dataKey="rho_real"
                         name="ρ_real"
-                        stroke="#EAB308"
+                        stroke="#D20A10"
                         strokeWidth={2}
                         strokeDasharray="4 3"
                         dot={{ r: 3 }}
@@ -595,9 +595,9 @@ const ImpliedCorrAnalytics: React.FC = () => {
                       y: surface.tenors,
                       z: surface.z,
                       colorscale: [
-                        [0, '#FEFCE8'],
-                        [0.5, '#EAB308'],
-                        [1, '#000066'],
+                        [0, '#F4F4FB'],
+                        [0.5, '#000066'],
+                        [1, '#1C1C1B'],
                       ],
                       showscale: true,
                       hovertemplate: 'mny=%{x:.2f}<br>tenor=%{y}D<br>z=%{z:.3f}<extra></extra>',

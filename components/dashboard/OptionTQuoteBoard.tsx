@@ -71,7 +71,7 @@ const OptionTQuoteBoard: React.FC<Props> = ({ product = 'IO', tradeDate, onStrik
           <span className="text-slate-400 font-mono">spot {data?.spot?.toFixed?.(2) ?? '—'}</span>
         </div>
       </div>
-      {err && <div className="text-xs text-red-600">{err}</div>}
+      {err && <div className="text-xs text-[#D20A10]">{err}</div>}
       <div className="text-[9px] text-slate-400">
         Click Strike to sync barrier into Exotic Pricer · source={data?.source ?? 'settle'}
       </div>
@@ -79,25 +79,25 @@ const OptionTQuoteBoard: React.FC<Props> = ({ product = 'IO', tradeDate, onStrik
         <table className="w-full text-[10px] font-mono">
           <thead className="bg-slate-50 sticky top-0">
             <tr>
-              <th className="px-1.5 py-1 text-right text-blue-700">Bid</th>
-              <th className="px-1.5 py-1 text-right text-blue-700">Ask</th>
-              <th className="px-1.5 py-1 text-right text-blue-700">Mid</th>
-              <th className="px-1.5 py-1 text-right text-blue-700">Sprd</th>
-              <th className="px-1.5 py-1 text-right text-blue-700">IV</th>
-              {showGreeks && <th className="px-1.5 py-1 text-right text-blue-700">Δ</th>}
-              {showGreeks && <th className="px-1.5 py-1 text-right text-blue-700">Γ</th>}
-              <th className="px-1.5 py-1 text-right text-blue-700">Vol</th>
-              <th className="px-1.5 py-1 text-right text-blue-700">OI</th>
+              <th className="px-1.5 py-1 text-right text-[#000066]">Bid</th>
+              <th className="px-1.5 py-1 text-right text-[#000066]">Ask</th>
+              <th className="px-1.5 py-1 text-right text-[#000066]">Mid</th>
+              <th className="px-1.5 py-1 text-right text-[#000066]">Sprd</th>
+              <th className="px-1.5 py-1 text-right text-[#000066]">IV</th>
+              {showGreeks && <th className="px-1.5 py-1 text-right text-[#000066]">Δ</th>}
+              {showGreeks && <th className="px-1.5 py-1 text-right text-[#000066]">Γ</th>}
+              <th className="px-1.5 py-1 text-right text-[#000066]">Vol</th>
+              <th className="px-1.5 py-1 text-right text-[#000066]">OI</th>
               <th className="px-2 py-1 text-center bg-[#000066] text-white">Strike</th>
-              <th className="px-1.5 py-1 text-left text-red-700">OI</th>
-              <th className="px-1.5 py-1 text-left text-red-700">Vol</th>
-              {showGreeks && <th className="px-1.5 py-1 text-left text-red-700">Γ</th>}
-              {showGreeks && <th className="px-1.5 py-1 text-left text-red-700">Δ</th>}
-              <th className="px-1.5 py-1 text-left text-red-700">IV</th>
-              <th className="px-1.5 py-1 text-left text-red-700">Sprd</th>
-              <th className="px-1.5 py-1 text-left text-red-700">Mid</th>
-              <th className="px-1.5 py-1 text-left text-red-700">Ask</th>
-              <th className="px-1.5 py-1 text-left text-red-700">Bid</th>
+              <th className="px-1.5 py-1 text-left text-[#D20A10]">OI</th>
+              <th className="px-1.5 py-1 text-left text-[#D20A10]">Vol</th>
+              {showGreeks && <th className="px-1.5 py-1 text-left text-[#D20A10]">Γ</th>}
+              {showGreeks && <th className="px-1.5 py-1 text-left text-[#D20A10]">Δ</th>}
+              <th className="px-1.5 py-1 text-left text-[#D20A10]">IV</th>
+              <th className="px-1.5 py-1 text-left text-[#D20A10]">Sprd</th>
+              <th className="px-1.5 py-1 text-left text-[#D20A10]">Mid</th>
+              <th className="px-1.5 py-1 text-left text-[#D20A10]">Ask</th>
+              <th className="px-1.5 py-1 text-left text-[#D20A10]">Bid</th>
             </tr>
           </thead>
           <tbody>
@@ -108,12 +108,12 @@ const OptionTQuoteBoard: React.FC<Props> = ({ product = 'IO', tradeDate, onStrik
               return (
                 <tr
                   key={row.strike}
-                  className={atm ? 'bg-amber-100/80 font-bold shadow-[inset_0_0_12px_rgba(234,179,8,0.35)]' : 'hover:bg-slate-50'}
+                  className={atm ? 'bg-[#FFF100]/50 font-bold shadow-[inset_0_0_12px_rgba(255,241,0,0.35)]' : 'hover:bg-slate-50'}
                 >
-                  <td className="px-1.5 py-0.5 text-right text-blue-800">{fmt(c.bid)}</td>
-                  <td className="px-1.5 py-0.5 text-right text-blue-800">{fmt(c.ask)}</td>
-                  <td className="px-1.5 py-0.5 text-right text-blue-800">{fmt(c.mid)}</td>
-                  <td className="px-1.5 py-0.5 text-right text-blue-700">{fmt(c.spread)}</td>
+                  <td className="px-1.5 py-0.5 text-right text-[#000066]">{fmt(c.bid)}</td>
+                  <td className="px-1.5 py-0.5 text-right text-[#000066]">{fmt(c.ask)}</td>
+                  <td className="px-1.5 py-0.5 text-right text-[#000066]">{fmt(c.mid)}</td>
+                  <td className="px-1.5 py-0.5 text-right text-[#000066]">{fmt(c.spread)}</td>
                   <td className="px-1.5 py-0.5 text-right">{c.iv != null ? (c.iv * 100).toFixed(1) : '—'}</td>
                   {showGreeks && <td className="px-1.5 py-0.5 text-right">{fmt(c.delta, 3)}</td>}
                   {showGreeks && <td className="px-1.5 py-0.5 text-right">{c.gamma != null ? c.gamma.toExponential(1) : '—'}</td>}
@@ -121,7 +121,7 @@ const OptionTQuoteBoard: React.FC<Props> = ({ product = 'IO', tradeDate, onStrik
                   <td className="px-1.5 py-0.5 text-right text-slate-400">{fmt(c.oi, 0)}</td>
                   <td
                     className={`px-2 py-0.5 text-center cursor-pointer select-none ${
-                      atm ? 'bg-[#EAB308] text-white' : 'bg-slate-100 hover:bg-[#000066] hover:text-white'
+                      atm ? 'bg-[#FFF100] text-[#000066]' : 'bg-slate-100 hover:bg-[#000066] hover:text-white'
                     }`}
                     title="Click to fill Exotic barrier"
                     onClick={() => handleStrikeClick(row.strike, row)}
@@ -133,10 +133,10 @@ const OptionTQuoteBoard: React.FC<Props> = ({ product = 'IO', tradeDate, onStrik
                   {showGreeks && <td className="px-1.5 py-0.5 text-left">{p.gamma != null ? p.gamma.toExponential(1) : '—'}</td>}
                   {showGreeks && <td className="px-1.5 py-0.5 text-left">{fmt(p.delta, 3)}</td>}
                   <td className="px-1.5 py-0.5 text-left">{p.iv != null ? (p.iv * 100).toFixed(1) : '—'}</td>
-                  <td className="px-1.5 py-0.5 text-left text-red-700">{fmt(p.spread)}</td>
-                  <td className="px-1.5 py-0.5 text-left text-red-800">{fmt(p.mid)}</td>
-                  <td className="px-1.5 py-0.5 text-left text-red-800">{fmt(p.ask)}</td>
-                  <td className="px-1.5 py-0.5 text-left text-red-800">{fmt(p.bid)}</td>
+                  <td className="px-1.5 py-0.5 text-left text-[#D20A10]">{fmt(p.spread)}</td>
+                  <td className="px-1.5 py-0.5 text-left text-[#D20A10]">{fmt(p.mid)}</td>
+                  <td className="px-1.5 py-0.5 text-left text-[#D20A10]">{fmt(p.ask)}</td>
+                  <td className="px-1.5 py-0.5 text-left text-[#D20A10]">{fmt(p.bid)}</td>
                 </tr>
               );
             })}

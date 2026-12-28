@@ -20,12 +20,12 @@ import ChartZoomFrame from './ChartZoomFrame';
 import { useSyncAgentContext } from '../../hooks/useSyncAgentContext';
 
 const NAVY = '#000066';
-const GOLD = '#EAB308';
-const RED = '#E20000';
+const GOLD = '#333399';
+const RED = '#D20A10';
 const MUTED = '#94a3b8';
 const GRID = '#e2e8f0';
 const AXIS = '#475569';
-const SERIES = [NAVY, GOLD, RED, '#1d4ed8', '#713F12', '#7F1D1D'];
+const SERIES = [NAVY, GOLD, RED, '#1A1A7A', '#6666B3', '#1C1C1B'];
 
 const selectClass =
   'border border-slate-200 rounded px-2 py-1 text-xs bg-white text-[#000066] font-bold focus:outline-none focus:ring-2 focus:ring-[#000066]';
@@ -556,7 +556,7 @@ const CarryView: React.FC = () => {
           </div>
         </div>
         <div className="flex items-center gap-2">
-          {err && <div className="text-[11px] text-[#E20000] max-w-md truncate">{err}</div>}
+          {err && <div className="text-[11px] text-[#D20A10] max-w-md truncate">{err}</div>}
           <button
             type="button"
             onClick={() => setShowDict((v) => !v)}
@@ -845,7 +845,7 @@ const CarryView: React.FC = () => {
               <p className="text-[10px] text-slate-500">
                 Widest Δ IC: <span className="font-mono text-[#000066]">{curve.best_mom_contract || '—'}</span>
                 {' · '}
-                Narrowest: <span className="font-mono text-[#E20000]">{(curve as any).worst_mom_contract || '—'}</span>
+                Narrowest: <span className="font-mono text-[#D20A10]">{(curve as any).worst_mom_contract || '—'}</span>
               </p>
             )}
           </Section>
@@ -1042,9 +1042,9 @@ const CarryView: React.FC = () => {
                               className="px-1 py-0.5 text-center font-mono relative"
                               style={{
                                 background: heatColor(v, heatMatrix.absMax),
-                                color: v == null ? '#94a3b8' : pos && Math.abs(v) / heatMatrix.absMax > 0.55 ? '#fff' : '#0f172a',
+                                color: v == null ? '#94a3b8' : pos && Math.abs(v) / heatMatrix.absMax > 0.55 ? '#fff' : '#1C1C1B',
                                 minWidth: 36,
-                                outline: tn === tenorFocus ? '1px solid #EAB308' : undefined,
+                                outline: tn === tenorFocus ? '1px solid #000066' : undefined,
                               }}
                             >
                               {v == null ? '·' : (v * 100).toFixed(1)}

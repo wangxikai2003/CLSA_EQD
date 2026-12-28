@@ -105,12 +105,12 @@ const StrategyBuilder: React.FC<Props> = ({
           const totalLegPrice = stats.price * leg.quantity;
           const isLong = leg.position === PositionType.LONG;
           
-          const textColor = isLong ? 'text-green-600' : 'text-[#E20000]';
+          const textColor = isLong ? 'text-[#000066]' : 'text-[#D20A10]';
           
           return (
             <div
               key={leg.id}
-              className="flex flex-col gap-3 bg-slate-50 p-3 rounded-lg border border-slate-200 hover:border-blue-300 transition shadow-sm"
+              className="flex flex-col gap-3 bg-slate-50 p-3 rounded-lg border border-slate-200 hover:border-[#000066]/40 transition shadow-sm"
             >
               {/* Row 1: Main Config (Position, Qty, Type, Delete) */}
               <div className="flex gap-2 items-center">
@@ -119,8 +119,8 @@ const StrategyBuilder: React.FC<Props> = ({
                     onChange={(e) => updateLeg(leg.id, 'position', e.target.value)}
                     className={`flex-1 bg-white border text-sm rounded px-2 py-1.5 focus:outline-none focus:ring-1 focus:ring-[#000066] font-bold uppercase tracking-wider ${
                       leg.position === PositionType.LONG
-                        ? 'border-green-600 text-green-700'
-                        : 'border-[#E20000] text-[#E20000]'
+                        ? 'border-[#000066] text-[#000066]'
+                        : 'border-[#D20A10] text-[#D20A10]'
                     }`}
                   >
                     <option value={PositionType.LONG}>Long</option>
@@ -150,7 +150,7 @@ const StrategyBuilder: React.FC<Props> = ({
 
                   <button
                     onClick={() => removeLeg(leg.id)}
-                    className="ml-auto text-slate-400 hover:text-[#E20000] transition p-1"
+                    className="ml-auto text-slate-400 hover:text-[#D20A10] transition p-1"
                     title="Remove Leg"
                   >
                     <Trash2 size={18} />
@@ -185,7 +185,7 @@ const StrategyBuilder: React.FC<Props> = ({
                         IV %
                         <div className="flex gap-1">
                             {(volShift !== 0 || volSlope !== 0) && (
-                                <span className={`text-[9px] font-mono ${(volShift > 0 || volSlope > 0) ? 'text-green-600' : 'text-[#E20000]'}`}>
+                                <span className={`text-[9px] font-mono ${(volShift > 0 || volSlope > 0) ? 'text-[#000066]' : 'text-[#D20A10]'}`}>
                                     {(effectiveVol*100).toFixed(1)}%
                                 </span>
                             )}

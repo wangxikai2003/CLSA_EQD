@@ -11,7 +11,7 @@ import {
   VolFamily,
 } from '../../services/api_v1';
 import { useSyncAgentContext } from '../../hooks/useSyncAgentContext';
-const COLORS = ['#000066', '#EAB308', '#E20000', '#16a34a', '#7c3aed', '#0891b2', '#ea580c', '#0d9488'];
+const COLORS = ['#000066', '#D20A10', '#333399', '#1C1C1B', '#6666B3', '#1A1A7A', '#B3B3D6', '#000066'];
 const TENORS: VolTenorKey[] = ['1M', '3M', '6M', '12M'];
 const MNY: VolMoneyness[] = ['ATM', 'OTM', 'ITM'];
 
@@ -126,10 +126,10 @@ const PercentilePanel: React.FC<{ values: number[] }> = ({ values }) => {
             <YAxis tick={{ fontSize: 8 }} width={28} />
             <Bar dataKey="count" radius={[2, 2, 0, 0]}>
               {bins.map((_, i) => (
-                <Cell key={i} fill={i === activeIdx ? '#E20000' : '#000066'} fillOpacity={i === activeIdx ? 1 : 0.35} />
+                <Cell key={i} fill={i === activeIdx ? '#D20A10' : '#000066'} fillOpacity={i === activeIdx ? 1 : 0.35} />
               ))}
             </Bar>
-            {Number.isFinite(last) && <ReferenceLine x={bins[activeIdx]?.label} stroke="#EAB308" />}
+            {Number.isFinite(last) && <ReferenceLine x={bins[activeIdx]?.label} stroke="#000066" />}
           </BarChart>
         </ResponsiveContainer>
       </div>
@@ -333,15 +333,15 @@ const VolSpreadPanel: React.FC<{ assetClass: VolAssetFilter }> = ({ assetClass }
       </div>
       {loading && (
         <div className="text-xs text-slate-500 flex items-center gap-2">
-          <span className="inline-block h-2 w-2 rounded-full bg-[#EAB308] animate-pulse" />
+          <span className="inline-block h-2 w-2 rounded-full bg-[#000066] animate-pulse" />
           {loadStatus}
         </div>
       )}
       {err && !loading && (
-        <div className="text-xs text-amber-800 bg-amber-50 border border-amber-100 rounded p-2">{err}</div>
+        <div className="text-xs text-[#000066] bg-[#FFF100]/40 border border-[#000066]/20 rounded p-2">{err}</div>
       )}
       {!loading && !err && products.length === 0 && (
-        <div className="text-[11px] text-amber-800 bg-amber-50 border border-amber-100 rounded px-3 py-2">
+        <div className="text-[11px] text-[#000066] bg-[#FFF100]/40 border border-[#000066]/20 rounded px-3 py-2">
           无 vol 序列（需 data/vol_spread_levels.parquet）。
         </div>
       )}
@@ -377,7 +377,7 @@ const VolSpreadPanel: React.FC<{ assetClass: VolAssetFilter }> = ({ assetClass }
                   onClick={() => setLevelFamilies((prev) => toggleKeepOne(prev, f))}
                   className={`px-2 py-1 text-[10px] font-bold rounded border ${
                     levelFamilies.includes(f)
-                      ? 'bg-[#FFF100] text-[#000066] border-[#EAB308]'
+                      ? 'bg-[#FFF100] text-[#000066] border-[#000066]'
                       : 'bg-white text-slate-500 border-slate-200'
                   }`}
                 >
@@ -411,7 +411,7 @@ const VolSpreadPanel: React.FC<{ assetClass: VolAssetFilter }> = ({ assetClass }
                       onClick={() => setLevelMny((prev) => toggleKeepOne(prev, m))}
                       className={`px-2 py-1 text-[10px] font-bold rounded border ${
                         levelMny.includes(m)
-                          ? 'bg-[#E20000]/10 text-[#E20000] border-[#E20000]/40'
+                          ? 'bg-[#D20A10]/10 text-[#D20A10] border-[#D20A10]/40'
                           : 'bg-white text-slate-500 border-slate-200'
                       }`}
                     >
@@ -468,8 +468,8 @@ const VolSpreadPanel: React.FC<{ assetClass: VolAssetFilter }> = ({ assetClass }
           </div>
 
           <SpreadBlock title="Spread1" series={spread1} name={`${legKey(s1L)} − ${legKey(s1R)}`} stroke="#000066" />
-          <SpreadBlock title="Spread2" series={spread2} name={`${legKey(s2L)} − ${legKey(s2R)}`} stroke="#EAB308" />
-          <SpreadBlock title="Spread of Spread = Spread1 − Spread2" series={sos} name="SoS" stroke="#E20000" />
+          <SpreadBlock title="Spread2" series={spread2} name={`${legKey(s2L)} − ${legKey(s2R)}`} stroke="#333399" />
+          <SpreadBlock title="Spread of Spread = Spread1 − Spread2" series={sos} name="SoS" stroke="#D20A10" />
           <p className="text-[10px] text-slate-400">{data.method}</p>
         </>
       )}

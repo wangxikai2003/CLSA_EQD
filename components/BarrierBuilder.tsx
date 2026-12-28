@@ -58,7 +58,7 @@ const BarrierBuilder: React.FC<Props> = ({ spot, r, vol }) => {
                         >Call</button>
                          <button 
                             onClick={() => setProduct({...product, type: OptionType.PUT})}
-                            className={`flex-1 py-1.5 text-sm rounded border ${product.type === OptionType.PUT ? 'bg-[#000066] text-white' : 'bg-white'}`}
+                            className={`flex-1 py-1.5 text-sm rounded border ${product.type === OptionType.PUT ? 'bg-[#D20A10] text-white' : 'bg-white'}`}
                         >Put</button>
                     </div>
                 </div>
@@ -84,7 +84,7 @@ const BarrierBuilder: React.FC<Props> = ({ spot, r, vol }) => {
                     </div>
                      <div>
                         <label className="block text-xs font-bold text-slate-500 uppercase mb-1">Barrier Level</label>
-                        <input type="number" value={product.barrierLevel} onChange={(e) => setProduct({...product, barrierLevel: parseFloat(e.target.value)})} className="w-full border p-2 rounded text-sm font-mono text-[#E20000]" />
+                        <input type="number" value={product.barrierLevel} onChange={(e) => setProduct({...product, barrierLevel: parseFloat(e.target.value)})} className="w-full border p-2 rounded text-sm font-mono text-[#D20A10]" />
                     </div>
                  </div>
 
@@ -125,11 +125,11 @@ const BarrierBuilder: React.FC<Props> = ({ spot, r, vol }) => {
 
                     {/* Barrier Line */}
                     <div 
-                        className="absolute left-0 w-full h-0.5 bg-red-500 opacity-50" 
+                        className="absolute left-0 w-full h-0.5 bg-[#D20A10]/100 opacity-50" 
                         style={{ bottom: product.barrierLevel > spot ? '80%' : '20%' }}
                         title="Barrier"
                     ></div>
-                    <span className="absolute right-0 text-xs text-red-500 font-bold" style={{ bottom: product.barrierLevel > spot ? '82%' : '22%' }}>
+                    <span className="absolute right-0 text-xs text-[#D20A10] font-bold" style={{ bottom: product.barrierLevel > spot ? '82%' : '22%' }}>
                         Barrier: {product.barrierLevel}
                     </span>
 

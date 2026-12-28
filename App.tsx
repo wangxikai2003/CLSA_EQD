@@ -17,6 +17,7 @@ import { fitVolSurface, fitJwSviSurface, RAW_VOL_DATA, applyJwDeltas, ZERO_JW_DE
 import { fetchSurface, fetchProducts, fetchDates, ProductCode, SurfaceResponse, ProductInfo, JwParams, SurfaceSide } from './services/api';
 import JwParamPanel from './components/JwParamPanel';
 import { StrikeAxisMode } from './utils/strikeAxis';
+import { BRAND, CHART_SERIES } from './utils/brand';
 import QuantCopilotDrawer from './components/agent/QuantCopilotDrawer';
 import { replaceAgentContext, setAgentContext, setCopilotDrawerOpen } from './store/agentContextStore';
 import { Activity, BarChart2, TrendingUp, Settings, Zap, ChevronDown, Anchor, Shield, TrendingDown, ZoomIn, Maximize2, MoveHorizontal, MoveVertical, Layers, Grid, BarChart3, Microscope, Split, RefreshCw, Calculator, Copy, Link2, Database, Globe, Server, LineChart, ArrowLeftRight, CalendarClock, Sparkles } from 'lucide-react';
@@ -204,8 +205,8 @@ const App: React.FC = () => {
   const [showTimeSlices, setShowTimeSlices] = useState<boolean>(true);
   const [showVolBumps, setShowVolBumps] = useState<boolean>(true);
 
-  const TIME_OVERLAY_COLORS = ['#64748b', '#475569', '#334155', '#0f172a'];
-  const VOL_OVERLAY_COLORS = ['#f59e0b', '#ea580c', '#dc2626'];
+  const TIME_OVERLAY_COLORS = [BRAND.navy20, BRAND.navy40, BRAND.navy60, BRAND.ink];
+  const VOL_OVERLAY_COLORS = [BRAND.navy60, BRAND.citicRed, BRAND.ink];
 
   const greekOverlays = (dataKey: string): GreekOverlaySeries[] | undefined => {
     if (showDecomposition) return undefined;
@@ -384,10 +385,10 @@ const App: React.FC = () => {
   }, [effectiveLegs, spotPrice]);
 
   const COLORS = {
-      CLSA_BLUE: '#000066',
-      CLSA_YELLOW: '#EAB308', 
-      CITIC_RED: '#E20000',
-      GREEN_RISK: '#16a34a' 
+      CLSA_BLUE: BRAND.blue,
+      CLSA_YELLOW: BRAND.navy60,
+      CITIC_RED: BRAND.citicRed,
+      GREEN_RISK: BRAND.navy80,
   };
 
   const jwBase = surfaceMeta?.slices?.[0]?.jw;
@@ -397,9 +398,9 @@ const App: React.FC = () => {
       <div className="flex bg-slate-200 p-0.5 rounded mt-2">
         {(['JW SVI', 'Cubic Spline', 'Local Volatility', 'Stochastic Volatility'] as InterpolationMethod[]).map(m => {
             const activeClass = m === 'JW SVI' || m === 'Local Volatility'
-                ? 'bg-[#EAB308] text-white shadow'
+                ? 'bg-[#FFF100] text-[#000066] shadow'
                 : m === 'Stochastic Volatility' 
-                ? 'bg-[#E20000] text-white shadow' 
+                ? 'bg-[#D20A10] text-white shadow' 
                 : 'bg-[#000066] text-white shadow';
             const short = m === 'JW SVI' ? 'JW' : m === 'Cubic Spline' ? 'Cubic' : m === 'Local Volatility' ? 'Local' : 'Stoch';
 
@@ -481,7 +482,7 @@ const App: React.FC = () => {
                 <div className="xl:col-span-3 space-y-6">
                      <div className="bg-white rounded-lg p-4 shadow-sm border border-slate-200">
                         <label className="block text-xs font-bold text-slate-500 uppercase mb-2 flex items-center gap-2">
-                             <Zap size={14} className="text-[#EAB308]" /> Quick Strategy
+                             <Zap size={14} className="text-[#000066]" /> Quick Strategy
                         </label>
                         <div className="relative">
                             <select 
@@ -569,7 +570,7 @@ const App: React.FC = () => {
                                         <span className="font-bold">dP</span>
                                         <span>≈</span>
                                         
-                                        <span className="text-[#E20000] font-bold">{currentGreeks.delta.toFixed(2)}</span>
+                                        <span className="text-[#D20A10] font-bold">{currentGreeks.delta.toFixed(2)}</span>
                                         <span>·dS</span>
                                         <span>+</span>
 
@@ -581,10 +582,10 @@ const App: React.FC = () => {
                                         <span>·dσ</span>
                                         <span>+</span>
 
-                                        <span className="text-[#EAB308] font-bold">{currentGreeks.theta.toFixed(2)}</span>
+                                        <span className="text-[#000066] font-bold">{currentGreeks.theta.toFixed(2)}</span>
                                         <span>·dt</span>
                                         <span>+</span>
-                                        <span className="text-indigo-600 font-bold">{currentGreeks.rho.toFixed(2)}</span>
+                                        <span className="text-[#000066] font-bold">{currentGreeks.rho.toFixed(2)}</span>
                                         <span>·dr</span>
                                     </div>
                                 </div>
@@ -629,7 +630,7 @@ const App: React.FC = () => {
                                                 Enable "Worst-Of" Mode for Correlation Risk
                                             </div>
                                         )}
-                                        <h4 className="text-xs font-bold mb-2 uppercase text-center flex items-center justify-center gap-1 text-[#EAB308]"><Link2 size={12} /> Correlation Risk</h4>
+                                        <h4 className="text-xs font-bold mb-2 uppercase text-center flex items-center justify-center gap-1 text-[#000066]"><Link2 size={12} /> Correlation Risk</h4>
                                         <GreeksChart 
                                             data={chartData} 
                                             marketSpot={spotPrice} 
@@ -643,7 +644,7 @@ const App: React.FC = () => {
                                     </div>
 
                                     <div className="bg-slate-50 p-3 rounded border border-slate-200 shadow-sm">
-                                        <h4 className="text-xs font-bold mb-2 uppercase text-center flex items-center justify-center gap-1 text-green-600"><Activity size={12} /> Skew Risk</h4>
+                                        <h4 className="text-xs font-bold mb-2 uppercase text-center flex items-center justify-center gap-1 text-[#000066]"><Activity size={12} /> Skew Risk</h4>
                                         <GreeksChart 
                                             data={chartData} 
                                             marketSpot={spotPrice} 
@@ -690,12 +691,12 @@ const App: React.FC = () => {
 
                                     {/* Row 4: Vol Skew Greeks */}
                                     <div className="bg-slate-50 p-3 rounded border border-slate-200 shadow-sm">
-                                        <h4 className="text-xs font-bold mb-2 uppercase text-center flex items-center justify-center gap-1 text-purple-600"><Activity size={12} /> Vanna</h4>
+                                        <h4 className="text-xs font-bold mb-2 uppercase text-center flex items-center justify-center gap-1 text-[#000066]"><Activity size={12} /> Vanna</h4>
                                         <GreeksChart 
                                             data={chartData} 
                                             marketSpot={spotPrice} 
                                             dataKey="vanna" 
-                                            color="#9333ea" 
+                                            color={CHART_SERIES[5]}
                                             name="Vanna" 
                                             yScale={chartRangeY}
                                             xAxisMode={vanillaXAxisMode} 
@@ -705,12 +706,12 @@ const App: React.FC = () => {
                                     </div>
 
                                     <div className="bg-slate-50 p-3 rounded border border-slate-200 shadow-sm">
-                                        <h4 className="text-xs font-bold mb-2 uppercase text-center flex items-center justify-center gap-1 text-teal-600"><Activity size={12} /> Volga</h4>
+                                        <h4 className="text-xs font-bold mb-2 uppercase text-center flex items-center justify-center gap-1 text-[#000066]"><Activity size={12} /> Volga</h4>
                                         <GreeksChart 
                                             data={chartData} 
                                             marketSpot={spotPrice} 
                                             dataKey="volga" 
-                                            color="#0d9488" 
+                                            color={CHART_SERIES[2]}
                                             name="Volga" 
                                             yScale={chartRangeY}
                                             xAxisMode={vanillaXAxisMode} 
@@ -720,12 +721,12 @@ const App: React.FC = () => {
                                     </div>
 
                                     <div className="bg-slate-50 p-3 rounded border border-slate-200 shadow-sm">
-                                        <h4 className="text-xs font-bold mb-2 uppercase text-center flex items-center justify-center gap-1 text-indigo-600"><Activity size={12} /> Rho</h4>
+                                        <h4 className="text-xs font-bold mb-2 uppercase text-center flex items-center justify-center gap-1 text-[#000066]"><Activity size={12} /> Rho</h4>
                                         <GreeksChart 
                                             data={chartData} 
                                             marketSpot={spotPrice} 
                                             dataKey="rho" 
-                                            color="#4f46e5" 
+                                            color={BRAND.ink}
                                             name="Rho" 
                                             yScale={chartRangeY}
                                             xAxisMode={vanillaXAxisMode} 
@@ -943,7 +944,7 @@ const App: React.FC = () => {
                                 </div>
                                 <div className="p-2 bg-slate-50 rounded border border-slate-200">
                                     <span className="block text-[10px] font-bold text-slate-500 uppercase mb-1">Protection</span>
-                                    <span className="block text-base font-mono font-bold text-[#E20000]">
+                                    <span className="block text-base font-mono font-bold text-[#D20A10]">
                                     {structMetrics?.protectionLevel ? `${structMetrics.protectionLevel.toFixed(0)}%` : 'N/A'}
                                     </span>
                                 </div>
@@ -958,13 +959,13 @@ const App: React.FC = () => {
                         <div className="grid grid-cols-1 gap-3 text-sm">
                             <div className="p-3 rounded bg-slate-50 border border-slate-200 flex justify-between items-center">
                                 <span className="text-slate-500 text-xs uppercase font-bold">Max Profit</span>
-                                <span className="font-mono text-green-600 font-bold text-lg">
+                                <span className="font-mono text-[#000066] font-bold text-lg">
                                     {stats.maxProfit === 'Unlimited' ? '∞' : `$${stats.maxProfit.toFixed(2)}`}
                                 </span>
                             </div>
                             <div className="p-3 rounded bg-slate-50 border border-slate-200 flex justify-between items-center">
                                 <span className="text-slate-500 text-xs uppercase font-bold">Max Loss</span>
-                                <span className="font-mono text-[#E20000] font-bold text-lg">
+                                <span className="font-mono text-[#D20A10] font-bold text-lg">
                                     {stats.maxLoss === 'Unlimited' ? '∞' : `$${stats.maxLoss.toFixed(2)}`}
                                 </span>
                             </div>
@@ -984,13 +985,13 @@ const App: React.FC = () => {
                         <div className="grid grid-cols-2 gap-3">
                             <div className="bg-slate-50 p-2 rounded border border-slate-200 text-center col-span-2">
                                 <p className="text-[10px] text-slate-500 uppercase font-bold">Net Premium</p>
-                                <p className={`text-lg font-mono font-bold ${currentGreeks.price < 0 ? 'text-green-600' : 'text-[#E20000]'}`}>
+                                <p className={`text-lg font-mono font-bold ${currentGreeks.price < 0 ? 'text-[#000066]' : 'text-[#D20A10]'}`}>
                                     ${Math.abs(currentGreeks.price).toFixed(2)} {currentGreeks.price > 0 ? 'Dr' : 'Cr'}
                                 </p>
                             </div>
                             <div className="bg-slate-50 p-2 rounded border border-slate-200 text-center">
                                 <p className="text-[10px] text-slate-500 uppercase font-bold">Win Rate</p>
-                                <p className="text-sm font-mono font-bold text-[#EAB308]">
+                                <p className="text-sm font-mono font-bold text-[#000066]">
                                     {(stats.winRate * 100).toFixed(1)}%
                                 </p>
                             </div>
@@ -1097,8 +1098,8 @@ const App: React.FC = () => {
                         <div className="flex flex-col gap-2">
                             {(['JW SVI', 'Cubic Spline', 'Local Volatility', 'Stochastic Volatility'] as InterpolationMethod[]).map(m => {
                                 let activeColor = 'bg-[#000066] text-white border-[#000066]';
-                                if (m === 'JW SVI' || m === 'Local Volatility') activeColor = 'bg-[#EAB308] text-white border-[#EAB308]';
-                                if (m === 'Stochastic Volatility') activeColor = 'bg-[#E20000] text-white border-[#E20000]';
+                                if (m === 'JW SVI' || m === 'Local Volatility') activeColor = 'bg-[#FFF100] text-[#000066] border-[#000066]';
+                                if (m === 'Stochastic Volatility') activeColor = 'bg-[#D20A10] text-white border-[#D20A10]';
 
                                 return (
                                     <button 
@@ -1135,9 +1136,9 @@ const App: React.FC = () => {
                               <div className="text-[10px] font-bold text-slate-400 uppercase mb-1">Surface Side</div>
                               <div className="grid grid-cols-3 gap-1">
                                 {([
-                                  ['otm', 'OTM', '虚值混合', 'bg-[#EAB308] text-white border-[#EAB308]'],
+                                  ['otm', 'OTM', '虚值混合', 'bg-[#FFF100] text-[#000066] border-[#000066]'],
                                   ['call', 'Call', '仅认购', 'bg-[#000066] text-white border-[#000066]'],
-                                  ['put', 'Put', '仅认沽', 'bg-[#E20000] text-white border-[#E20000]'],
+                                  ['put', 'Put', '仅认沽', 'bg-[#D20A10] text-white border-[#D20A10]'],
                                 ] as [SurfaceSide, string, string, string][]).map(([id, label, hint, active]) => (
                                   <button key={id} onClick={() => setSurfaceSide(id)}
                                     title={hint}
@@ -1193,7 +1194,7 @@ const App: React.FC = () => {
                               </div>
                             )}
                             {surfaceLoading && <div className="text-[10px] text-slate-400">Loading surface…</div>}
-                            {apiError && <div className="text-[10px] text-red-600 break-all">{apiError}</div>}
+                            {apiError && <div className="text-[10px] text-[#D20A10] break-all">{apiError}</div>}
                         </div>
                      </div>
 
@@ -1268,7 +1269,7 @@ const App: React.FC = () => {
                             </div>
                             <div className="flex justify-between items-center">
                                 <span className="text-xs font-bold text-slate-500">Data Source</span>
-                                <div className={`flex items-center gap-1 px-2 py-0.5 rounded border ${apiStatus==='live' ? 'bg-green-50 text-green-700 border-green-200' : 'bg-amber-50 text-amber-700 border-amber-200'}`}>
+                                <div className={`flex items-center gap-1 px-2 py-0.5 rounded border ${apiStatus==='live' ? 'bg-[#000066]/5 text-[#000066] border-[#000066]/20' : 'bg-[#FFF100]/40 text-[#000066] border-[#000066]/20'}`}>
                                     <Server size={10}/>
                                     <span className="text-[10px] font-bold">{apiStatus==='live' ? 'Wind SQLite API' : apiStatus==='loading' ? 'Connecting…' : 'Offline fallback'}</span>
                                 </div>

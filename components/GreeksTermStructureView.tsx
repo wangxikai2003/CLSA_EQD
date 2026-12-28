@@ -20,13 +20,13 @@ const VARIANT_META: {
   short: string;
   color: string;
 }[] = [
-  { id: 'baseline', short: 'Hard · No Shift', color: '#0ea5e9' },
-  { id: 'shift', short: 'Hard · After Shift', color: '#f97316' },
-  { id: 'smooth', short: 'Smooth · No Shift', color: '#16a34a' },
-  { id: 'desk', short: 'Desk (Shift+Smooth)', color: '#7c3aed' },
+  { id: 'baseline', short: 'Hard · No Shift', color: '#333399' },
+  { id: 'shift', short: 'Hard · After Shift', color: '#D20A10' },
+  { id: 'smooth', short: 'Smooth · No Shift', color: '#000066' },
+  { id: 'desk', short: 'Desk (Shift+Smooth)', color: '#1A1A7A' },
 ];
 
-const SLICE_COLORS = ['#7dd3fc', '#22c55e', '#f97316', '#ef4444', '#312e81'];
+const SLICE_COLORS = ['#B3B3D6', '#333399', '#D20A10', '#D20A10', '#1C1C1B'];
 
 interface Props {
   /** Primary / baseline response (backward compatible). */
@@ -372,7 +372,7 @@ const GreeksTermStructureView: React.FC<Props> = ({
                     setEnabledVariants((prev) => ({ ...prev, baseline: e.target.checked }))
                   }
                 />
-                <span style={{ color: '#0ea5e9' }} className="font-bold">
+                <span style={{ color: '#333399' }} className="font-bold">
                   Before Barrier Shift (bps)
                 </span>
               </label>
@@ -385,7 +385,7 @@ const GreeksTermStructureView: React.FC<Props> = ({
                     setEnabledVariants((prev) => ({ ...prev, shift: e.target.checked }))
                   }
                 />
-                <span style={{ color: '#f97316' }} className="font-bold">
+                <span style={{ color: '#D20A10' }} className="font-bold">
                   After Barrier Shift (bps)
                 </span>
               </label>
@@ -405,7 +405,7 @@ const GreeksTermStructureView: React.FC<Props> = ({
                     setEnabledVariants((prev) => ({ ...prev, smooth: e.target.checked }))
                   }
                 />
-                <span style={{ color: '#16a34a' }} className="font-bold">
+                <span style={{ color: '#000066' }} className="font-bold">
                   After Smoothing Spread (%) · No Shift
                 </span>
               </label>
@@ -418,7 +418,7 @@ const GreeksTermStructureView: React.FC<Props> = ({
                     setEnabledVariants((prev) => ({ ...prev, desk: e.target.checked }))
                   }
                 />
-                <span style={{ color: '#7c3aed' }} className="font-bold">
+                <span style={{ color: '#1A1A7A' }} className="font-bold">
                   After Smoothing + After Shift (Desk)
                 </span>
               </label>
@@ -454,13 +454,13 @@ const GreeksTermStructureView: React.FC<Props> = ({
             />
             <Legend wrapperStyle={{ fontSize: 10 }} />
             <ReferenceLine x={1} stroke="#94a3b8" strokeDasharray="2 2" />
-            <ReferenceLine x={kiRaw} stroke="#ef4444" strokeDasharray="4 2" />
+            <ReferenceLine x={kiRaw} stroke="#D20A10" strokeDasharray="4 2" />
             {barrierShiftBps > 0 && (
-              <ReferenceLine x={kiShifted} stroke="#ef4444" strokeDasharray="2 2" strokeOpacity={0.45} />
+              <ReferenceLine x={kiShifted} stroke="#D20A10" strokeDasharray="2 2" strokeOpacity={0.45} />
             )}
-            <ReferenceLine x={koRaw} stroke="#16a34a" strokeDasharray="6 3" />
+            <ReferenceLine x={koRaw} stroke="#000066" strokeDasharray="6 3" />
             {barrierShiftBps > 0 && (
-              <ReferenceLine x={koShifted} stroke="#16a34a" strokeDasharray="2 2" strokeOpacity={0.45} />
+              <ReferenceLine x={koShifted} stroke="#000066" strokeDasharray="2 2" strokeOpacity={0.45} />
             )}
             {lines.map((ln) => (
               <Line

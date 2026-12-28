@@ -37,16 +37,16 @@ const JwParamPanel: React.FC<Props> = ({ base, delta, onChange, compact }) => {
   const dirty = PARAMS.some(p => Math.abs(delta[p.key]) > 1e-12);
 
   return (
-    <div className={`rounded border border-amber-200 bg-amber-50/60 ${compact ? 'p-2' : 'p-3'}`}>
+    <div className={`rounded border border-[#000066]/20 bg-[#FFF100]/30 ${compact ? 'p-2' : 'p-3'}`}>
       <div className="flex items-center justify-between mb-2">
-        <span className="text-[10px] font-bold uppercase text-amber-800 tracking-wide">
+        <span className="text-[10px] font-bold uppercase text-[#000066] tracking-wide">
           JW Params {dirty ? '(shifted)' : ''}
         </span>
         <button
           type="button"
           onClick={reset}
           disabled={!dirty}
-          className="flex items-center gap-0.5 text-[9px] font-bold text-amber-700 disabled:opacity-30 hover:text-amber-900"
+          className="flex items-center gap-0.5 text-[9px] font-bold text-[#000066] disabled:opacity-30 hover:text-[#000066]"
           title="Reset to calibrated"
         >
           <RotateCcw size={10} /> Reset
@@ -59,21 +59,21 @@ const JwParamPanel: React.FC<Props> = ({ base, delta, onChange, compact }) => {
           const shifted = Math.abs(d) > 1e-12;
           return (
             <div key={key} className="flex items-center gap-1">
-              <span className="w-4 text-[10px] font-bold text-amber-900 font-serif shrink-0">{symbol}</span>
+              <span className="w-4 text-[10px] font-bold text-[#000066] font-serif shrink-0">{symbol}</span>
               <button
                 type="button"
                 onClick={() => bump(key, -1)}
-                className="w-5 h-5 flex items-center justify-center rounded border border-amber-300 bg-white text-amber-800 hover:bg-amber-100 shrink-0"
+                className="w-5 h-5 flex items-center justify-center rounded border border-[#000066]/30 bg-white text-[#000066] hover:bg-[#FFF100]/50 shrink-0"
               >
                 <Minus size={10} />
               </button>
               <span className="flex-1 flex items-baseline justify-center gap-1 min-w-0 px-0.5">
-                <span className="text-[9px] font-bold text-amber-800/80 shrink-0">{word}</span>
+                <span className="text-[9px] font-bold text-[#000066]/80 shrink-0">{word}</span>
                 <span className="font-mono text-[10px] font-bold text-[#000066] tabular-nums">
                   {val.toFixed(4)}
                 </span>
                 {shifted && (
-                  <span className="text-[9px] font-semibold text-amber-700 font-mono">
+                  <span className="text-[9px] font-semibold text-[#000066] font-mono">
                     ({d > 0 ? '+' : ''}{d.toFixed(3)})
                   </span>
                 )}
@@ -81,7 +81,7 @@ const JwParamPanel: React.FC<Props> = ({ base, delta, onChange, compact }) => {
               <button
                 type="button"
                 onClick={() => bump(key, 1)}
-                className="w-5 h-5 flex items-center justify-center rounded border border-amber-300 bg-white text-amber-800 hover:bg-amber-100 shrink-0"
+                className="w-5 h-5 flex items-center justify-center rounded border border-[#000066]/30 bg-white text-[#000066] hover:bg-[#FFF100]/50 shrink-0"
               >
                 <Plus size={10} />
               </button>

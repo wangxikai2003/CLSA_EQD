@@ -14,7 +14,7 @@ import {
 } from 'recharts';
 import { fetchMarketMoments, fetchMarketProducts, MarketMomentsResponse, MarketProduct } from '../../services/api_v1';
 
-const COLORS = ['#000066', '#EAB308', '#E20000', '#16a34a', '#7c3aed', '#0891b2', '#ea580c', '#0d9488'];
+const COLORS = ['#000066', '#D20A10', '#333399', '#1C1C1B', '#6666B3', '#1A1A7A', '#B3B3D6', '#000066'];
 const MOMENTS: { key: 'm1' | 'm2' | 'm3' | 'm4'; label: string; hint: string }[] = [
   { key: 'm1', label: '1阶 均值', hint: '滚动对数收益均值 ×252' },
   { key: 'm2', label: '2阶 波动', hint: '滚动标准差 ×√252' },
@@ -185,7 +185,7 @@ const MomentsView: React.FC = () => {
       </div>
 
       {loading && <div className="text-xs text-slate-400 py-8 text-center">Computing rolling moments…</div>}
-      {err && <div className="text-xs text-rose-600 bg-rose-50 border border-rose-100 rounded-lg px-3 py-2">{err}</div>}
+      {err && <div className="text-xs text-[#D20A10] bg-[#D20A10]/10 border border-[#D20A10]/20 rounded-lg px-3 py-2">{err}</div>}
 
       {data && !loading && (
         <>
@@ -207,7 +207,7 @@ const MomentsView: React.FC = () => {
           </div>
 
           {!!data.skipped?.length && (
-            <div className="text-[10px] text-amber-700 bg-amber-50 border border-amber-100 rounded-lg px-3 py-2">
+            <div className="text-[10px] text-[#000066] bg-[#FFF100]/40 border border-[#000066]/20 rounded-lg px-3 py-2">
               样本不足未画出：{data.skipped.map((x) => `${x.id}（${x.reason}）`).join('、')}
             </div>
           )}

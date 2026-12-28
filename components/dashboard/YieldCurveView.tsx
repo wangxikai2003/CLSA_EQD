@@ -7,9 +7,9 @@ import {
 
 const COLORS: Record<string, string> = {
   Current: '#000066',
-  '1W': '#EAB308',
-  '1M': '#E20000',
-  '1Y': '#16a34a',
+  '1W': '#333399',
+  '1M': '#D20A10',
+  '1Y': '#1C1C1B',
 };
 
 type MarketId = 'CN' | 'US';
@@ -124,7 +124,7 @@ const YieldCurveView: React.FC<Props> = ({ asof }) => {
                   onClick={() => setHistOn((prev) => ({ ...prev, [h]: !prev[h] }))}
                   className={`px-2 py-0.5 text-[10px] font-bold rounded border ${
                     histOn[h]
-                      ? 'bg-slate-800 text-white border-slate-800'
+                      ? 'bg-[#000066] text-white border-[#000066]'
                       : 'bg-white text-slate-400 border-slate-200'
                   }`}
                 >
@@ -135,7 +135,7 @@ const YieldCurveView: React.FC<Props> = ({ asof }) => {
           </div>
         </div>
 
-        {err && <div className="text-xs text-red-600 mb-2 break-all">{err}</div>}
+        {err && <div className="text-xs text-[#D20A10] mb-2 break-all">{err}</div>}
         {loading && !data && (
           <div className="h-[320px] flex items-center justify-center text-slate-400 text-sm">加载利率曲线…</div>
         )}
@@ -252,7 +252,7 @@ const YieldCurveView: React.FC<Props> = ({ asof }) => {
                 />
                 <Bar dataKey="bp" name="bp" radius={[3, 3, 0, 0]}>
                   {spreadRows.map((r) => (
-                    <Cell key={r.name} fill={r.bp >= 0 ? '#000066' : '#E20000'} />
+                    <Cell key={r.name} fill={r.bp >= 0 ? '#000066' : '#D20A10'} />
                   ))}
                 </Bar>
               </BarChart>
@@ -262,7 +262,7 @@ const YieldCurveView: React.FC<Props> = ({ asof }) => {
             {spreadRows.map((r) => (
               <div key={r.name} className="bg-slate-50 rounded px-2 py-1 flex justify-between">
                 <span className="text-slate-500">{r.name}</span>
-                <span className={`font-mono font-bold ${r.bp >= 0 ? 'text-[#000066]' : 'text-[#E20000]'}`}>
+                <span className={`font-mono font-bold ${r.bp >= 0 ? 'text-[#000066]' : 'text-[#D20A10]'}`}>
                   {r.bp.toFixed(1)} bp
                 </span>
               </div>

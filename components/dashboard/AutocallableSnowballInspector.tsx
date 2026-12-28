@@ -81,7 +81,7 @@ const AutocallableSnowballInspector: React.FC<{
         </div>
         <div className="p-4 space-y-3 text-[12px]">
           {loading && <div className="text-slate-500">Loading…</div>}
-          {err && <div className="text-rose-600">{err}</div>}
+          {err && <div className="text-[#D20A10]">{err}</div>}
           {!loading && snap && strategyType === 'citic' && (
             <>
               <div className="grid grid-cols-2 gap-2">

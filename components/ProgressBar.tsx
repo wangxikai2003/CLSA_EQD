@@ -41,7 +41,7 @@ const ProgressBar: React.FC<Props> = ({
           <button
             type="button"
             onClick={onCancel}
-            className="text-[10px] flex items-center gap-1 px-2 py-0.5 rounded border border-slate-200 text-slate-600 hover:bg-red-50 hover:text-red-700"
+            className="text-[10px] flex items-center gap-1 px-2 py-0.5 rounded border border-slate-200 text-slate-600 hover:bg-[#D20A10]/10 hover:text-[#D20A10]"
           >
             <X size={12} /> Cancel
           </button>
@@ -74,7 +74,7 @@ const ProgressBar: React.FC<Props> = ({
                 contentStyle={{ fontSize: 10 }}
                 formatter={(v: number, n: string) => [Number(v).toFixed(5), n]}
               />
-              <ReferenceArea y1={history[history.length - 1]?.lo} y2={history[history.length - 1]?.hi} fill="#EAB308" fillOpacity={0.08} />
+              <ReferenceArea y1={history[history.length - 1]?.lo} y2={history[history.length - 1]?.hi} fill="#000066" fillOpacity={0.08} />
               <Line type="monotone" dataKey="price" stroke="#000066" strokeWidth={2} dot={false} name="Running" />
               <Line type="monotone" dataKey="hi" stroke="#94a3b8" strokeDasharray="3 2" dot={false} name="+2σ" />
               <Line type="monotone" dataKey="lo" stroke="#94a3b8" strokeDasharray="3 2" dot={false} name="-2σ" />

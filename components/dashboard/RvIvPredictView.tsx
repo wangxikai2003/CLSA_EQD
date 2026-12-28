@@ -19,9 +19,9 @@ const QuoteCard: React.FC<{ label: string; value: number | null | undefined; hin
   label, value, hint, tone = 'mid',
 }) => {
   const color =
-    tone === 'bid' ? 'text-emerald-700' :
-    tone === 'offer' ? 'text-rose-700' :
-    tone === 'iv' ? 'text-amber-700' :
+    tone === 'bid' ? 'text-[#000066]' :
+    tone === 'offer' ? 'text-[#D20A10]' :
+    tone === 'iv' ? 'text-[#333399]' :
     'text-[#000066]';
   return (
     <div className="bg-white border border-slate-200 rounded-lg px-3 py-2.5 min-w-[110px]">
@@ -144,7 +144,7 @@ const RvIvPredictView: React.FC<Props> = ({ product = 'IO' }) => {
         <div className="text-xs text-slate-400 py-8 text-center">Computing RV / IV predict…</div>
       )}
       {err && (
-        <div className="text-xs text-rose-600 bg-rose-50 border border-rose-100 rounded-lg px-3 py-2">{err}</div>
+        <div className="text-xs text-[#D20A10] bg-[#D20A10]/10 border border-[#D20A10]/20 rounded-lg px-3 py-2">{err}</div>
       )}
 
       {!loading && data && (
@@ -197,7 +197,7 @@ const RvIvPredictView: React.FC<Props> = ({ product = 'IO' }) => {
                       type="monotone"
                       dataKey="offer"
                       stroke="none"
-                      fill="#fecaca"
+                      fill="#F8D6D7"
                       fillOpacity={0.35}
                       name="Offer"
                       connectNulls
@@ -217,10 +217,10 @@ const RvIvPredictView: React.FC<Props> = ({ product = 'IO' }) => {
                   )}
                   <Line type="monotone" dataKey="rv21" name="RV 1M" stroke="#94a3b8" dot={false} strokeWidth={1} connectNulls />
                   <Line type="monotone" dataKey="rv63" name="RV 3M" stroke="#64748b" dot={false} strokeWidth={1.2} connectNulls />
-                  <Line type="monotone" dataKey="rv252" name="RV 1Y" stroke="#0ea5e9" dot={false} strokeWidth={1.5} connectNulls />
+                  <Line type="monotone" dataKey="rv252" name="RV 1Y" stroke="#333399" dot={false} strokeWidth={1.5} connectNulls />
                   <Line type="monotone" dataKey="mid" name="Mid" stroke="#000066" dot={false} strokeWidth={2} connectNulls />
-                  <Line type="monotone" dataKey="bid" name="Bid" stroke="#059669" dot={false} strokeWidth={1.2} strokeDasharray="4 3" connectNulls />
-                  <Line type="monotone" dataKey="offer" name="Offer" stroke="#e11d48" dot={false} strokeWidth={1.2} strokeDasharray="4 3" connectNulls />
+                  <Line type="monotone" dataKey="bid" name="Bid" stroke="#000066" dot={false} strokeWidth={1.2} strokeDasharray="4 3" connectNulls />
+                  <Line type="monotone" dataKey="offer" name="Offer" stroke="#D20A10" dot={false} strokeWidth={1.2} strokeDasharray="4 3" connectNulls />
                 </ComposedChart>
               </ResponsiveContainer>
             </div>

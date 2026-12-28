@@ -42,7 +42,7 @@ function heat(v: number, maxAbs: number): string {
     return `rgb(${Math.round(255 - t * 255)},${Math.round(255 - t * 255)},${Math.round(255 - t * (255 - 102))})`;
   }
   const t = -x;
-  return `rgb(${Math.round(255 - t * (255 - 220))},${Math.round(255 - t * 255)},${Math.round(255 - t * 255)})`;
+  return `rgb(${Math.round(255 - t * (255 - 210))},${Math.round(255 - t * (255 - 10))},${Math.round(255 - t * (255 - 16))})`;
 }
 
 interface Props {
@@ -151,7 +151,7 @@ const DollarGammaView: React.FC<Props> = ({ product = 'IO', tradeDate }) => {
               type="button"
               onClick={() => setSide(s)}
               className={`px-2 py-1 font-bold rounded border ${
-                side === s ? 'bg-[#EAB308] text-[#000066] border-[#EAB308]' : 'bg-white text-slate-500 border-slate-200'
+                side === s ? 'bg-[#000066] text-white border-[#000066]' : 'bg-white text-slate-500 border-slate-200'
               }`}
             >
               {s === 'net' ? 'Net' : s === 'call' ? 'Call' : 'Put'}
@@ -194,7 +194,7 @@ const DollarGammaView: React.FC<Props> = ({ product = 'IO', tradeDate }) => {
           : ''}
         {data ? ` 用了 ${data.n_used} 张，缺 IV ${data.n_skipped_no_iv}，缺 OI ${data.n_skipped_no_oi}。` : ''}
       </p>
-      {err && <div className="text-xs text-red-600">{err}</div>}
+      {err && <div className="text-xs text-[#D20A10]">{err}</div>}
       <div className="h-56">
         <ResponsiveContainer width="100%" height="100%">
           <BarChart data={bars} margin={{ top: 8, right: 8, left: 8, bottom: 0 }}>
@@ -210,14 +210,14 @@ const DollarGammaView: React.FC<Props> = ({ product = 'IO', tradeDate }) => {
                 {netShowLegs && <Legend wrapperStyle={{ fontSize: 10 }} />}
                 {netShowLegs && (
                   <>
-                    <Bar dataKey="call" name="Call" fill="#3b82f6" fillOpacity={0.35} />
-                    <Bar dataKey="put" name="Put" fill="#ef4444" fillOpacity={0.35} />
+                    <Bar dataKey="call" name="Call" fill="#000066" fillOpacity={0.35} />
+                    <Bar dataKey="put" name="Put" fill="#D20A10" fillOpacity={0.35} />
                   </>
                 )}
                 <Bar dataKey="net" name="Net" fill="#000066" fillOpacity={0.92} />
               </>
             ) : (
-              <Bar dataKey="value" fill={side === 'call' ? '#3b82f6' : '#ef4444'} />
+              <Bar dataKey="value" fill={side === 'call' ? '#000066' : '#D20A10'} />
             )}
           </BarChart>
         </ResponsiveContainer>
