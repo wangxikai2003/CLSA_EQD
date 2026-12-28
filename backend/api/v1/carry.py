@@ -117,3 +117,161 @@ def carry_panel(
             "spread_series": [],
             "kpis": {},
         }
+
+
+def _pending(asset: str, as_of: str, reason: str) -> dict:
+    return {
+        "asset": asset,
+        "as_of_date": as_of,
+        "status": "pending",
+        "reason": reason,
+    }
+
+
+@router.get("/overview")
+def carry_overview(
+    asset: str = Query(...),
+    as_of_date: str = Query(...),
+    start_date: str = Query(...),
+    end_date: str = Query(...),
+    carry_mode: str = Query("consecutive", pattern="^(vs_anchor|consecutive)$"),
+    anchor: str = Query("F1"),
+    unit: str = Query("ann", pattern="^(ann|basis)$"),
+    lookback: int = Query(63, ge=1, le=504),
+    assets: str = Query("", description="Optional comma-separated ranking universe"),
+):
+    from engine.carry_research import build_overview
+
+    ids = [a.strip().upper() for a in assets.split(",") if a.strip()]
+    try:
+        return build_overview(
+            asset.strip().upper(),
+            as_of_date,
+            start_date,
+            end_date,
+            carry_mode=carry_mode,
+            anchor=anchor,
+            unit=unit,
+            lookback=lookback,
+            assets=ids or None,
+        )
+    except KeyError:
+        raise HTTPException(404, f"Unknown asset {asset}")
+    except FileNotFoundError as e:
+        return _pending(asset.strip().upper(), as_of_date, str(e))
+
+
+@router.get("/roll-yield")
+def carry_roll_yield(
+    asset: str = Query(...),
+    as_of_date: str = Query(...),
+    start_date: str = Query(...),
+    end_date: str = Query(...),
+    roll_dte: int = Query(5, ge=0, le=60),
+    horizon: str = Query("1M"),
+    unit: str = Query("ann", pattern="^(ann|basis)$"),
+):
+    from engine.carry_research import build_roll_yield
+
+    try:
+        return build_roll_yield(
+            asset.strip().upper(),
+            as_of_date,
+            start_date,
+            end_date,
+            roll_dte=roll_dte,
+            horizon=horizon,
+            unit=unit,
+        )
+    except KeyError:
+        raise HTTPException(404, f"Unknown asset {asset}")
+    except FileNotFoundError as e:
+        return _pending(asset.strip().upper(), as_of_date, str(e))
+
+
+@router.get("/calendar-spread")
+def carry_calendar_spread(
+    asset: str = Query(...),
+    as_of_date: str = Query(...),
+    start_date: str = Query(...),
+    end_date: str = Query(...),
+    near: str = Query(""),
+    far: str = Query(""),
+    direction: str = Query("long_near_short_far", pattern="^(long_near_short_far|short_near_long_far)$"),
+    qty_near: float = Query(1.0),
+    qty_far: float = Query(1.0),
+    horizon_days: int = Query(21, ge=1, le=252),
+):
+    from engine.carry_research import build_calendar_spread
+
+    try:
+        return build_calendar_spread(
+            asset.strip().upper(),
+            as_of_date,
+            start_date,
+            end_date,
+            near=near or None,
+            far=far or None,
+            direction=direction,
+            qty_near=qty_near,
+            qty_far=qty_far,
+            horizon_days=horizon_days,
+        )
+    except KeyError:
+        raise HTTPException(404, f"Unknown asset {asset}")
+    except FileNotFoundError as e:
+        return _pending(asset.strip().upper(), as_of_date, str(e))
+
+
+@router.get("/momentum")
+def carry_momentum(
+    asset: str = Query(...),
+    as_of_date: str = Query(...),
+    start_date: str = Query(...),
+    end_date: str = Query(...),
+    near: str = Query(""),
+    far: str = Query(""),
+    lookback: int = Query(63, ge=1, le=504),
+    unit: str = Query("ann", pattern="^(ann|basis)$"),
+):
+    from engine.carry_research import build_momentum
+
+    try:
+        return build_momentum(
+            asset.strip().upper(),
+            as_of_date,
+            start_date,
+            end_date,
+            near=near or None,
+            far=far or None,
+            lookback=lookback,
+            unit=unit,
+        )
+    except KeyError:
+        raise HTTPException(404, f"Unknown asset {asset}")
+    except FileNotFoundError as e:
+        return _pending(asset.strip().upper(), as_of_date, str(e))
+
+
+@router.get("/research-curve")
+def carry_research_curve(
+    asset: str = Query(...),
+    as_of_date: str = Query(...),
+    carry_mode: str = Query("consecutive", pattern="^(vs_anchor|consecutive)$"),
+    anchor: str = Query("F1"),
+    unit: str = Query("ann", pattern="^(ann|basis)$"),
+):
+    from engine.carry_research import curve_snapshot
+
+    try:
+        return curve_snapshot(
+            asset.strip().upper(),
+            as_of_date,
+            carry_mode=carry_mode,
+            anchor=anchor,
+            unit=unit,
+        )
+    except KeyError:
+        raise HTTPException(404, f"Unknown asset {asset}")
+    except FileNotFoundError as e:
+        return _pending(asset.strip().upper(), as_of_date, str(e))

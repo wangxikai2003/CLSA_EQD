@@ -93,8 +93,32 @@ def load_panel(force: bool = False) -> pd.DataFrame:
         for c in ("open", "close", "adj_open", "adj_close"):
             if c in df.columns:
                 df[c] = pd.to_numeric(df[c], errors="coerce")
+        df = _append_commodity_prices(df, force=force)
         _panel = df
         return _panel
+
+
+def _append_commodity_prices(df: pd.DataFrame, force: bool = False) -> pd.DataFrame:
+    """Add front-month commodity closes. Equity/FX rows in the CMDS panel stay unchanged."""
+    try:
+        from engine.commodity_corr_prices import clear_commodity_cache, commodity_price_panel
+
+        if force:
+            clear_commodity_cache()
+        cmd = commodity_price_panel()
+    except Exception:
+        return df
+    if cmd is None or cmd.empty:
+        return df
+    have = set(df["symbol"].astype(str))
+    cmd = cmd[~cmd["symbol"].astype(str).isin(have)]
+    if cmd.empty:
+        return df
+    for c in df.columns:
+        if c not in cmd.columns:
+            cmd[c] = pd.NA
+    cmd = cmd.reindex(columns=list(df.columns))
+    return pd.concat([df, cmd], ignore_index=True)
 
 
 def load_timeseries(force: bool = False) -> pd.DataFrame | None:

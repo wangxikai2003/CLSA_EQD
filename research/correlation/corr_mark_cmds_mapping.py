@@ -124,6 +124,21 @@ INDEX_SUBREGION = {
     "CSI1000": "CH",
     "SH000905": "CH",
     "SSE50": "CH",
+    # Commodity futures. Bare "AU" is SHFE gold, not the AU equity suffix.
+    "CU": "CH",
+    "AU": "CH",
+    "AG": "CH",
+    "RU": "CH",
+    "SC": "CH",
+    "M": "CH",
+    "I": "CH",
+    "C": "CH",
+    "SR": "CH",
+    "CF": "CH",
+    "MA": "CH",
+    "TA": "CH",
+    "GC": "US",
+    "CL": "US",
 }
 
 

@@ -84,6 +84,32 @@ PRESETS: dict[str, list[str]] = {
         "USD/KRW",
         "AUD/USD",
     ],
+    "Commodities": [
+        "CU",
+        "AU",
+        "AG",
+        "SC",
+        "I",
+        "M",
+        "GC",
+        "CL",
+        "RU",
+        "TA",
+        "MA",
+        "SR",
+        "CF",
+        "C",
+    ],
+    "Metals & Crude": [
+        "AU",
+        "AG",
+        "CU",
+        "GC",
+        "SC",
+        "CL",
+        "SPX",
+        "SHSZ300",
+    ],
 }
 
 ROLLING_WINDOWS = [21, 63, 126, 252]
@@ -96,9 +122,44 @@ def _universe_path() -> Path:
     raise FileNotFoundError("corr_mark_universe.csv not found")
 
 
+def _commodity_targets() -> list[dict[str, Any]]:
+    try:
+        from engine.commodity_corr_prices import available_commodities
+    except Exception:
+        return []
+    out: list[dict[str, Any]] = []
+    for spec in available_commodities():
+        out.append(
+            {
+                "symbol": spec["symbol"],
+                "name": spec["name"],
+                "type": "CMD",
+                "market": spec["market"],
+                "asset_class": "COMMODITY",
+                "instrument": "FUTURE",
+                "kind": "FUTURE",
+                "subregion": spec["subregion"],
+                "currency": spec["currency"],
+                "sec_id": "",
+                "bb_ticker": spec["symbol"],
+                "capabilities": ["pairwise_corr", "corr_matrix", "corr_spread"],
+            }
+        )
+    return out
+
+
 def _subregion(calypso: str, typ: str) -> str:
     if typ == "FX" or "/" in calypso:
         return "FX"
+    if typ in ("CMD", "COMMODITY"):
+        try:
+            from engine.commodity_corr_prices import COMMODITY_BY_SYMBOL
+
+            spec = COMMODITY_BY_SYMBOL.get(calypso)
+            if spec:
+                return spec["subregion"]
+        except Exception:
+            pass
     if "." in calypso:
         return calypso.rsplit(".", 1)[1]
     idx_map = {
@@ -151,7 +212,7 @@ def _classify(typ: str, calypso: str) -> tuple[str, str]:
     if typ == "BASKET":
         return "EQUITY", "BASKET"
     if typ == "CMD" or typ == "COMMODITY":
-        return "COMMODITY", "SINGLE_STOCK"
+        return "COMMODITY", "FUTURE"
     if typ == "IDX" or ("." not in calypso and "/" not in calypso):
         return "EQUITY", "INDEX"
     # listed equities / ETFs with exchange suffix
@@ -200,8 +261,8 @@ def load_registry() -> dict[str, Any]:
                 }
             )
 
-    # tree: AssetClass → Market → Instrument → targets
-    tree: dict[str, Any] = {ac: {} for ac in ASSET_CLASSES}
+    targets.extend(_commodity_targets())
+    tree = {ac: {} for ac in ASSET_CLASSES}
     for t in targets:
         ac = t["asset_class"]
         m = t["market"]

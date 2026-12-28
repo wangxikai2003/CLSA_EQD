@@ -7,6 +7,8 @@ import { fetchSynthTenors, SynthTenorsResponse } from '../../services/api_v1';
 import { SplitSquareHorizontal } from 'lucide-react';
 import VolSpreadPanel from './VolSpreadPanel';
 import CorrelationSpreadPanel from './CorrelationSpreadPanel';
+import CascadeSelect from '../common/CascadeSelect';
+import { synthProductsToCascade } from '../../utils/marketCascade';
 
 const COLORS = ['#000066', '#D20A10', '#333399', '#1C1C1B', '#6666B3', '#1A1A7A'];
 const FUT_TENORS = ['3M', '6M', '9M', '18M'] as const;
@@ -144,25 +146,17 @@ const LegPickers: React.FC<{
   const meta = products.find((p) => p.product === leg.product);
   const kinds: LegKind[] = [...FUT_TENORS, ...(meta?.has_spot ? (['SPOT'] as LegKind[]) : [])];
   return (
-    <div className="flex flex-wrap items-center gap-2">
-      <span className="text-[10px] font-bold text-slate-400 uppercase w-14">{label}</span>
-      <select
-        className={selectClass}
+    <div className="flex flex-wrap items-end gap-2">
+      <span className="text-[10px] font-bold text-slate-400 uppercase w-14 pb-2">{label}</span>
+      <CascadeSelect
+        items={synthProductsToCascade(products)}
         value={leg.product}
-        onChange={(e) => {
-          const p = e.target.value;
-          const m = products.find((x) => x.product === p);
-          const kind = leg.kind === 'SPOT' && !m?.has_spot ? '3M' : leg.kind;
-          onChange({ product: p, kind });
+        onChange={(product) => {
+          const meta = products.find((item) => item.product === product);
+          const kind = leg.kind === 'SPOT' && !meta?.has_spot ? '3M' : leg.kind;
+          onChange({ product, kind });
         }}
-      >
-        {products.map((p) => (
-          <option key={p.product} value={p.product}>
-            {p.product} · {p.bbg ?? p.wind_root ?? p.product} · {p.name}
-            {p.asset_class === 'commodity' ? ' ·CMD' : ''}
-          </option>
-        ))}
-      </select>
+      />
       <select
         className={selectClass}
         value={leg.kind}

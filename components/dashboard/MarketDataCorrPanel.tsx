@@ -165,7 +165,7 @@ const MarketDataCorrPanel: React.FC = () => {
 
   const applyPreset = (id: string) => {
     const p = uni?.presets.find((x) => x.id === id || x.label === id);
-    if (p?.symbols?.length) setMatrixSyms(p.symbols.slice(0, 12));
+    if (p?.symbols?.length) setMatrixSyms(p.symbols.slice(0, 16));
   };
 
   const busy = view === 'realized' && (loading || matrixLoading);
@@ -218,6 +218,11 @@ const MarketDataCorrPanel: React.FC = () => {
                 <ArrowLeftRight size={14} />
               </button>
               <AssetUniverseSelector label="Leg 2" value={sym2} onChange={setSym2} requiredCapability="pairwise_corr" />
+            </div>
+            <p className="text-[10px] text-slate-400 mb-3">
+              Commodity legs use front-month futures closes.
+            </p>
+            <div className="flex flex-wrap gap-3 items-end mb-3">
               <div className="flex flex-col gap-1">
                 <span className="text-[10px] font-bold text-slate-500 uppercase">
                   Window <span className="font-normal normal-case text-slate-400">(multi)</span>

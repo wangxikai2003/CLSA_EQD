@@ -38,7 +38,9 @@ MIN_DELTA_T = 1.0 / DAY_COUNT
 DEFAULT_MIN_DTE = 5
 DEFAULT_MOM_LOOKBACK = 63
 _YYMM_RE = re.compile(r"^\d{4}$")
-_CONT_RE = re.compile(r"(?i)(?:c\d+|v\d+|continuous)")
+# Chinese listed codes end with YYMM. Overseas listed codes use a month letter.
+_CN_LISTED_RE = re.compile(r"(?i)^[A-Z]{1,3}\d{4}$")
+_OS_LISTED_RE = re.compile(r"(?i)^(?:ES|NQ|CL|GC|HG)[FGHJKMNQUVXZ]\d{2}$")
 
 
 def third_friday(ym: str) -> pd.Timestamp:
@@ -86,6 +88,8 @@ CARRY_INSTRUMENTS: Dict[str, InstrumentSpec] = {
     "GC": InstrumentSpec("GC", "gold", "COMEX Gold", "GC", "month_end", "available", ("overseas_vol.sqlite", "commodity_vol_gc.sqlite")),
     "CU": InstrumentSpec("CU", "copper", "SHFE Copper", "CU", "month_end", "available", ("commodity_vol_cu.sqlite", "commodity_fut.sqlite")),
     "HG": InstrumentSpec("HG", "copper", "COMEX Copper", "HG", "month_end", "pending", (), "No HG futures_eod locally"),
+    "SC": InstrumentSpec("SC", "energy", "INE Crude", "SC", "month_end", "available", ("commodity_vol_sc.sqlite", "commodity_fut.sqlite")),
+    "CL": InstrumentSpec("CL", "energy", "NYMEX WTI", "CL", "month_end", "available", ("overseas_vol.sqlite", "commodity_vol_cl.sqlite")),
 }
 
 ASSET_CLASS_LABELS = {
@@ -94,7 +98,23 @@ ASSET_CLASS_LABELS = {
     "us_equities": "US Equities",
     "gold": "Gold",
     "copper": "Copper",
+    "energy": "Energy",
 }
+
+# Code constants used by other engines. Not a contract-spec table.
+CONTRACT_MULTIPLIERS = {
+    "IF": 300.0,
+    "IH": 300.0,
+    "IM": 200.0,
+    "AU": 1000.0,
+    "CU": 5.0,
+    "SC": 1000.0,
+    "GC": 100.0,
+    "CL": 1000.0,
+    "ES": 50.0,
+}
+
+_LISTED_CACHE: Dict[Tuple[str, str, float], Tuple[pd.DataFrame, Path]] = {}
 
 
 def _resolve_named(name: str) -> Optional[Path]:
@@ -128,11 +148,11 @@ def _is_listed_row(wind_code: str, contract_ym: str) -> bool:
         return False
     code = str(wind_code or "")
     base = code.split(".")[0]
-    if _CONT_RE.search(base):
-        return False
-    if re.search(r"(?i)[A-Za-z]{1,3}[cv]\d+$", base):
-        return False
-    return True
+    if _CN_LISTED_RE.match(base):
+        return base[-4:] == ym
+    if _OS_LISTED_RE.match(base):
+        return True
+    return False
 
 
 def load_listed_futures(instrument_id: str) -> Tuple[pd.DataFrame, Path]:
@@ -144,6 +164,11 @@ def load_listed_futures(instrument_id: str) -> Tuple[pd.DataFrame, Path]:
     db = resolve_instrument_db(spec)
     if db is None:
         raise FileNotFoundError(f"No sqlite for {spec.id}: {spec.db_priority}")
+
+    cache_key = (spec.id, str(db), float(db.stat().st_mtime))
+    cached = _LISTED_CACHE.get(cache_key)
+    if cached is not None:
+        return cached[0].copy(), cached[1]
 
     con = sqlite3.connect(f"file:{db}?mode=ro", uri=True)
     try:
@@ -174,13 +199,49 @@ def load_listed_futures(instrument_id: str) -> Tuple[pd.DataFrame, Path]:
     exp_fn = _expiry_fn(spec.expiry)
     df["expiry"] = df["contract_ym"].map(lambda ym: exp_fn(ym).strftime("%Y-%m-%d"))
     df = df[df["close"].astype(float) > 0]
-    return df.reset_index(drop=True), db
+    out = df.reset_index(drop=True)
+    _LISTED_CACHE[cache_key] = (out, db)
+    return out.copy(), db
 
 
 def _latest_date(df: pd.DataFrame) -> Optional[str]:
     if df.empty:
         return None
     return str(df["trade_date"].max())
+
+
+def _universe_stats(spec: InstrumentSpec) -> Dict[str, Any]:
+    db = resolve_instrument_db(spec)
+    if db is None:
+        raise FileNotFoundError(f"No sqlite for {spec.id}: {spec.db_priority}")
+    con = sqlite3.connect(f"file:{db}?mode=ro", uri=True)
+    try:
+        rows = con.execute(
+            """
+            SELECT trade_date, wind_code, contract_ym
+              FROM futures_eod
+             WHERE product=? AND close IS NOT NULL AND close > 0
+            """,
+            (spec.db_product,),
+        ).fetchall()
+    finally:
+        con.close()
+    listed = [
+        (str(td)[:10], str(code))
+        for td, code, ym in rows
+        if _is_listed_row(str(code), str(ym or "")[:4])
+    ]
+    if not listed:
+        raise FileNotFoundError(f"No listed YYMM contracts for {spec.id} in {db.name}")
+    dates = [d for d, _ in listed]
+    latest = max(dates)
+    n_latest = len({code for d, code in listed if d == latest})
+    return {
+        "source_db": db.name,
+        "latest_date": latest,
+        "date_start": min(dates),
+        "n_contracts_latest": n_latest,
+    }
 
 
 def universe_payload() -> Dict[str, Any]:
@@ -199,16 +260,13 @@ def universe_payload() -> Dict[str, Any]:
             "date_start": None,
             "n_contracts_latest": None,
             "db_priority": list(spec.db_priority),
+            "multiplier": CONTRACT_MULTIPLIERS.get(spec.id),
+            "multiplier_source": "code_constant" if spec.id in CONTRACT_MULTIPLIERS else None,
+            "expiry_estimated": True,
         }
         if spec.status == "available":
             try:
-                df, db = load_listed_futures(spec.id)
-                entry["source_db"] = db.name
-                entry["latest_date"] = _latest_date(df)
-                entry["date_start"] = str(df["trade_date"].min())
-                last = entry["latest_date"]
-                if last:
-                    entry["n_contracts_latest"] = int((df["trade_date"] == last).sum())
+                entry.update(_universe_stats(spec))
             except Exception as e:
                 entry["status"] = "unavailable"
                 entry["reason"] = str(e)
@@ -308,11 +366,15 @@ def _implied_on_day(
             "F_ref": None,
             "ref_contract": None,
             "delta_t": None,
+            "dte": int(row["cal_dte"]) if "cal_dte" in row and pd.notna(row["cal_dte"]) else None,
+            "expiry_estimated": True,
             "implied_carry": None,
+            "price_basis": None,
             "realised_carry": None,
+            "fixed_pair_relative_return": None,
             "spread": None,
             "mom_3m": None,
-            "flags": list(flags),
+            "flags": list(flags) + ["expiry_estimated"],
             "incomplete_forward": False,
         }
         if ref_i is None:
@@ -330,6 +392,7 @@ def _implied_on_day(
         point["ref_contract"] = str(ref["wind_code"])
         point["delta_t"] = float(dt)
         point["implied_carry"] = annualized_implied(f_ref, f, dt, unit=unit)
+        point["price_basis"] = annualized_implied(f_ref, f, dt, unit="basis")
         points.append(point)
     return points
 
@@ -452,6 +515,7 @@ def attach_realised_and_spread(
             horizon=horizon, ref_expiry=str(ref["expiry"]), tgt_expiry=str(tgt["expiry"]), unit=unit,
         )
         q["realised_carry"] = rc
+        q["fixed_pair_relative_return"] = rc
         q["incomplete_forward"] = bool(incomplete)
         if incomplete:
             q["flags"] = list(set(list(q.get("flags") or []) + ["incomplete_forward"]))
