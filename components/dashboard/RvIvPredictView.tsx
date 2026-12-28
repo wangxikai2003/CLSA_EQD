@@ -3,11 +3,10 @@ import {
   Line, XAxis, YAxis, CartesianGrid, Tooltip, Legend, ResponsiveContainer,
   Area, ComposedChart,
 } from 'recharts';
-import { ProductCode } from '../../services/api';
 import { fetchRvIvPredict, RvIvPredictResponse } from '../../services/api_v1';
 
 interface Props {
-  product?: ProductCode;
+  product?: string;
 }
 
 type Mode = 'rv' | 'bench';
@@ -36,7 +35,7 @@ const QuoteCard: React.FC<{ label: string; value: number | null | undefined; hin
 const RvIvPredictView: React.FC<Props> = ({ product = 'IO' }) => {
   const [mode, setMode] = useState<Mode>('rv');
   const [source, setSource] = useState<Source>('futures');
-  const [benchmark, setBenchmark] = useState<ProductCode>('IO');
+  const [benchmark, setBenchmark] = useState('IO');
   const [data, setData] = useState<RvIvPredictResponse | null>(null);
   const [err, setErr] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
@@ -130,10 +129,10 @@ const RvIvPredictView: React.FC<Props> = ({ product = 'IO' }) => {
           {mode === 'bench' && (
             <select
               value={benchmark}
-              onChange={(e) => setBenchmark(e.target.value as ProductCode)}
+              onChange={(e) => setBenchmark(e.target.value)}
               className="px-2 py-1.5 text-xs font-bold border border-slate-200 rounded-md bg-slate-50 text-[#000066]"
             >
-              {(['IO', 'HO', 'MO'] as ProductCode[]).map((p) => (
+              {['IO', 'HO', 'MO', 'ES', 'AU', 'GC', 'SC', 'CL'].map((p) => (
                 <option key={p} value={p}>Bench {p}</option>
               ))}
             </select>

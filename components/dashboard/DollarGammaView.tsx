@@ -12,7 +12,7 @@ import {
 import { DollarGammaResponse, fetchDollarGamma } from '../../services/api_v1';
 
 type Side = 'net' | 'call' | 'put';
-type DgProduct = 'HO' | 'IO' | 'MO' | 'AU' | 'CU';
+type DgProduct = 'HO' | 'IO' | 'MO' | 'AU' | 'CU' | 'SC' | 'GC' | 'CL' | 'ES';
 
 const PRODUCT_TABS: { id: DgProduct; label: string }[] = [
   { id: 'HO', label: 'HO' },
@@ -20,6 +20,10 @@ const PRODUCT_TABS: { id: DgProduct; label: string }[] = [
   { id: 'MO', label: 'MO' },
   { id: 'AU', label: 'AU 金' },
   { id: 'CU', label: 'CU 铜' },
+  { id: 'SC', label: 'SC 油' },
+  { id: 'GC', label: 'GC' },
+  { id: 'CL', label: 'CL' },
+  { id: 'ES', label: 'ES' },
 ];
 
 const fmt = (v: number) => {
@@ -47,7 +51,7 @@ interface Props {
 }
 
 const DollarGammaView: React.FC<Props> = ({ product = 'IO', tradeDate }) => {
-  const initial = (['HO', 'IO', 'MO', 'AU', 'CU'].includes(product) ? product : 'IO') as DgProduct;
+  const initial = (PRODUCT_TABS.some((p) => p.id === product) ? product : 'IO') as DgProduct;
   const [prod, setProd] = useState<DgProduct>(initial);
   const [data, setData] = useState<DollarGammaResponse | null>(null);
   const [err, setErr] = useState<string | null>(null);
@@ -57,7 +61,7 @@ const DollarGammaView: React.FC<Props> = ({ product = 'IO', tradeDate }) => {
   const [expiry, setExpiry] = useState<string>('all');
 
   useEffect(() => {
-    if (['HO', 'IO', 'MO', 'AU', 'CU'].includes(product)) setProd(product as DgProduct);
+    if (PRODUCT_TABS.some((p) => p.id === product)) setProd(product as DgProduct);
   }, [product]);
 
   useEffect(() => {

@@ -14,6 +14,8 @@ EXTRACTS = [
     ("CU", ROOT / "data" / "commodity_vol_cu.sqlite"),
     ("SC", ROOT / "data" / "commodity_vol_sc.sqlite"),
     ("GC", ROOT / "data" / "commodity_vol_gc.sqlite"),
+    ("CL", ROOT / "data" / "commodity_vol_cl.sqlite"),
+    ("ES", ROOT / "data" / "commodity_vol_es.sqlite"),
 ]
 
 
@@ -35,7 +37,7 @@ def main() -> None:
         records.extend(
             b.process_universe(
                 con,
-                [{"public": prod, "db": prod, "asset_class": "commodity"}],
+                [{"public": prod, "db": prod, "asset_class": "equity" if prod == "ES" else "commodity"}],
             )
         )
         con.close()

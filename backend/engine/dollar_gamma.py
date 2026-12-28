@@ -1,4 +1,4 @@
-"""Dollar gamma (GEX sign) for CFFEX index + SHFE AU/CU options."""
+"""Dollar gamma (GEX sign) for CFFEX index, SHFE/INE and overseas listed options."""
 from __future__ import annotations
 
 import math
@@ -15,6 +15,10 @@ PRODUCT_META: dict[str, dict[str, Any]] = {
     "MO": {"multiplier": 100.0, "family": "cffex", "label": "中证1000"},
     "AU": {"multiplier": 1000.0, "family": "commodity", "label": "沪金"},
     "CU": {"multiplier": 5.0, "family": "commodity", "label": "沪铜"},
+    "SC": {"multiplier": 1000.0, "family": "commodity", "label": "原油"},
+    "GC": {"multiplier": 100.0, "family": "overseas", "label": "COMEX金"},
+    "CL": {"multiplier": 1000.0, "family": "overseas", "label": "NYMEX原油"},
+    "ES": {"multiplier": 50.0, "family": "overseas", "label": "标普期货"},
 }
 PRODUCTS = tuple(PRODUCT_META.keys())
 
@@ -158,10 +162,14 @@ def aggregate_rows(rows: list[dict[str, Any]], *, multiplier: float) -> dict[str
 
 def _resolve_vol_db(product: str) -> Path:
     from data_paths import cffex_vol, commodity_vol_for, resolve
+    from engine.market_catalog import resolve_vol_db
 
     meta = PRODUCT_META[product]
     if meta["family"] == "cffex":
         return cffex_vol()
+    catalog_path = resolve_vol_db(product)
+    if catalog_path is not None:
+        return catalog_path
     name = f"commodity_vol_{product.lower()}.sqlite"
     path = resolve(name)
     if path is not None:

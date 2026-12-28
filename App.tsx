@@ -7,20 +7,19 @@ import ExoticWorkbench from './components/ExoticWorkbench/ExoticWorkbench';
 import VolatilitySurfaceChart from './components/VolatilitySurface';
 import BoosterResearch from './components/BoosterResearch';
 import DashboardLayout from './components/dashboard/DashboardLayout';
-import SpreadView from './components/dashboard/SpreadView';
 import CarryView from './components/dashboard/CarryView';
 import QisView from './components/dashboard/QisView';
 import EventDrivenStudyView from './components/dashboard/EventDrivenStudyView';
-import { PayoffChart, GreeksChart } from './components/Charts';
+import { PayoffChart, GreeksChart, GreekOverlaySeries } from './components/Charts';
 import StrikeAxisToggle from './components/StrikeAxisToggle';
-import { generateAnalysisData, calculateStrategyGreeks, calculateProbabilities } from './services/pricingEngine';
+import { generateAnalysisData, calculateStrategyGreeks, calculateProbabilities, attachVanillaGreekScenarios, GREEK_TIME_SCENARIOS, GREEK_VOL_SCENARIOS } from './services/pricingEngine';
 import { fitVolSurface, fitJwSviSurface, RAW_VOL_DATA, applyJwDeltas, ZERO_JW_DELTA } from './services/volatilityService';
 import { fetchSurface, fetchProducts, fetchDates, ProductCode, SurfaceResponse, ProductInfo, JwParams, SurfaceSide } from './services/api';
 import JwParamPanel from './components/JwParamPanel';
 import { StrikeAxisMode } from './utils/strikeAxis';
 import QuantCopilotDrawer from './components/agent/QuantCopilotDrawer';
 import { replaceAgentContext, setAgentContext, setCopilotDrawerOpen } from './store/agentContextStore';
-import { Activity, BarChart2, TrendingUp, Settings, Zap, ChevronDown, Anchor, Shield, TrendingDown, ZoomIn, Maximize2, MoveHorizontal, MoveVertical, Layers, Grid, BarChart3, Microscope, Split, RefreshCw, Calculator, Copy, Link2, Database, Globe, Server, LineChart, SplitSquareHorizontal, ArrowLeftRight, CalendarClock, Sparkles } from 'lucide-react';
+import { Activity, BarChart2, TrendingUp, Settings, Zap, ChevronDown, Anchor, Shield, TrendingDown, ZoomIn, Maximize2, MoveHorizontal, MoveVertical, Layers, Grid, BarChart3, Microscope, Split, RefreshCw, Calculator, Copy, Link2, Database, Globe, Server, LineChart, ArrowLeftRight, CalendarClock, Sparkles } from 'lucide-react';
 
 // Tabs Enum
 enum ActiveTab {
@@ -29,7 +28,6 @@ enum ActiveTab {
     RESEARCH = 'Booster',
     VOL_SURFACE = 'Vol Surface',
     MARKET = 'Market Data',
-    SPREAD = 'Spread',
     CARRY = 'Carry',
     QIS = 'QIS',
     EVENT_DRIVEN = 'Event',
@@ -86,9 +84,7 @@ const App: React.FC = () => {
         ? 'exotic_pricer'
         : activeTab === ActiveTab.VOL_SURFACE
           ? 'vol_surface'
-          : activeTab === ActiveTab.SPREAD
-            ? 'vol_spread'
-            : activeTab === ActiveTab.CARRY
+          : activeTab === ActiveTab.CARRY
               ? 'general'
               : activeTab === ActiveTab.EVENT_DRIVEN
               ? 'event_driven'
@@ -205,6 +201,36 @@ const App: React.FC = () => {
   const [chartRangeY, setChartRangeY] = useState<number>(1.1);  
   const [showDecomposition, setShowDecomposition] = useState<boolean>(false);
   const [vanillaXAxisMode, setVanillaXAxisMode] = useState<StrikeAxisMode>('sticky_delta');
+  const [showTimeSlices, setShowTimeSlices] = useState<boolean>(true);
+  const [showVolBumps, setShowVolBumps] = useState<boolean>(true);
+
+  const TIME_OVERLAY_COLORS = ['#64748b', '#475569', '#334155', '#0f172a'];
+  const VOL_OVERLAY_COLORS = ['#f59e0b', '#ea580c', '#dc2626'];
+
+  const greekOverlays = (dataKey: string): GreekOverlaySeries[] | undefined => {
+    if (showDecomposition) return undefined;
+    const series: GreekOverlaySeries[] = [];
+    if (showTimeSlices) {
+      GREEK_TIME_SCENARIOS.forEach((sc, idx) => {
+        series.push({
+          dataKey: `${dataKey}_${sc.key}`,
+          color: TIME_OVERLAY_COLORS[idx % TIME_OVERLAY_COLORS.length],
+          name: sc.label,
+          dash: '4 2',
+        });
+      });
+    }
+    if (showVolBumps) {
+      GREEK_VOL_SCENARIOS.forEach((sc, idx) => {
+        series.push({
+          dataKey: `${dataKey}_${sc.key}`,
+          color: VOL_OVERLAY_COLORS[idx % VOL_OVERLAY_COLORS.length],
+          name: sc.label,
+        });
+      });
+    }
+    return series.length ? series : undefined;
+  };
 
   // Strategy State (Tab 1)
   const [legs, setLegs] = useState<OptionLeg[]>([]);
@@ -312,6 +338,7 @@ const App: React.FC = () => {
                     merged[`theta_${leg.id}`] = legPoint.theta;
                     merged[`vanna_${leg.id}`] = legPoint.vanna;
                     merged[`volga_${leg.id}`] = legPoint.volga;
+                    merged[`rho_${leg.id}`] = legPoint.rho;
                     merged[`skewRisk_${leg.id}`] = legPoint.skewRisk;
                     // Correlation risk decomposition usually doesn't make sense per leg in a basket context same way, omitting
                 }
@@ -320,8 +347,12 @@ const App: React.FC = () => {
         });
     }
 
+    if (showTimeSlices || showVolBumps) {
+        return attachVanillaGreekScenarios(baseData, effectiveLegs, volShift, volSlope);
+    }
+
     return baseData; 
-  }, [effectiveLegs, spotPrice, riskFreeRate, chartRangeX, volShift, volSlope, showDecomposition, structureMode, rho]);
+  }, [effectiveLegs, spotPrice, riskFreeRate, chartRangeX, volShift, volSlope, showDecomposition, structureMode, rho, showTimeSlices, showVolBumps]);
 
   const currentGreeks = useMemo(() => {
       return calculateStrategyGreeks(effectiveLegs, spotPrice, volShift, volSlope);
@@ -410,7 +441,7 @@ const App: React.FC = () => {
              </div>
           </div>
           <div className="flex flex-wrap bg-[#000044] rounded p-1 gap-1 max-w-[70%]">
-             {[ActiveTab.VANILLA, ActiveTab.EXOTIC, ActiveTab.QIS, ActiveTab.RESEARCH, ActiveTab.VOL_SURFACE, ActiveTab.MARKET, ActiveTab.SPREAD, ActiveTab.CARRY, ActiveTab.EVENT_DRIVEN].map(tab => (
+             {[ActiveTab.VANILLA, ActiveTab.EXOTIC, ActiveTab.QIS, ActiveTab.RESEARCH, ActiveTab.VOL_SURFACE, ActiveTab.MARKET, ActiveTab.CARRY, ActiveTab.EVENT_DRIVEN].map(tab => (
                  <button 
                     key={tab}
                     onClick={() => setActiveTab(tab)}
@@ -422,7 +453,6 @@ const App: React.FC = () => {
                     {tab === ActiveTab.RESEARCH && <Microscope size={14} />}
                     {tab === ActiveTab.VOL_SURFACE && <Grid size={14} />}
                     {tab === ActiveTab.MARKET && <LineChart size={14} />}
-                    {tab === ActiveTab.SPREAD && <SplitSquareHorizontal size={14} />}
                     {tab === ActiveTab.CARRY && <ArrowLeftRight size={14} />}
                     {tab === ActiveTab.EVENT_DRIVEN && <CalendarClock size={14} />}
                     {tab}
@@ -490,8 +520,24 @@ const App: React.FC = () => {
                                 <TrendingUp className="text-[#000066]" />
                                 Payoff & Greeks
                             </h2>
-                            <div className="flex items-center gap-2">
+                            <div className="flex items-center gap-2 flex-wrap justify-end">
                               <StrikeAxisToggle mode={vanillaXAxisMode} onChange={setVanillaXAxisMode} />
+                              <button
+                                  type="button"
+                                  onClick={() => setShowTimeSlices(!showTimeSlices)}
+                                  className={`flex items-center gap-2 text-xs font-bold px-3 py-1.5 rounded-full border transition ${showTimeSlices && !showDecomposition ? 'bg-[#000066] text-white border-[#000066]' : 'bg-white text-slate-500 border-slate-200 hover:border-slate-300'}`}
+                                  title="Overlay t=T/3, T/2, 2T/3, T"
+                              >
+                                  Time slices
+                              </button>
+                              <button
+                                  type="button"
+                                  onClick={() => setShowVolBumps(!showVolBumps)}
+                                  className={`flex items-center gap-2 text-xs font-bold px-3 py-1.5 rounded-full border transition ${showVolBumps && !showDecomposition ? 'bg-[#000066] text-white border-[#000066]' : 'bg-white text-slate-500 border-slate-200 hover:border-slate-300'}`}
+                                  title="Overlay vol+5, vol+10, vol+20"
+                              >
+                                  Vol bumps
+                              </button>
                               <button 
                                   onClick={() => setShowDecomposition(!showDecomposition)}
                                   className={`flex items-center gap-2 text-xs font-bold px-3 py-1.5 rounded-full border transition ${showDecomposition ? 'bg-[#000066] text-white border-[#000066]' : 'bg-white text-slate-500 border-slate-200 hover:border-slate-300'}`}
@@ -537,6 +583,9 @@ const App: React.FC = () => {
 
                                         <span className="text-[#EAB308] font-bold">{currentGreeks.theta.toFixed(2)}</span>
                                         <span>·dt</span>
+                                        <span>+</span>
+                                        <span className="text-indigo-600 font-bold">{currentGreeks.rho.toFixed(2)}</span>
+                                        <span>·dr</span>
                                     </div>
                                 </div>
 
@@ -553,6 +602,7 @@ const App: React.FC = () => {
                                             name="Delta" 
                                             yScale={chartRangeY}
                                             xAxisMode={vanillaXAxisMode} 
+                                            overlaySeries={greekOverlays('delta')}
                                             legs={showDecomposition ? effectiveLegs : undefined}
                                         />
                                     </div>
@@ -567,6 +617,7 @@ const App: React.FC = () => {
                                             name="Vega" 
                                             yScale={chartRangeY}
                                             xAxisMode={vanillaXAxisMode} 
+                                            overlaySeries={greekOverlays('vega')}
                                             legs={showDecomposition ? effectiveLegs : undefined}
                                         />
                                     </div>
@@ -587,7 +638,7 @@ const App: React.FC = () => {
                                             name="Correlation Risk" 
                                             yScale={chartRangeY}
                                             xAxisMode={vanillaXAxisMode} 
-                                            // No leg decomposition for correlation risk (basket property)
+                                            // No time/vol overlays: worst-of MC is too heavy to rerun per scenario
                                         />
                                     </div>
 
@@ -601,6 +652,7 @@ const App: React.FC = () => {
                                             name="Skew Risk" 
                                             yScale={chartRangeY}
                                             xAxisMode={vanillaXAxisMode} 
+                                            overlaySeries={greekOverlays('skewRisk')}
                                             legs={showDecomposition ? effectiveLegs : undefined}
                                         />
                                     </div>
@@ -616,6 +668,7 @@ const App: React.FC = () => {
                                             name="Theta" 
                                             yScale={chartRangeY}
                                             xAxisMode={vanillaXAxisMode} 
+                                            overlaySeries={greekOverlays('theta')}
                                             legs={showDecomposition ? effectiveLegs : undefined}
                                         />
                                     </div>
@@ -630,6 +683,7 @@ const App: React.FC = () => {
                                             name="Gamma" 
                                             yScale={chartRangeY}
                                             xAxisMode={vanillaXAxisMode} 
+                                            overlaySeries={greekOverlays('gamma')}
                                             legs={showDecomposition ? effectiveLegs : undefined}
                                         />
                                     </div>
@@ -645,6 +699,7 @@ const App: React.FC = () => {
                                             name="Vanna" 
                                             yScale={chartRangeY}
                                             xAxisMode={vanillaXAxisMode} 
+                                            overlaySeries={greekOverlays('vanna')}
                                             legs={showDecomposition ? effectiveLegs : undefined}
                                         />
                                     </div>
@@ -659,6 +714,22 @@ const App: React.FC = () => {
                                             name="Volga" 
                                             yScale={chartRangeY}
                                             xAxisMode={vanillaXAxisMode} 
+                                            overlaySeries={greekOverlays('volga')}
+                                            legs={showDecomposition ? effectiveLegs : undefined}
+                                        />
+                                    </div>
+
+                                    <div className="bg-slate-50 p-3 rounded border border-slate-200 shadow-sm">
+                                        <h4 className="text-xs font-bold mb-2 uppercase text-center flex items-center justify-center gap-1 text-indigo-600"><Activity size={12} /> Rho</h4>
+                                        <GreeksChart 
+                                            data={chartData} 
+                                            marketSpot={spotPrice} 
+                                            dataKey="rho" 
+                                            color="#4f46e5" 
+                                            name="Rho" 
+                                            yScale={chartRangeY}
+                                            xAxisMode={vanillaXAxisMode} 
+                                            overlaySeries={greekOverlays('rho')}
                                             legs={showDecomposition ? effectiveLegs : undefined}
                                         />
                                     </div>
@@ -941,6 +1012,18 @@ const App: React.FC = () => {
                                     {currentGreeks.vega.toFixed(2)}
                                 </p>
                             </div>
+                            <div className="bg-slate-50 p-2 rounded border border-slate-200 text-center">
+                                <p className="text-[10px] text-slate-500 uppercase font-bold">Theta</p>
+                                <p className="text-sm font-mono font-bold text-slate-700">
+                                    {currentGreeks.theta.toFixed(2)}
+                                </p>
+                            </div>
+                            <div className="bg-slate-50 p-2 rounded border border-slate-200 text-center">
+                                <p className="text-[10px] text-slate-500 uppercase font-bold">Rho</p>
+                                <p className="text-sm font-mono font-bold text-slate-700">
+                                    {currentGreeks.rho.toFixed(2)}
+                                </p>
+                            </div>
                         </div>
                     </div>
                 </div>
@@ -1215,8 +1298,6 @@ const App: React.FC = () => {
               }}
             />
         )}
-
-        {activeTab === ActiveTab.SPREAD && <SpreadView />}
 
         {activeTab === ActiveTab.CARRY && <CarryView />}
 

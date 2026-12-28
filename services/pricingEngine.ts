@@ -73,7 +73,14 @@ export const calculateBS = (
  * Calculates the combined Greeks and Price for a strategy at a specific Spot Price
  * Now accepts volShift (parallel) and volSlope (skew rotation)
  */
-export const calculateStrategyGreeks = (legs: OptionLeg[], spot: number, volShift: number = 0, volSlope: number = 0): GreekResult => {
+export const calculateStrategyGreeks = (
+  legs: OptionLeg[],
+  spot: number,
+  volShift: number = 0,
+  volSlope: number = 0,
+  extraVol: number = 0,
+  tRemainingScale: number = 1,
+): GreekResult => {
   let total: GreekResult = { price: 0, delta: 0, gamma: 0, theta: 0, vega: 0, rho: 0, vanna: 0, volga: 0 };
 
   legs.forEach((leg) => {
@@ -82,9 +89,10 @@ export const calculateStrategyGreeks = (legs: OptionLeg[], spot: number, volShif
     // Note: This slope is applied relative to the CURRENT spot being calculated
     const skewAdjustment = volSlope * (moneyness - 1);
     
-    const effectiveIV = leg.iv + volShift + skewAdjustment;
+    const effectiveIV = leg.iv + volShift + extraVol + skewAdjustment;
+    const remainingT = Math.max(0, leg.t * tRemainingScale);
     
-    const bs = calculateBS(spot, leg.strike, leg.t, leg.r, effectiveIV, leg.type);
+    const bs = calculateBS(spot, leg.strike, remainingT, leg.r, effectiveIV, leg.type);
     const direction = leg.position === PositionType.LONG ? 1 : -1;
     const qty = leg.quantity;
 
@@ -191,11 +199,90 @@ export const generateAnalysisData = (
       theta: greeksAtS.theta,
       vanna: greeksAtS.vanna,
       volga: greeksAtS.volga,
+      rho: greeksAtS.rho,
       skewRisk: skewRisk,
       correlationRisk: correlationRisk
     });
   }
   return points;
+};
+
+/** Elapsed calendar fractions for Vanilla Greeks overlays. t=0 is the live curve. */
+export const GREEK_TIME_SCENARIOS = [
+  { key: 'tT3', label: 't=T/3', elapsedFrac: 1 / 3 },
+  { key: 'tT2', label: 't=T/2', elapsedFrac: 1 / 2 },
+  { key: 't2T3', label: 't=2T/3', elapsedFrac: 2 / 3 },
+  { key: 'tT', label: 't=T', elapsedFrac: 1 },
+] as const;
+
+/** Parallel IV bumps in vol points (5 = +5 vol = +0.05). */
+export const GREEK_VOL_SCENARIOS = [
+  { key: 'v5', label: 'vol+5', bump: 0.05 },
+  { key: 'v10', label: 'vol+10', bump: 0.10 },
+  { key: 'v20', label: 'vol+20', bump: 0.20 },
+] as const;
+
+const SCENARIO_GREEK_KEYS = ['delta', 'gamma', 'theta', 'vega', 'rho', 'vanna', 'volga', 'skewRisk'] as const;
+
+const evaluateScenarioGreeks = (
+  legs: OptionLeg[],
+  spot: number,
+  volShift: number,
+  volSlope: number,
+  extraVol: number,
+  tRemainingScale: number,
+) => {
+  const greeksAtS = calculateStrategyGreeks(legs, spot, volShift, volSlope, extraVol, tRemainingScale);
+  let totalQty = 0;
+  let weightedIV = 0;
+  legs.forEach((l) => {
+    totalQty += l.quantity;
+    weightedIV += l.iv * l.quantity;
+  });
+  const avgIV = totalQty > 0 ? weightedIV / totalQty : 0.2;
+  let flatPrice = 0;
+  legs.forEach((leg) => {
+    const remainingT = Math.max(0, leg.t * tRemainingScale);
+    const bs = calculateBS(spot, leg.strike, remainingT, leg.r, avgIV + volShift + extraVol, leg.type);
+    const direction = leg.position === PositionType.LONG ? 1 : -1;
+    flatPrice += bs.price * direction * leg.quantity;
+  });
+  return {
+    delta: greeksAtS.delta,
+    gamma: greeksAtS.gamma,
+    theta: greeksAtS.theta,
+    vega: greeksAtS.vega,
+    rho: greeksAtS.rho,
+    vanna: greeksAtS.vanna,
+    volga: greeksAtS.volga,
+    skewRisk: greeksAtS.price - flatPrice,
+  };
+};
+
+/** Attach time-slice and vol-bump Greek series onto already-built Vanilla chart rows. */
+export const attachVanillaGreekScenarios = (
+  points: PayoffPoint[],
+  legs: OptionLeg[],
+  volShift: number = 0,
+  volSlope: number = 0,
+): PayoffPoint[] => {
+  if (!points.length || !legs.length) return points;
+  return points.map((point) => {
+    const merged: any = { ...point };
+    GREEK_TIME_SCENARIOS.forEach((sc) => {
+      const g = evaluateScenarioGreeks(legs, point.spot, volShift, volSlope, 0, 1 - sc.elapsedFrac);
+      SCENARIO_GREEK_KEYS.forEach((k) => {
+        merged[`${k}_${sc.key}`] = g[k];
+      });
+    });
+    GREEK_VOL_SCENARIOS.forEach((sc) => {
+      const g = evaluateScenarioGreeks(legs, point.spot, volShift, volSlope, sc.bump, 1);
+      SCENARIO_GREEK_KEYS.forEach((k) => {
+        merged[`${k}_${sc.key}`] = g[k];
+      });
+    });
+    return merged as PayoffPoint;
+  });
 };
 
 /**

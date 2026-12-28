@@ -10,6 +10,7 @@ import {
   ReferenceLine,
   Area,
   ComposedChart,
+  Legend,
 } from 'recharts';
 import { OptionLeg } from '../types';
 import { StrikeAxisMode } from '../utils/strikeAxis';
@@ -47,9 +48,11 @@ const xAxisLabelProps = (mode: StrikeAxisMode) => ({
   style: { fill: '#64748b', fontSize: 11, fontWeight: 600 },
 });
 
-const getDomain = (data: any[], key: string, scale: number = 1.1) => {
+const getDomain = (data: any[], key: string | string[], scale: number = 1.1) => {
     if (!data.length) return ['auto', 'auto'];
-    const values = data.map(d => d[key]);
+    const keys = Array.isArray(key) ? key : [key];
+    const values = data.flatMap((d) => keys.map((k) => d[k]).filter((v) => Number.isFinite(v)));
+    if (!values.length) return ['auto', 'auto'];
     const min = Math.min(...values);
     const max = Math.max(...values);
     if (min === max) return [min - 10, max + 10];
@@ -58,6 +61,13 @@ const getDomain = (data: any[], key: string, scale: number = 1.1) => {
     const halfRange = (spread * scale) / 2;
     return [center - halfRange, center + halfRange];
 };
+
+export interface GreekOverlaySeries {
+  dataKey: string;
+  color: string;
+  name: string;
+  dash?: string;
+}
 
 interface PayoffChartProps extends ChartProps {
     dataKey?: string;
@@ -167,21 +177,29 @@ interface GreeksChartProps extends ChartProps {
   altName?: string;
   showPrimary?: boolean;
   showAlt?: boolean;
+  overlaySeries?: GreekOverlaySeries[];
 }
 
 export const GreeksChart: React.FC<GreeksChartProps> = ({
   data, marketSpot, dataKey, color, name, yScale = 1.1, legs, legOpacity,
   altDataKey, altColor = '#EAB308', altName = 'Desk', showPrimary = true, showAlt = true,
-  xAxisMode = 'sticky_delta',
+  xAxisMode = 'sticky_delta', overlaySeries,
 }) => {
-  const yDomain = useMemo(() => getDomain(data, dataKey, yScale), [data, dataKey, yScale]);
+  const domainKeys = useMemo(() => {
+    const keys = [dataKey];
+    (overlaySeries || []).forEach((s) => keys.push(s.dataKey));
+    if (altDataKey) keys.push(altDataKey);
+    return keys;
+  }, [dataKey, overlaySeries, altDataKey]);
+  const yDomain = useMemo(() => getDomain(data, domainKeys, yScale), [data, domainKeys, yScale]);
   const xKey = xAxisMode === 'strike' ? 'spot' : 'moneyness';
   const atmX = xAxisMode === 'strike' ? marketSpot : 100;
+  const hasOverlays = Boolean(overlaySeries && overlaySeries.length);
 
   return (
-    <div className="h-[200px] w-full">
+    <div className={hasOverlays ? 'h-[260px] w-full' : 'h-[200px] w-full'}>
       <ResponsiveContainer width="100%" height="100%">
-        <LineChart data={data} margin={{ top: 5, right: 20, left: 10, bottom: 22 }}>
+        <LineChart data={data} margin={{ top: 5, right: 20, left: 10, bottom: hasOverlays ? 36 : 22 }}>
           <CartesianGrid strokeDasharray="3 3" stroke="#e2e8f0" strokeOpacity={1} />
           <XAxis 
             dataKey={xKey}
@@ -221,12 +239,31 @@ export const GreeksChart: React.FC<GreeksChartProps> = ({
           <ReferenceLine y={0} stroke="#64748b" strokeWidth={1} />
           <ReferenceLine x={atmX} stroke="#000066" strokeDasharray="3 3" />
           
+          {hasOverlays && (
+            <Legend
+              verticalAlign="bottom"
+              wrapperStyle={{ fontSize: 9, paddingTop: 8 }}
+            />
+          )}
           {showPrimary && (
-            <Line type="monotone" dataKey={dataKey} stroke={color} strokeWidth={2} dot={false} isAnimationActive={false} name={name} />
+            <Line type="monotone" dataKey={dataKey} stroke={color} strokeWidth={2} dot={false} isAnimationActive={false} name={hasOverlays ? `${name} · t=0` : name} />
           )}
           {showAlt && altDataKey && (
             <Line type="monotone" dataKey={altDataKey} stroke={altColor} strokeWidth={2} strokeDasharray="4 2" dot={false} isAnimationActive={false} name={altName} />
           )}
+          {(overlaySeries || []).map((series) => (
+            <Line
+              key={series.dataKey}
+              type="monotone"
+              dataKey={series.dataKey}
+              stroke={series.color}
+              strokeWidth={1.4}
+              strokeDasharray={series.dash}
+              dot={false}
+              isAnimationActive={false}
+              name={series.name}
+            />
+          ))}
           
           {/* Decomposition */}
           {legs && legs.map((leg, idx) => (

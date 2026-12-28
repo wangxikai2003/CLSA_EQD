@@ -43,6 +43,7 @@ export interface PayoffPoint {
   theta: number;
   vanna: number;
   volga: number;
+  rho: number; // Interest-rate rho, per 1% rate
   skewRisk: number; // New field: Price(Skew) - Price(Flat)
   correlationRisk: number; // New field: Price(WorstOf) - Price(Single)
 }

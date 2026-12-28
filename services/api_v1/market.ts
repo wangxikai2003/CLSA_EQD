@@ -41,7 +41,79 @@ export function fetchYieldCurve(
 }
 
 export function fetchVolCone(product = 'IO', signal?: AbortSignal) {
-  return getJson<any>(`/api/v1/market/vol-cone?product=${product}`, signal);
+  return getJson<any>(`/api/v1/market/vol-cone?product=${encodeURIComponent(product)}`, signal);
+}
+
+export type MarketCap = 'surface' | 'tquote' | 'cone' | 'rviv' | 'dgamma' | 'moments';
+
+export interface MarketProduct {
+  id: string;
+  label: string;
+  group: string;
+  group_label: string;
+  kind: string;
+  available: boolean;
+  caps: Record<MarketCap, boolean>;
+}
+
+export function fetchMarketProducts(signal?: AbortSignal) {
+  return getJson<{ products: MarketProduct[] }>('/api/v1/market/products', signal);
+}
+
+export function fetchMarketSurface(product: string, date?: string, side = 'otm', signal?: AbortSignal) {
+  const q = new URLSearchParams({ product, side });
+  if (date) q.set('date', date);
+  return getJson<any>(`/api/v1/market/surface?${q}`, signal);
+}
+
+export interface MomentHistBin {
+  x0: number;
+  x1: number;
+  mid: number;
+  count: number;
+}
+
+export interface MomentStatBlock {
+  n: number;
+  mean: number;
+  std: number;
+  min: number;
+  p10: number;
+  p25: number;
+  median: number;
+  p75: number;
+  p90: number;
+  max: number;
+  skew: number | null;
+  kurt: number | null;
+  current: number | null;
+  current_pct: number | null;
+  current_z: number | null;
+}
+
+export interface MarketMomentsResponse {
+  window: number;
+  window_label?: string;
+  windows: number[];
+  window_labels?: Record<string, string>;
+  defs: Record<string, string>;
+  skipped: Array<{ id: string; reason: string }>;
+  series: Array<{
+    id: string;
+    source: string;
+    n: number;
+    asof: string;
+    current: { m1: number; m2: number; m3: number; m4: number };
+    stats?: Record<'m1' | 'm2' | 'm3' | 'm4', MomentStatBlock>;
+    hist: Record<'m1' | 'm2' | 'm3' | 'm4', MomentHistBin[]>;
+    path: Array<{ d: string; m1: number; m2: number; m3: number; m4: number }>;
+  }>;
+}
+
+export function fetchMarketMoments(products?: string[], window = 63, signal?: AbortSignal) {
+  const q = new URLSearchParams({ window: String(window) });
+  if (products?.length) q.set('products', products.join(','));
+  return getJson<MarketMomentsResponse>(`/api/v1/market/moments?${q}`, signal);
 }
 
 export type RvIvPredictMode = 'rv' | 'bench';

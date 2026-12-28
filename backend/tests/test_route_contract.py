@@ -35,6 +35,9 @@ def test_correlation_market_exotic_qis_routes_exist():
     assert any(p.endswith("/universe") for p in corr), corr
     assert any(p.endswith("/yield-curve") for p in market), market
     assert any(p.endswith("/rv-iv-predict") for p in market), market
+    assert any(p.endswith("/products") for p in market), market
+    assert any(p.endswith("/moments") for p in market), market
+    assert any(p.endswith("/surface") for p in market), market
     assert any(p.endswith("/presets") for p in exotic), exotic
     assert any(p == "/strategies" or p.endswith("/strategies") for p in qis), qis
     assert any("backtest/{strategy_id}" in p for p in qis), qis

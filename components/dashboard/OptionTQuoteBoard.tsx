@@ -25,6 +25,11 @@ const OptionTQuoteBoard: React.FC<Props> = ({ product = 'IO', tradeDate, onStrik
   const [showGreeks, setShowGreeks] = useState(true);
 
   useEffect(() => {
+    setExpiry(undefined);
+    setData(null);
+  }, [product, tradeDate]);
+
+  useEffect(() => {
     setErr(null);
     fetchTQuote(product, tradeDate, expiry)
       .then((d) => {

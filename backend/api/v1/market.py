@@ -1,4 +1,4 @@
-"""Market intelligence endpoints: yield curve, vol cone, T-quote, RV/IV predict."""
+"""Market intelligence endpoints: yield curve, vol cone, T-quote, RV/IV, moments."""
 from __future__ import annotations
 
 import math
@@ -232,9 +232,43 @@ def _black76_greeks(F: float, K: float, t: float, sigma: float, cp: str) -> Dict
     return {"delta": delta, "gamma": gamma, "d1": d1, "d2": d2}
 
 
+@router.get("/products")
+def market_products():
+    from engine.market_catalog import list_products
+
+    return {"products": list_products()}
+
+
+@router.get("/surface")
+def market_surface(
+    product: str = Query("IO"),
+    date: Optional[str] = None,
+    side: str = Query("otm"),
+):
+    try:
+        from engine.market_catalog import build_surface
+
+        return build_surface(product, date, side)
+    except KeyError as ex:
+        raise HTTPException(400, str(ex)) from ex
+    except FileNotFoundError as ex:
+        raise HTTPException(404, str(ex)) from ex
+
+
+@router.get("/moments")
+def market_moments(
+    products: Optional[str] = Query(None, description="comma product ids; default all available"),
+    window: int = Query(63, description="21|63|126|252|504|756"),
+):
+    from engine.market_moments import moments_payload
+
+    ids = [x.strip() for x in products.split(",") if x.strip()] if products else None
+    return moments_payload(ids, window=window)
+
+
 @router.get("/rv-iv-predict")
 def rv_iv_predict(
-    product: str = Query("IO", description="HO|IO|MO"),
+    product: str = Query("IO", description="catalog product id"),
     mode: str = Query("rv", description="rv = from realized; bench = from benchmark IV"),
     source: str = Query("futures", description="futures near-month close | spot index"),
     benchmark: Optional[str] = Query(None, description="benchmark product for mode=bench; default IO"),
@@ -247,7 +281,9 @@ def rv_iv_predict(
         from engine.rv_iv_predict import PRODUCT_META, run_predict
     except Exception as ex:  # pragma: no cover
         raise HTTPException(500, f"rv_iv_predict engine unavailable: {ex}") from ex
-    prod = product.upper()
+    prod = product.strip()
+    if prod.upper() in PRODUCT_META:
+        prod = prod.upper()
     if prod not in PRODUCT_META:
         raise HTTPException(400, f"product must be one of {list(PRODUCT_META)}")
     try:
@@ -266,26 +302,19 @@ def vol_cone(
     windows: str = Query("10,20,30,60,90,180,252"),
 ):
     """Realized-vol cone + IV term + recent RV for Buy/Sell Vega overlays."""
+    from engine.market_catalog import build_surface, load_close_series
+
     wins = [int(x) for x in windows.split(",") if x.strip()]
-    conn = sqlite3.connect(_db())
-    conn.row_factory = sqlite3.Row
-    fut = pd.read_sql(
-        """
-        SELECT trade_date, contract_ym, close FROM futures_eod
-         WHERE product=? AND close IS NOT NULL AND close > 0
-         ORDER BY trade_date, contract_ym
-        """,
-        conn,
-        params=(product.upper(),),
-    )
-    if fut.empty:
-        conn.close()
-        raise HTTPException(404, f"No futures for {product}")
-    # Near-month close only (min contract_ym) — never settle.
-    daily = fut.sort_values(["trade_date", "contract_ym"]).groupby("trade_date", as_index=False).first()
-    daily["trade_date"] = pd.to_datetime(daily["trade_date"])
-    daily = daily.sort_values("trade_date")
-    rets = np.log(daily["close"]).diff().dropna()
+    try:
+        px, _src = load_close_series(product)
+    except KeyError as ex:
+        raise HTTPException(400, str(ex)) from ex
+    except FileNotFoundError as ex:
+        raise HTTPException(404, str(ex)) from ex
+    if px.empty:
+        raise HTTPException(404, f"No prices for {product}")
+    daily = px.sort_index()
+    rets = np.log(daily).diff().dropna()
 
     cone = []
     for w in wins:
@@ -317,31 +346,27 @@ def vol_cone(
             }
         )
 
-    date = conn.execute(
-        "SELECT MAX(trade_date) FROM surface_meta WHERE product=? AND side='otm'",
-        (product.upper(),),
-    ).fetchone()[0]
+    date = None
     iv_term = []
-    if date:
-        rows = conn.execute(
-            """
-            SELECT ttm, jw_v FROM svi_slices
-             WHERE product=? AND trade_date=? AND side='otm' ORDER BY ttm
-            """,
-            (product.upper(), date),
-        ).fetchall()
-        for r in rows:
-            ttm = float(r["ttm"])
-            atm = math.sqrt(max(float(r["jw_v"]), 0.0))
+    try:
+        surf = build_surface(product)
+        date = surf.get("trade_date")
+        for sl in surf.get("slices") or []:
+            ttm = float(sl.get("ttm") or 0)
+            atm = sl.get("atm_iv")
+            if atm is None:
+                continue
             days = int(round(ttm * 365))
             iv_term.append(
                 {
                     "ttm": ttm,
                     "days": days,
                     "tenor": _TENOR_LABELS.get(days, f"{days}D"),
-                    "atm_iv": atm,
+                    "atm_iv": float(atm),
                 }
             )
+    except Exception:
+        iv_term = []
     # Map current IV onto cone windows (nearest days)
     for c in cone:
         if iv_term:
@@ -358,9 +383,8 @@ def vol_cone(
             c["current_iv"] = None
             c["signal"] = None
 
-    conn.close()
     return {
-        "product": product.upper(),
+        "product": product,
         "asof": date,
         "cone": cone,
         "current_iv_term": iv_term,
@@ -374,79 +398,14 @@ def tquote(
     date: Optional[str] = None,
     expiry: Optional[str] = None,
 ):
-    conn = sqlite3.connect(_db())
-    conn.row_factory = sqlite3.Row
-    if not date:
-        date = conn.execute(
-            "SELECT MAX(trade_date) FROM option_iv WHERE product=?",
-            (product.upper(),),
-        ).fetchone()[0]
-    if not date:
-        conn.close()
-        raise HTTPException(404, "no option_iv")
-    q = """
-        SELECT strike, expiry, ttm, cp, iv, forward, mid_price
-          FROM option_iv WHERE product=? AND trade_date=?
-    """
-    params: list = [product.upper(), date]
-    if expiry:
-        q += " AND expiry=?"
-        params.append(expiry)
-    q += " ORDER BY expiry, strike"
-    rows = conn.execute(q, params).fetchall()
-    expiries = sorted({r["expiry"] for r in rows})
-    if not expiry and expiries:
-        expiry = expiries[0]
-        rows = [r for r in rows if r["expiry"] == expiry]
-    spot = float(rows[0]["forward"]) if rows else 0.0
-    ttm = float(rows[0]["ttm"]) if rows else 0.25
-    by_k: Dict[float, Dict[str, Any]] = {}
-    for r in rows:
-        k = float(r["strike"])
-        slot = by_k.setdefault(k, {"strike": k, "call": None, "put": None})
-        mid = float(r["mid_price"]) if r["mid_price"] is not None else None
-        iv = float(r["iv"]) if r["iv"] is not None else None
-        greeks = (
-            _black76_greeks(spot, k, float(r["ttm"] or ttm), iv, r["cp"])
-            if iv is not None
-            else {"delta": None, "gamma": None}
-        )
-        # Close book (option_iv.mid_price ← S_DQ_CLOSE): no true bid/ask —
-        # synthetic 1-tick wide spread around close for display only.
-        tick = max(abs(mid or 0) * 0.005, 0.2) if mid is not None else None
-        bid = (mid - tick) if mid is not None and tick is not None else mid
-        ask = (mid + tick) if mid is not None and tick is not None else mid
-        spread = (ask - bid) if bid is not None and ask is not None else None
-        cell = {
-            "bid": bid,
-            "ask": ask,
-            "mid": mid,
-            "spread": spread,
-            "iv": iv,
-            "delta": greeks.get("delta"),
-            "gamma": greeks.get("gamma"),
-            "oi": None,
-            "volume": None,
-            "source": "close",
-        }
-        if r["cp"] == "C":
-            slot["call"] = cell
-        else:
-            slot["put"] = cell
-    board = sorted(by_k.values(), key=lambda x: x["strike"])
-    atm = min(board, key=lambda x: abs(x["strike"] - spot))["strike"] if board else None
-    conn.close()
-    return {
-        "product": product.upper(),
-        "trade_date": date,
-        "expiry": expiry,
-        "expiries": expiries,
-        "spot": spot,
-        "atm_strike": atm,
-        "ttm": ttm,
-        "board": board,
-        "source": "close",
-    }
+    try:
+        from engine.market_catalog import build_tquote
+
+        return build_tquote(product, date, expiry)
+    except KeyError as ex:
+        raise HTTPException(400, str(ex)) from ex
+    except FileNotFoundError as ex:
+        raise HTTPException(404, str(ex)) from ex
 
 
 @router.get("/dollar-gamma/products")
@@ -458,7 +417,7 @@ def dollar_gamma_products():
 
 @router.get("/dollar-gamma")
 def dollar_gamma(
-    product: str = Query("IO", description="HO|IO|MO|AU|CU"),
+    product: str = Query("IO", description="HO|IO|MO|AU|CU|SC|GC|CL|ES"),
     date: Optional[str] = Query(None, description="YYYY-MM-DD; default latest option_iv date"),
 ):
     """Strike × expiry dollar gamma. Calls positive, puts negative (GEX)."""

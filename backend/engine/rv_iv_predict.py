@@ -37,12 +37,27 @@ _SPOT_CANDIDATES = [
     ROOT.parent / "data" / "index_spot.parquet",
 ]
 
-# Option product → spot / default benchmark
-PRODUCT_META: Dict[str, Dict[str, str]] = {
-    "HO": {"spot": "000016.SH", "name": "SSE50", "bench": "IO", "bid_to_mid": "1.0"},
-    "IO": {"spot": "000300.SH", "name": "CSI300", "bench": "IO", "bid_to_mid": "1.0"},
-    "MO": {"spot": "000852.SH", "name": "CSI1000", "bench": "IO", "bid_to_mid": "1.0"},
-}
+def _product_meta() -> Dict[str, Dict[str, str]]:
+    try:
+        from engine.market_catalog import CATALOG
+    except Exception:  # pragma: no cover
+        CATALOG = []
+    out: Dict[str, Dict[str, str]] = {
+        "HO": {"spot": "000016.SH", "name": "SSE50", "bench": "IO", "bid_to_mid": "1.0"},
+        "IO": {"spot": "000300.SH", "name": "CSI300", "bench": "IO", "bid_to_mid": "1.0"},
+        "MO": {"spot": "000852.SH", "name": "CSI1000", "bench": "IO", "bid_to_mid": "1.0"},
+    }
+    for spec in CATALOG:
+        out[spec["id"]] = {
+            "spot": str(spec.get("spot") or spec.get("corr") or ""),
+            "name": spec["label"],
+            "bench": str(spec.get("bench") or spec["id"]),
+            "bid_to_mid": "1.0",
+        }
+    return out
+
+
+PRODUCT_META: Dict[str, Dict[str, str]] = _product_meta()
 
 RV_WINDOWS = (21, 42, 63, 126, 252)
 IV_WINDOWS = (21, 42, 63, 126)
@@ -73,24 +88,10 @@ def _spot_path() -> Optional[Path]:
 
 def load_near_month_close(product: str) -> pd.Series:
     """Near-month futures close series (trade_date index, float close)."""
-    prod = product.upper()
-    conn = sqlite3.connect(_db())
-    fut = pd.read_sql(
-        """
-        SELECT trade_date, contract_ym, close FROM futures_eod
-         WHERE product=? AND close IS NOT NULL AND close > 0
-         ORDER BY trade_date, contract_ym
-        """,
-        conn,
-        params=(prod,),
-    )
-    conn.close()
-    if fut.empty:
-        raise ValueError(f"No futures for {prod}")
-    daily = fut.sort_values(["trade_date", "contract_ym"]).groupby("trade_date", as_index=False).first()
-    daily["trade_date"] = pd.to_datetime(daily["trade_date"])
-    daily = daily.sort_values("trade_date").set_index("trade_date")
-    return daily["close"].astype(float)
+    from engine.market_catalog import load_close_series
+
+    px, _src = load_close_series(product, source="futures")
+    return px
 
 
 def load_index_spot(wind_code: str) -> pd.Series:
@@ -107,13 +108,18 @@ def load_index_spot(wind_code: str) -> pd.Series:
 
 
 def load_price_series(product: str, source: str = "futures") -> Tuple[pd.Series, str]:
-    prod = product.upper()
-    meta = PRODUCT_META.get(prod)
-    if meta is None:
+    from engine.market_catalog import load_close_series
+
+    prod = product if product in PRODUCT_META else product.upper()
+    if prod not in PRODUCT_META:
         raise ValueError(f"unsupported product {prod}; choose {list(PRODUCT_META)}")
-    if source == "spot":
-        return load_index_spot(meta["spot"]), f"index_spot {meta['spot']}"
-    return load_near_month_close(prod), f"futures_eod {prod} near-month close"
+    src = "spot" if source == "spot" else "futures"
+    try:
+        return load_close_series(prod, source=src)
+    except FileNotFoundError:
+        if src == "spot":
+            return load_close_series(prod, source="auto")
+        raise
 
 
 def compute_rv_frame(spot: pd.Series) -> pd.DataFrame:
@@ -239,40 +245,10 @@ def predict_from_rv(rv: pd.DataFrame) -> Dict[str, Any]:
 
 
 def load_atm_iv_history(product: str, windows: Tuple[int, ...] = IV_WINDOWS) -> pd.DataFrame:
-    """
-    Daily ATM IV (%) from svi_slices.jw_v ≈ ATM total variance;
-    for each window pick the slice whose calendar days ≈ window.
-    """
-    prod = product.upper()
-    conn = sqlite3.connect(_db())
-    rows = pd.read_sql(
-        """
-        SELECT trade_date, ttm, jw_v FROM svi_slices
-         WHERE product=? AND side='otm' AND jw_v IS NOT NULL AND jw_v > 0
-         ORDER BY trade_date, ttm
-        """,
-        conn,
-        params=(prod,),
-    )
-    conn.close()
-    if rows.empty:
-        return pd.DataFrame()
+    """Daily ATM IV (%) from SVI or option_iv; nearest tenor per window."""
+    from engine.market_catalog import atm_iv_history
 
-    rows["trade_date"] = pd.to_datetime(rows["trade_date"])
-    rows["days"] = (rows["ttm"] * 365.0).round().astype(int)
-    rows["atm_iv"] = np.sqrt(rows["jw_v"].clip(lower=0.0)) * 100.0
-
-    out: Dict[str, pd.Series] = {}
-    for w in windows:
-        # nearest tenor per date
-        pick = (
-            rows.assign(dist=(rows["days"] - w).abs())
-            .sort_values(["trade_date", "dist"])
-            .groupby("trade_date", as_index=True)
-            .first()
-        )
-        out[f"IV_{w}_BM"] = pick["atm_iv"]
-    return pd.DataFrame(out)
+    return atm_iv_history(product, windows=windows)
 
 
 def predict_from_benchmark(
@@ -421,27 +397,9 @@ def predict_from_benchmark(
 
 def latest_atm_iv(product: str) -> Optional[float]:
     """Nearest-to-63D ATM IV (%) on latest surface date."""
-    prod = product.upper()
-    conn = sqlite3.connect(_db())
-    date = conn.execute(
-        "SELECT MAX(trade_date) FROM surface_meta WHERE product=? AND side='otm'",
-        (prod,),
-    ).fetchone()[0]
-    if not date:
-        conn.close()
-        return None
-    rows = conn.execute(
-        """
-        SELECT ttm, jw_v FROM svi_slices
-         WHERE product=? AND trade_date=? AND side='otm' ORDER BY ttm
-        """,
-        (prod, date),
-    ).fetchall()
-    conn.close()
-    if not rows:
-        return None
-    best = min(rows, key=lambda r: abs(float(r[0]) * 365 - 63))
-    return float(math.sqrt(max(float(best[1]), 0.0)) * 100.0)
+    from engine.market_catalog import latest_atm_iv_pct
+
+    return latest_atm_iv_pct(product)
 
 
 def run_predict(
@@ -450,7 +408,7 @@ def run_predict(
     source: str = "futures",
     benchmark: Optional[str] = None,
 ) -> Dict[str, Any]:
-    prod = product.upper()
+    prod = product if product in PRODUCT_META else product.upper()
     mode = (mode or "rv").lower()
     source = (source or "futures").lower()
     if prod not in PRODUCT_META:
@@ -469,7 +427,8 @@ def run_predict(
         payload["mode"] = "rv"
         payload["method"] = "exo_rv_predict: Mid=RV_252; Bid/Offer from Distance percentiles"
     else:
-        bench_prod = (benchmark or PRODUCT_META[prod]["bench"]).upper()
+        raw_bench = benchmark or PRODUCT_META[prod]["bench"]
+        bench_prod = raw_bench if raw_bench in PRODUCT_META else raw_bench.upper()
         if bench_prod not in PRODUCT_META:
             raise ValueError(f"unsupported benchmark {bench_prod}")
         bench_spot, _ = load_price_series(bench_prod, source)

@@ -4,13 +4,12 @@ import {
   Line, XAxis, YAxis, CartesianGrid, Tooltip, Legend, ResponsiveContainer,
   Area, ComposedChart, Scatter,
 } from 'recharts';
-import { fetchSurface, ProductCode } from '../../services/api';
-import { calibrateJwSvi, fetchVolCone } from '../../services/api_v1';
+import { calibrateJwSvi, fetchMarketSurface, fetchVolCone } from '../../services/api_v1';
 import StrikeAxisToggle from '../StrikeAxisToggle';
 import { StrikeAxisMode, paddedDomain } from '../../utils/strikeAxis';
 
 interface Props {
-  product?: ProductCode;
+  product?: string;
   tradeDate?: string;
 }
 
@@ -57,8 +56,20 @@ const VolAnalyticsView: React.FC<Props> = ({ product = 'IO', tradeDate }) => {
 
   useEffect(() => {
     setErr(null);
-    fetchSurface(product, tradeDate, 'otm').then(setSurface).catch((e) => setErr(String(e)));
-    fetchVolCone(product).then(setCone).catch(() => {});
+    setSurface(null);
+    setTenorIdx(0);
+    fetchMarketSurface(product, tradeDate, 'otm')
+      .then(setSurface)
+      .catch((e) => {
+        setSurface(null);
+        setErr(String(e));
+      });
+    fetchVolCone(product)
+      .then((c) => {
+        setCone(c);
+        setErr((prev) => (c?.cone?.length ? null : prev));
+      })
+      .catch(() => {});
   }, [product, tradeDate]);
 
   const slices = surface?.slices ?? [];

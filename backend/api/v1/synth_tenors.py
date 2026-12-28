@@ -185,6 +185,36 @@ _UNIVERSE = [
         "bbg": "TAc1 Comdty",
         "exch": "CZC",
     },
+    {
+        "product": "ES",
+        "db_key": "ES",
+        "name": "标普期货",
+        "asset_class": "equity",
+        "spot_code": None,
+        "wind_root": "ES",
+        "bbg": "ESc1 Index",
+        "exch": "CME",
+    },
+    {
+        "product": "GC",
+        "db_key": "GC",
+        "name": "COMEX黄金",
+        "asset_class": "commodity",
+        "spot_code": None,
+        "wind_root": "GC",
+        "bbg": "GCc1 Comdty",
+        "exch": "CMX",
+    },
+    {
+        "product": "CL",
+        "db_key": "CL",
+        "name": "NYMEX原油",
+        "asset_class": "commodity",
+        "spot_code": None,
+        "wind_root": "CL",
+        "bbg": "CLc1 Comdty",
+        "exch": "NYM",
+    },
 ]
 _BY_PRODUCT = {u["product"]: u for u in _UNIVERSE}
 _EQUITY_DB_KEYS = {u["db_key"] for u in _UNIVERSE if u["asset_class"] == "equity"}
@@ -223,6 +253,30 @@ def _equity_db() -> Path:
         if p.exists():
             return p
     raise HTTPException(503, "cffex_vol.sqlite not found")
+
+
+def _overseas_db() -> Optional[Path]:
+    try:
+        from data_paths import resolve
+
+        for name in (
+            "overseas_vol.sqlite",
+            "commodity_vol_es.sqlite",
+            "commodity_vol_gc.sqlite",
+            "commodity_vol_cl.sqlite",
+        ):
+            p = resolve(name)
+            if p is not None and p.exists() and p.stat().st_size > 0:
+                return p
+    except Exception:
+        pass
+    for p in (
+        ROOT / "data" / "overseas_vol.sqlite",
+        Path("/app/data/overseas_vol.sqlite"),
+    ):
+        if p.exists() and p.stat().st_size > 0:
+            return p
+    return None
 
 
 def _commodity_db() -> Optional[Path]:
@@ -309,6 +363,12 @@ def _synth_from_futures(fut: pd.DataFrame, db_keys: Set[str], expiry_fn) -> Dict
     public_keys = {_DB_TO_PUBLIC[k] for k in db_keys if k in _DB_TO_PUBLIC}
     levels = {p: {t: [] for t in tenor_keys} for p in public_keys}
     fut = fut[fut["product"].isin(db_keys)].copy()
+    if fut.empty:
+        return levels
+    fut["contract_ym"] = fut["contract_ym"].astype(str)
+    fut = fut[fut["contract_ym"].str.match(r"^\d{4}$")]
+    if "wind_code" in fut.columns:
+        fut = fut[~fut["wind_code"].astype(str).str.contains(r"(?i)(?:c\d+|v\d+|continuous|voi)", regex=True)]
     if fut.empty:
         return levels
     fut["trade_date"] = pd.to_datetime(fut["trade_date"])
@@ -421,6 +481,8 @@ def build_payload() -> Dict[str, Any]:
     for u in _UNIVERSE:
         if u["asset_class"] != "equity" or u["product"] not in levels:
             continue
+        if u.get("exch") == "CME":
+            continue
         products_out.append(_product_meta(u, bool(levels[u["product"]].get("SPOT"))))
 
     commodity_enabled = False
@@ -443,6 +505,50 @@ def build_payload() -> Dict[str, Any]:
                 commodity_db_path = str(cdb)
         except Exception:
             commodity_enabled = False
+
+    odb = _overseas_db()
+    if odb is not None:
+        try:
+            frames = []
+            seen = set()
+            from data_paths import resolve as _resolve
+
+            for name in (
+                "overseas_vol.sqlite",
+                "commodity_vol_es.sqlite",
+                "commodity_vol_gc.sqlite",
+                "commodity_vol_cl.sqlite",
+            ):
+                p = None
+                try:
+                    p = _resolve(name)
+                except Exception:
+                    p = None
+                if p is None or not p.exists() or p.stat().st_size <= 0:
+                    continue
+                conn = sqlite3.connect(f"file:{p}?mode=ro", uri=True)
+                frames.append(_read_futures(conn, cutoff))
+                conn.close()
+                seen.add(str(p))
+            if not frames:
+                conn = sqlite3.connect(f"file:{odb}?mode=ro", uri=True)
+                frames.append(_read_futures(conn, cutoff))
+                conn.close()
+            ov = pd.concat(frames, ignore_index=True) if frames else pd.DataFrame()
+            overseas_levels = {}
+            overseas_levels.update(_synth_from_futures(ov, {"ES"}, _third_friday))
+            overseas_levels.update(_synth_from_futures(ov, {"GC", "CL"}, _month_end))
+            for p, tens in overseas_levels.items():
+                if not any(tens[t] for t in tenor_keys):
+                    continue
+                levels[p] = tens
+                levels[p]["SPOT"] = []
+                meta = _BY_PRODUCT[p]
+                products_out.append(_product_meta(meta, False))
+                if meta["asset_class"] == "commodity":
+                    commodity_enabled = True
+        except Exception:
+            pass
 
     return {
         "tenors": tenor_keys,
@@ -494,11 +600,14 @@ def get_cached_payload(refresh: bool = False) -> Dict[str, Any]:
     db = _equity_db()
     spot = next((p for p in _SPOT_CANDIDATES if p.exists()), None)
     cdb = _commodity_db()
+    odb = _overseas_db()
     key = (
         db.stat().st_mtime,
         spot.stat().st_mtime if spot else None,
         cdb.stat().st_mtime if cdb else None,
+        odb.stat().st_mtime if odb else None,
         _HISTORY_YEARS,
+        "ov1",
     )
     if not refresh and _cache["payload"] is not None and _cache["key"] == key:
         return _cache["payload"]

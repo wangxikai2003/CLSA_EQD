@@ -57,7 +57,9 @@ def test_predict_from_rv_quotes_and_series():
 
 
 def test_product_meta_keys():
-    assert set(PRODUCT_META) == {"HO", "IO", "MO"}
+    assert {"HO", "IO", "MO"}.issubset(set(PRODUCT_META))
+    assert "AU" in PRODUCT_META
+    assert "ES" in PRODUCT_META
 
 
 @needs_vol_db
