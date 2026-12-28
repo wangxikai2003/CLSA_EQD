@@ -48,6 +48,11 @@ def test_correlation_market_exotic_qis_routes_exist():
     assert any(p.endswith("/universe") for p in carry), carry
     assert any(p.endswith("/curve") for p in carry), carry
     assert any(p.endswith("/panel") for p in carry), carry
+    assert any(p.endswith("/overview") for p in carry), carry
+    assert any(p.endswith("/research-curve") for p in carry), carry
+    assert any(p.endswith("/roll-yield") for p in carry), carry
+    assert any(p.endswith("/calendar-spread") for p in carry), carry
+    assert any(p.endswith("/momentum") for p in carry), carry
 
 
 def test_strategies_route_is_mounted():

@@ -74,8 +74,15 @@ def test_annualized_implied_delta_t_guard():
 def test_listed_filter_rejects_continuous():
     assert _is_listed_row("ESc1", "2503") is False
     assert _is_listed_row("GCv1", "2503") is False
+    assert _is_listed_row("SCc1.INE", "2503") is False
+    assert _is_listed_row("SC2601.INE", "2601") is True
     assert _is_listed_row("IF2503.CFE", "2503") is True
     assert _is_listed_row("IF2503.CFE", "") is False
+    assert _is_listed_row("CLF27", "2701") is True
+    assert _is_listed_row("ESZ26", "2612") is True
+    assert _is_listed_row("CLcvoi2", "2712") is False
+    assert _is_listed_row("CLcm1", "2703") is False
+    assert _is_listed_row("GCcvoi3", "2703") is False
 
 
 def test_consecutive_f1_is_anchor_na():
