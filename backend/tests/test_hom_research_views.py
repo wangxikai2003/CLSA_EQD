@@ -117,3 +117,65 @@ def test_past_median_is_causal():
     m = research.past_median(v, window=5, min_obs=3)
     assert np.isnan(m[:3]).all()
     assert m[3] == 1.0 and m[10] == 7.0
+
+
+@pytest.mark.parametrize("strategy", ["skewness", "kurtosis"])
+def test_fractional_hedge_ledger_matches_engine(env, mkt, strategy):
+    import gzip
+    import json
+
+    from engine.hom_research.config import build_config
+
+    assert build_config(strategy, None)["hedge"] == build_config("skewness", None)["hedge"]
+    assert build_config(strategy, None)["hedge"]["enabled"] is True
+    client, _ = env
+    eid = experiments.submit(strategy, {
+        "output": {"run_theoretical": False}, "risk": {"enabled": False}, "costs": {"mode": "zero"},
+        "hedge": {"round_lots": False, "lot_unit": 0.0001, "min_trade_unit": 0.0001},
+    }, market=mkt, background=False)
+    s = experiments.get_summary(eid)
+    d = s["daily"]
+    mf = s["multipliers"]["futures"]
+    held = [i for i, q in enumerate(d["hedge_qty"]) if q]
+    assert held
+    for i in held:
+        assert d["hedge_qty"][i] * mf * d["hedge_price"][i] == pytest.approx(d["futures_dollar_delta"][i], abs=1e-3)
+
+    def check(days):
+        for i in days:
+            L = client.get(f"{BASE}/experiments/{eid}/ledger", params={"trade_date": d["date"][i]}).json()
+            sm = L["summary"]
+            assert abs(sm["eod_delta"]) < 0.01
+            for g in ("gamma", "vega", "theta"):
+                assert sm[f"eod_{g}"] == d[g][i]
+            assert sum(r["eod_delta"] for r in L["rows"]) == pytest.approx(0.0, abs=0.05)
+            assert sm["total_pnl"] == pytest.approx(d["net_pnl"][i], abs=0.5)
+        f = research._fut(research._book(eid))
+        live = f[f["curr_pos"] != 0]
+        np.testing.assert_allclose(live["eod_delta"], [d["futures_dollar_delta"][i] for i in live["i"]], atol=1e-6)
+        np.testing.assert_allclose(live["curr_pos"] * mf * live["close_price"], live["eod_delta"], atol=0.05)
+
+    check(range(len(d["date"])))
+    # Experiments saved before this fix kept four decimals.
+    exact = list(d["hedge_qty"])
+    d["hedge_qty"] = [round(q, 4) if abs(q) >= 1 else q for q in exact]
+    assert any(a != b for a, b in zip(exact, d["hedge_qty"]))
+    with experiments.connect() as c:
+        c.execute("UPDATE experiments SET summary=? WHERE id=?", (gzip.compress(json.dumps(s).encode()), eid))
+    research._CACHE.clear()
+    check(held[-5:])
+
+
+def test_exits_leave_no_eod_exposure(env):
+    client, eid = env
+    d = client.get(f"{BASE}/experiments/{eid}").json()["daily"]
+    days = [i for i, n in enumerate(d["vintages_exit"]) if n]
+    assert days
+    for i in days:
+        pos = experiments.positions(eid, date=d["date"][i], limit=1)
+        rows = pos["by_contract"]
+        assert sum(r["dollar_delta"] for r in rows) == pytest.approx(d["option_dollar_delta"][i], abs=0.01)
+        for g in ("gamma", "vega", "theta"):
+            assert sum(r[g] for r in rows) == pytest.approx(d[g][i], abs=0.01)
+        assert sum(r["lots"] for r in rows) == pytest.approx(d["option_lots_net"][i])
+        assert sum(r["daily_pnl"] for r in rows) == pytest.approx(d["option_mtm"][i], abs=0.01)

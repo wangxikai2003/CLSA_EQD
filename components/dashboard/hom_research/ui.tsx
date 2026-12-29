@@ -20,13 +20,16 @@ export function cny(v: any): string {
   const n = num(v);
   if (n === null) return '—';
   const a = Math.abs(n);
+  if (a < 0.5) return '0';
   if (a >= 1e6) return `${(n / 1e6).toFixed(2)}M`;
   if (a >= 1e4) return `${(n / 1e3).toFixed(1)}K`;
   return n.toLocaleString('en-US', { maximumFractionDigits: 0 });
 }
+/** Lots: whole numbers stay integers, fractional lots keep two decimals. */
+export const lots = (v: any) => fmt(v, num(v) !== null && Math.abs(v - Math.round(v)) > 1e-9 ? 2 : 0);
 export const signClass = (v: any) => {
   const n = num(v);
-  return n === null || n === 0 ? '' : n > 0 ? UI.pos : UI.neg;
+  return n === null || Math.abs(n) < 1e-5 ? '' : n > 0 ? UI.pos : UI.neg;
 };
 
 export function rows(cols: Columns | undefined | null, keys?: string[]): Row[] {

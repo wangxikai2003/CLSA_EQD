@@ -421,4 +421,7 @@ def summarise(cfg, mkt, actual, theo: Optional[Dict[str, Any]] = None) -> Dict[s
     }
     out = clean(summary)
     out["config"] = cfg
+    # Fractional futures lots need full precision to rebuild their exposure.
+    for k in ("hedge_qty", "hedge_target", "hedge_price", "futures_traded"):
+        out["daily"][k] = [float(v) if math.isfinite(v) else None for v in out_daily[k].astype(float)]
     return out

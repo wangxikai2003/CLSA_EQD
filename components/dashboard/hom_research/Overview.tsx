@@ -2,7 +2,7 @@ import React, { useMemo, useState } from 'react';
 import type { HomExperimentMeta, HomSummary, Row } from '../../../services/api_v1/homResearch';
 import { BRAND, UI } from '../../../utils/brand';
 import { ComparePicker, CompareTable, NavChart, useCompare } from './Compare';
-import { BUCKET_LABEL, costModeOf, costModeText, EXPOSURE_LABELS, lab, REGIME_LABEL, SIZING_LABEL, WEIGHT_LABEL } from './labels';
+import { BUCKET_LABEL, costModeOf, costModeText, EXPOSURE_LABELS, hedgeText, lab, REGIME_LABEL, SIZING_LABEL, WEIGHT_LABEL } from './labels';
 import { LedgerPanel } from './Ledger';
 import { MetricsPanel, useResearch } from './Research';
 import { Card, cny, cumulate, fmt, Kpis, Lines, pct, rows, signClass, Table, Tag } from './ui';
@@ -78,7 +78,7 @@ const StrategyCard: React.FC<{ s: HomSummary }> = ({ s }) => {
         {c.execution?.lag_days ? `，信号滞后 ${c.execution.lag_days} 日成交` : ''}。
         权重：{WEIGHT_LABEL[s.weights.method] || s.weights.method}（{s.weights.definition}）。
         规模：{lab(SIZING_LABEL, cons.sizing_mode)}。
-        对冲：{c.hedge?.enabled === false ? '关闭' : `每日收盘用期货对冲合计 Dollar Δ（比例 ${fmt(c.hedge?.hedge_ratio ?? 1, 2)}）`}。
+        {hedgeText(c)}。
         风险限额{c.risk?.enabled === false ? '关闭' : '开启，超限时缩放新开 Vintage'}。
         P&L 按期权与期货逐日盯市并扣除交易成本。
       </p>
@@ -91,6 +91,9 @@ const StrategyCard: React.FC<{ s: HomSummary }> = ({ s }) => {
               {l.lots != null ? ` · ${l.lots > 0 ? '+' : ''}${fmt(l.lots, 0)} lot` : ''}
             </span>
           ))}
+          <span data-testid="hom-hedge-chip" title={hedgeText(c)} className="px-2 py-1 text-[10px] font-bold rounded border bg-white border-slate-400 text-slate-600">
+            {c.hedge?.enabled === false ? 'Delta 对冲关闭' : `Futures Delta 对冲 · ${c.hedge?.round_lots === false ? '小数手' : `${c.hedge?.lot_unit ?? 1} 手取整`}`}
+          </span>
         </div>
       ) : null}
       <div className="grid grid-cols-2 md:grid-cols-4 gap-2 text-[10px] text-slate-500 mt-2">
@@ -190,7 +193,7 @@ export const Overview: React.FC<{ s: HomSummary; history: HomExperimentMeta[]; c
 
       <div className="grid xl:grid-cols-2 gap-4">
         <Card title="组合暴露">
-          <ExposureTable s={s} keys={['delta', 'net_dollar_delta', 'gamma', 'vega', 'gross_vega', 'theta', 'put_wing_vega', 'call_wing_vega', 'atm_vega', 'put_tail_notional', 'call_tail_notional', 'gross_notional']} />
+          <ExposureTable s={s} keys={['delta', 'futures_dollar_delta', 'net_dollar_delta', 'gamma', 'vega', 'gross_vega', 'theta', 'put_wing_vega', 'call_wing_vega', 'atm_vega', 'put_tail_notional', 'call_tail_notional', 'gross_notional']} />
           <div className="text-[11px] mt-2 text-slate-600">
             最差单日损失 <b className={signClass(s.exposure.max_loss)}>{cny(s.exposure.max_loss)}</b> · 最差压力损失{' '}
             <b className={signClass(-s.risk.max_stress_loss)}>{cny(-s.risk.max_stress_loss)}</b>

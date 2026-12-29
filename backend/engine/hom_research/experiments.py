@@ -309,6 +309,15 @@ def vintages(exp_id: str, offset: int = 0, limit: int = 200, date: Optional[str]
     return {"total": total, "items": [json.loads(r[0]) for r in rows]}
 
 
+# Legs closed today keep their realised daily P&L but no end-of-day exposure.
+_LIVE = "COALESCE(l.exit_date_actual, '') <> p.date"
+_EOD_CONTRACT_COLS = ", ".join(
+    [f"COUNT(DISTINCT CASE WHEN {_LIVE} THEN p.vintage_id END) AS vintages", "MAX(p.mark) AS mark",
+     f"SUM(CASE WHEN {_LIVE} THEN l.lots ELSE 0 END) AS lots"]
+    + [f"SUM(CASE WHEN {_LIVE} THEN p.{k} ELSE 0 END) AS {k}"
+       for k in ("market_value", "dollar_delta", "gamma", "vega", "theta", "unrealized_pnl")])
+
+
 def positions(exp_id: str, date: Optional[str] = None, vintage_id: Optional[str] = None,
               contract: Optional[str] = None, offset: int = 0, limit: int = 500) -> Dict[str, Any]:
     where, args = ["p.exp_id=?"], [exp_id]
@@ -336,10 +345,8 @@ def positions(exp_id: str, date: Optional[str] = None, vintage_id: Optional[str]
         agg = None
         if date:
             agg = [dict(r) for r in c.execute(
-                "SELECT l.contract, l.cp, l.strike, l.expiry, SUM(l.lots) AS lots, COUNT(DISTINCT p.vintage_id)"
-                " AS vintages, MAX(p.mark) AS mark, SUM(p.market_value) AS market_value,"
-                " SUM(p.dollar_delta) AS dollar_delta, SUM(p.gamma) AS gamma, SUM(p.vega) AS vega,"
-                f" SUM(p.theta) AS theta, SUM(p.unrealized_pnl) AS unrealized_pnl, SUM(p.daily_pnl) AS daily_pnl"
+                f"SELECT l.contract, l.cp, l.strike, l.expiry, {_EOD_CONTRACT_COLS},"
+                f" SUM(p.daily_pnl) AS daily_pnl"
                 f" {base} GROUP BY l.contract ORDER BY l.expiry, l.strike, l.cp", args)]
     items = [{k: r[k] for k in r.keys() if k != "exp_id"} for r in rows]
     return {"total": total, "items": items, "by_contract": agg}

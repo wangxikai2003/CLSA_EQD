@@ -120,6 +120,7 @@ export const PnlView: React.FC<{ s: HomSummary; onDrill: (d: Drill) => void }> =
     { label: '其余曲面归因', value: cny(comp('surface')), raw: comp('surface') },
     { label: '深尾翼 MTM', value: cny(sum(buckets, 'deep')), raw: sum(buckets, 'deep') },
     { label: 'Vega（ATM 水平）', value: cny(comp('vega')), raw: comp('vega') },
+    { label: '对冲后 Delta', value: cny(hedgeAdj), raw: hedgeAdj, note: 'Delta 归因 + 期货 MTM' },
   ];
 
   return (

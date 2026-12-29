@@ -2,7 +2,7 @@ import React, { useEffect, useMemo, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { fetchHomBlotter, fetchHomLedger, type HomLedger, type HomSummary, type Row } from '../../../services/api_v1/homResearch';
 import { BRAND, UI } from '../../../utils/brand';
-import { ACTION_LABEL, BUCKET_LABEL, BUCKET_ORDER, costModeOf, costModeText, lab, REGIME_LABEL, ROLE_LABEL } from './labels';
+import { ACTION_LABEL, BUCKET_LABEL, BUCKET_ORDER, costModeOf, costModeText, hedgeText, lab, REGIME_LABEL, ROLE_LABEL } from './labels';
 import { GreeksCross, useResearch } from './Research';
 import { Card, cny, CsvButton, fmt, Kpis, Lines, Notice, pct, seriesRows, signClass, Table, Toggles, useAsync, type Col } from './ui';
 
@@ -66,6 +66,24 @@ const Strip: React.FC<{ L: HomLedger }> = ({ L }) => {
   );
 };
 
+const HedgeLine: React.FC<{ s: HomSummary; date: string }> = ({ s, date }) => {
+  const i = s.daily.date.indexOf(date);
+  if (i < 0) return null;
+  const d = (k: string) => s.daily[k]?.[i];
+  const code = d('hedge_contract');
+  const target = d('hedge_target') || 0;
+  return (
+    <p className="text-[11px] text-slate-600" data-testid="hom-hedge-line">
+      <b className="text-[#000066]">{hedgeText(s.config)}</b>
+      {' · '}期权 Δ <span className="font-mono">{cny(d('option_dollar_delta'))}</span>
+      {' · '}期货 Δ <span className="font-mono">{cny(d('futures_dollar_delta'))}</span>
+      {' · '}对冲后净 Δ <b className="font-mono">{cny(d('net_dollar_delta'))}</b>
+      {code ? ` · ${code} 实际 ${qty(d('hedge_qty'))} 手（目标 ${fmt(target, 2)} 手）`
+        : s.config.hedge?.enabled !== false && target ? ` · 今日无期货持仓（目标 ${fmt(target, 2)} 手）` : ''}
+    </p>
+  );
+};
+
 export const LedgerPanel: React.FC<{ s: HomSummary; initialDate?: string; onVintage?: (v: string) => void; onContract?: (c: string) => void; greeks?: boolean }> = ({
   s, initialDate, onVintage, onContract, greeks = true,
 }) => {
@@ -89,7 +107,8 @@ export const LedgerPanel: React.FC<{ s: HomSummary; initialDate?: string; onVint
       if (t) (tags[b.ticker] ||= new Set()).add(t);
     });
     const rows: Row[] = L.rows.map((r) => ({ ...r, tags: [...(tags[r.ticker] || [])] }));
-    return L.view === 'aggregate' ? rows.sort((a, b) => Math.abs(b.total_pnl) - Math.abs(a.total_pnl)) : rows;
+    return L.view === 'aggregate' ? rows.sort((a, b) => Math.abs(b.total_pnl) - Math.abs(a.total_pnl))
+      : rows.sort((a, b) => Number(b.asset_type === 'FUTURE') - Number(a.asset_type === 'FUTURE'));
   }, [L]);
   const shown = all.filter((r) => (role === 'all' || r.leg_role === role || r.bucket === role) && (!onlyTrades || (view === 'day' ? r.n_trades > 0 : r.trade_days > 0)));
   const fills = !open ? [] : view === 'day' ? (L?.blotter || []).filter((b) => b.ticker === open) : (focus.data?.blotter || []).filter((b) => b.ticker === open);
@@ -119,6 +138,7 @@ export const LedgerPanel: React.FC<{ s: HomSummary; initialDate?: string; onVint
       {res.err && <p className={`${UI.neg} text-xs`}>{res.err}</p>}
       {L?.notices?.map((n) => <Notice key={n}>{n}</Notice>)}
       {L && <Strip L={L} />}
+      {L?.view === 'day' && <HedgeLine s={s} date={L.trade_date} />}
       <Table cols={cols} data={shown} maxH={460} onRow={(r) => setOpen(open === r.ticker ? null : r.ticker)} active={(r) => r.ticker === open}
         empty={res.loading ? '加载中…' : '没有符合条件的持仓'} />
       {open && (
@@ -141,6 +161,7 @@ export const LedgerPanel: React.FC<{ s: HomSummary; initialDate?: string; onVint
           <li>总盈亏 = 持有盈亏 + 交易盈亏 − 费用，全账户合计等于组合当日净 P&L。上方汇总为全账户口径。</li>
           <li>当前成本模式：{costModeText(costModeOf(s.config))}。</li>
           <li>Greeks：Dollar Δ = n·δ·m·F；Γ_c = n·γ·m·F²·0.01；ν = n·ν/100·m；Θ = n·Θ₁d·m。</li>
+          <li>期货 Dollar Δ 取自回测引擎记录的期货敞口；全账户收盘净 Greeks 与组合当日记录一致。</li>
           <li>保证金按中金所卖方公式估算：|空头手数|·m·(收盘价 + max(12%·标的 − 虚值额, 7%·标的))；期货 = |手数|·m·价格·12%。全周期视图显示期末日比例。</li>
         </ul>
       </details>

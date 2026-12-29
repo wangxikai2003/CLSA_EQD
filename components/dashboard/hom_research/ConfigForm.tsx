@@ -64,7 +64,7 @@ export const CostModeSwitch: React.FC<{ options: HomOptions; value: HomConfig; o
 const SECTIONS: [string, string, string][] = [
   ['lifecycle', '生命周期', '日历、退出日规则与 Call Skew 一致。'],
   ['budget', '预算', '按初始 NAV 的比例，平均分摊到预期存续的 Vintage。'],
-  ['hedge', 'Delta 对冲', '组合层汇总 Dollar-Delta，使用 Call Skew 相同的期货选择。'],
+  ['hedge', 'Delta 对冲', '每日收盘汇总组合 Dollar-Delta，使用 Call Skew 相同的期货选择。关闭整手取整并把最小交易单位设为 0，可按小数手完全对冲。'],
   ['filters', '筛选与流动性', '只使用当日及以前的数据。'],
   ['costs', '成交成本', '无 bid/ask 时价差由 vol bump 估算。'],
   ['risk', '风险限额', '各项为初始 NAV 的比例；空值表示不限制。'],
@@ -208,7 +208,10 @@ export const ConfigForm: React.FC<{
         return (
           <details key={sec} open={i < 3} className={`${UI.card} p-4`}>
             <summary className={`${UI.title} text-sm cursor-pointer`}>{title} <span className={`${UI.subtitle} font-normal ml-2`}>{hint}</span></summary>
-            <div className={`${grid} mt-3`}>{keys.map((k) => ctl(`${sec}.${k}`))}</div>
+            <div className={`${grid} mt-3`}>
+              {sec === 'hedge' && <Control path="hedge.toggle" f={{ k: 'enabled', l: '启用 Delta 对冲' }} value={value.hedge.enabled} fallback={def.hedge.enabled} onChange={(v) => set('hedge.enabled', v)} />}
+              {keys.map((k) => ctl(`${sec}.${k}`))}
+            </div>
             {sec === 'lifecycle' && (
               <div className="mt-3 text-xs">
                 <div className="flex items-center gap-2 mb-1">

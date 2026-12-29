@@ -26,6 +26,14 @@ MEDIAN_WINDOW = 252
 MEDIAN_MIN_OBS = 20
 GREEKS = ("delta", "gamma", "vega", "theta")
 _GREEK_SRC = {"delta": "dollar_delta", "gamma": "gamma", "vega": "vega", "theta": "theta"}
+# Account-level Greeks as recorded by the engine.
+_BOOK_GREEK = {"delta": "net_dollar_delta", "gamma": "gamma", "vega": "vega", "theta": "theta"}
+
+
+def _snap(x):
+    """Floating-point residue of an exactly offset book, in CNY."""
+    a = np.asarray(x, dtype=float)
+    return np.where(np.abs(a) < 1e-5, 0.0, a)
 
 _CACHE: "OrderedDict[tuple, Any]" = OrderedDict()
 _LOCK = threading.Lock()
@@ -249,6 +257,17 @@ class _Book:
         codes = [x or None for x in d.get("hedge_contract") or [None] * len(self.dates)]
         qty = np.nan_to_num(_col(d, "hedge_qty"))
         px = _col(d, "hedge_price")
+        fdd = _col(d, "futures_dollar_delta")
+        has_fdd = "futures_dollar_delta" in d
+        if has_fdd:
+            # Older experiments stored fractional futures lots to four decimals.
+            with np.errstate(invalid="ignore", divide="ignore"):
+                full = fdd / (mf * px)
+            gap = np.abs(full - qty)
+            # futures_dollar_delta and hedge_price also carry 1e-4 precision.
+            noise = 1e-4 / np.where(px > 0, mf * px, np.nan) + np.abs(qty) * 1e-4 / np.where(px > 0, px, np.nan)
+            fix = (qty != 0) & np.isfinite(full) & (gap <= 5.1e-5) & (gap > noise)
+            qty = np.where(fix, full, qty)
         mtm = np.nan_to_num(_col(d, "futures_mtm"))
         slip = np.nan_to_num(_col(d, "cost_futures_slippage"))
         fee = np.nan_to_num(_col(d, "cost_futures_fee")) + np.nan_to_num(_col(d, "cost_roll"))
@@ -275,7 +294,9 @@ class _Book:
                 r.update(trade_date=date, i=i, asset_type="FUTURE", leg_role="HEDGE_FUT", bucket="futures",
                          multiplier=mf, trade_qty=q, avg_trade_price=r["close_price"] if q else np.nan,
                          trading_pnl=-slip[i] * share, fee=fee[i] * share,
-                         eod_delta=r["curr_pos"] * mf * r["close_price"], eod_gamma=0.0, eod_vega=0.0, eod_theta=0.0,
+                         eod_delta=(float(fdd[i]) if has_fdd and r["curr_pos"] and math.isfinite(fdd[i])
+                                    else r["curr_pos"] * mf * r["close_price"] if r["curr_pos"] else 0.0),
+                         eod_gamma=0.0, eod_vega=0.0, eod_theta=0.0,
                          forward=r["close_price"], n_trades=int(q != 0),
                          action=("FUTURES_ROLL" if roll[i] else "EOD_DELTA_HEDGE") if q else None)
                 r["total_pnl"] = r["holding_pnl"] + r["trading_pnl"] - r["fee"]
@@ -421,6 +442,11 @@ def ledger(exp_id: str, trade_date: Optional[str] = None, view: str = "day",
         if ticker and len(df):
             df = df[df["ticker"] == ticker]
         g = {f"eod_{k}": float(df[f"eod_{k}"].sum()) if len(df) else 0.0 for k in GREEKS}
+        if not ticker:
+            for k, src in _BOOK_GREEK.items():
+                v = (d.get(src) or [None] * (last + 1))[i]
+                if v is not None:
+                    g[f"eod_{k}"] = float(_snap(v))
         summ = {k: float(df[k].sum()) if len(df) else 0.0 for k in ("holding_pnl", "trading_pnl", "fee", "total_pnl")}
         summ.update(g, n_trades=len(blot), **_margin(df, date, float(spot[i]), float(nav[i])))
         summ["nav"] = float(nav[i])
@@ -520,7 +546,9 @@ def _book_series(b: _Book) -> Dict[str, Any]:
             greeks[f"call_eod_{g}"] = _r(c_, 1)
             greeks[f"put_eod_{g}"] = _r(p_, 1)
             greeks[f"future_eod_{g}"] = _r(f_, 1)
-            greeks[f"total_eod_{g}"] = _r(c_ + p_ + f_, 1)
+            src = _BOOK_GREEK[g]
+            total = _snap(_col(d, src)) if src in d else c_ + p_ + f_
+            greeks[f"total_eod_{g}"] = _r(total, 4)
         lots = P["lots"].to_numpy()
         out["pnl_split"] = {
             "dates": b.dates,
@@ -805,7 +833,7 @@ def research(exp_id: str) -> Dict[str, Any]:
         loss = np.nan_to_num(_col(d, "nav"))
         peak = np.maximum.accumulate(np.concatenate([[nav0], loss]))[1:]
         return {
-            "id": exp_id, "strategy_id": s["strategy_id"], "view_version": 1,
+            "id": exp_id, "strategy_id": s["strategy_id"], "view_version": 2,
             "summary": {"start": b.dates[0], "end": b.dates[-1], "final_nav": float(loss[-1]),
                         "final_nav_multiple": float(loss[-1] / nav0), "first_open": first,
                         "cost_mode": execution.cost_mode(cfg)},

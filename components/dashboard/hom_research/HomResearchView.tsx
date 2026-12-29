@@ -5,7 +5,7 @@ import {
 } from '../../../services/api_v1/homResearch';
 import { BRAND, UI } from '../../../utils/brand';
 import { ConfigForm, CostModeSwitch, flattenConfig } from './ConfigForm';
-import { costModeOf, costModeText, lab, WEIGHT_LABEL } from './labels';
+import { costModeOf, costModeText, hedgeText, lab, WEIGHT_LABEL } from './labels';
 import { LedgerDrawer } from './Ledger';
 import { MarketView } from './MarketView';
 import { Overview } from './Overview';
@@ -223,7 +223,7 @@ const StrategyPage: React.FC<{ sid: string; options: HomOptions; memo: Record<st
           <div className="w-full flex flex-wrap items-center gap-3 border-t border-slate-100 pt-3" data-testid="hom-quick">
             <Toggles label="Index" items={options.universes.map((u) => ({ key: u.key, label: u.label }))} value={cfg.universe} onChange={(k) => edit((c) => { c.universe = k; })} />
             <Toggles label="Side" items={options.directions.map((k) => ({ key: k, label: k === 'long' ? 'Long' : 'Short' }))} value={cfg.direction} onChange={(k) => edit((c) => { c.direction = k; })} />
-            <Toggles label="Hedger" items={[{ key: 'on', label: 'On' }, { key: 'off', label: 'Off' }]} value={cfg.hedge.enabled ? 'on' : 'off'} onChange={(k) => edit((c) => { c.hedge.enabled = k === 'on'; })} />
+            <Toggles label="Delta Hedge" items={[{ key: 'on', label: 'On' }, { key: 'off', label: 'Off' }]} value={cfg.hedge.enabled ? 'on' : 'off'} onChange={(k) => edit((c) => { c.hedge.enabled = k === 'on'; })} />
             <Toggles label="Risk" items={[{ key: 'on', label: 'On' }, { key: 'off', label: 'Off' }]} value={cfg.risk.enabled ? 'on' : 'off'} onChange={(k) => edit((c) => { c.risk.enabled = k === 'on'; })} />
             {options.cost_modes?.length ? <Toggles label="Cost" items={options.cost_modes} value={costModeOf(cfg)} onChange={(k) => edit((c) => { c.costs.mode = k; })} /> : null}
             {dirty && <button type="button" className="text-[10px] text-slate-500 underline" onClick={() => setCfg(withDefaults(def, res.config))}>撤销修改</button>}
@@ -239,6 +239,7 @@ const StrategyPage: React.FC<{ sid: string; options: HomOptions; memo: Record<st
             当前结果成本模式：{costModeText(costModeOf(res.config))}
           </span>
         )}
+        {res && <span data-testid="hom-hedge-status" className="rounded border border-[#000066] px-2.5 py-1 text-xs font-bold" style={{ color: BRAND.blue }}>{hedgeText(res.config)}</span>}
         {res && costModeOf(cfg) !== costModeOf(res.config) && (
           <span className={UI.subtitle}>已选 {costModeText(costModeOf(cfg))}，重新回测后生效</span>
         )}

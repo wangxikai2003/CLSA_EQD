@@ -7,7 +7,7 @@ import { BUCKET_LABEL, lab, STATUS_LABEL } from './labels';
 import type { Drill } from './PnlView';
 import { Blotter, LedgerPanel, MarginSeries } from './Ledger';
 import { GreeksSeries } from './Research';
-import { Card, cny, CsvButton, cumulate, DrillContext, fmt, Kpis, Lines, pct, rows, Segments, Table, useAsync, type Col } from './ui';
+import { Card, cny, CsvButton, cumulate, DrillContext, fmt, Kpis, Lines, lots, pct, rows, Segments, Table, useAsync, type Col } from './ui';
 
 const PAGE = 100;
 const cpFmt = (v: any) => <span style={{ color: v === 'P' ? BRAND.citicRed : BRAND.blue, fontWeight: 700 }}>{v === 'P' ? 'Put' : 'Call'}</span>;
@@ -44,7 +44,7 @@ const LEG_COLS: Col[] = [
   { key: 'cp', label: '类型', left: true, f: cpFmt },
   { key: 'strike', label: 'K' },
   { key: 'bucket', label: '档位', left: true, f: (v) => lab(BUCKET_LABEL, v) },
-  { key: 'lots', label: '手数', f: (v) => fmt(v, 0), sign: true },
+  { key: 'lots', label: '手数', f: lots, sign: true },
   { key: 'multiplier', label: '乘数' },
   { key: 'entry_dte', label: '入场 DTE' },
   { key: 'entry_mark', label: '入场收盘', f: (v) => fmt(v) },
@@ -65,7 +65,8 @@ const LEG_COLS: Col[] = [
 const POS_COLS: Col[] = [
   { key: 'date', label: '日期', left: true },
   { key: 'contract', label: '合约', left: true },
-  { key: 'lots', label: '手数', f: (v) => fmt(v, 0), sign: true },
+  { key: 'lots', label: '手数', f: lots, sign: true },
+  { key: 'state', label: '状态', left: true, f: (_v, r) => (r.exit_date_actual === r.date ? '当日退出' : '存续') },
   { key: 'mark', label: 'Mark', f: (v) => fmt(v) },
   { key: 'iv', label: 'IV', f: (v) => pct(v, 1) },
   { key: 'F', label: '远期', f: (v) => fmt(v, 1) },
@@ -80,6 +81,10 @@ const POS_COLS: Col[] = [
   { key: 'daily_pnl', label: '日 P&L', f: cny, sign: true },
 ];
 
+/** A leg closed today has no end-of-day exposure left. */
+const eodLeg = (r: Row): Row => (r.exit_date_actual === r.date
+  ? { ...r, dollar_delta: 0, gamma: 0, vega: 0, theta: 0, market_value: 0, unrealized_pnl: 0 } : r);
+
 const Detail: React.FC<{ id: string; vintage?: string; contract?: string; onClose: () => void; onVintage: (v: string) => void }> = ({
   id, vintage, contract, onClose, onVintage,
 }) => {
@@ -88,7 +93,7 @@ const Detail: React.FC<{ id: string; vintage?: string; contract?: string; onClos
   const q = vintage ? { vintage_id: vintage } : { contract };
   const legs = useAsync(() => fetchHomLegs(id, { ...q, limit: 1000 }), [id, vintage, contract]);
   const pos = useAsync<PositionsPage>(() => fetchHomPositions(id, { ...q, limit: 5000 }), [id, vintage, contract]);
-  const all = pos.data?.items || [];
+  const all = useMemo(() => (pos.data?.items || []).map(eodLeg), [pos.data]);
   const series = useMemo(() => {
     const m = new Map<string, Row>();
     all.forEach((r) => {
@@ -164,12 +169,12 @@ export const PositionsView: React.FC<{ s: HomSummary; drill: Drill | null }> = (
         <Kpis items={[
           { label: '存续 Vintage', value: fmt(d('vintages_live'), 0), note: `新开 ${d('vintages_open') ?? 0} · 退出 ${d('vintages_exit') ?? 0}` },
           { label: '期权合约数', value: fmt(d('contracts_live'), 0), note: `${d('legs_live') ?? 0} 条腿` },
-          { label: '期权净手数', value: fmt(d('option_lots_net'), 0), raw: d('option_lots_net') },
+          { label: '期权净手数', value: lots(d('option_lots_net')), raw: d('option_lots_net') },
           { label: '期权 Dollar-Δ', value: cny(d('option_dollar_delta')), raw: d('option_dollar_delta') },
           { label: '期货 Dollar-Δ', value: cny(d('futures_dollar_delta')), raw: d('futures_dollar_delta') },
           { label: '净 Dollar-Δ', value: cny(d('net_dollar_delta')), raw: d('net_dollar_delta') },
           { label: '期货合约', value: d('hedge_contract') || '—' },
-          { label: '目标 / 实际期货', value: `${fmt(d('hedge_target'), 2)} / ${fmt(d('hedge_qty'), 0)}` },
+          { label: '目标 / 实际期货', value: `${fmt(d('hedge_target'), 2)} / ${lots(d('hedge_qty'))}` },
           { label: 'Gamma', value: cny(d('gamma')), raw: d('gamma') },
           { label: 'Vega', value: cny(d('vega')), raw: d('vega') },
           { label: 'Theta', value: cny(d('theta')), raw: d('theta') },
@@ -181,7 +186,7 @@ export const PositionsView: React.FC<{ s: HomSummary; drill: Drill | null }> = (
         <LedgerPanel s={s} initialDate={day} onVintage={(v) => { setContract(undefined); setVintage(v); }} onContract={(c) => { setVintage(undefined); setContract(c); }} />
       </Card>
 
-      <Card title="当日持仓" hint="点击合约查看该合约全部记录" right={
+      <Card title="当日期权持仓" hint="点击合约查看该合约全部记录。Greeks 与市值为日终口径，当日退出的腿只保留日 P&L。期货对冲见上方指标和台账。" right={
         <Segments name="持仓视图" value={view} onChange={setView} items={[{ key: 'contract', label: '按合约汇总' }, { key: 'leg', label: '按 Vintage 腿' }]} />
       }>
         <Err e={pos.err} />
@@ -189,7 +194,7 @@ export const PositionsView: React.FC<{ s: HomSummary; drill: Drill | null }> = (
           <Table data={pos.data?.by_contract || []} empty={pos.loading ? '加载中…' : '当日无持仓'} onRow={(r) => { setVintage(undefined); setContract(r.contract); }} cols={[
             { key: 'contract', label: '合约', left: true }, { key: 'cp', label: '类型', left: true, f: cpFmt }, { key: 'strike', label: 'K' },
             { key: 'expiry', label: '到期', left: true }, { key: 'vintages', label: 'Vintage' },
-            { key: 'lots', label: '净手数', f: (v) => fmt(v, 0), sign: true }, { key: 'mark', label: 'Mark', f: (v) => fmt(v) },
+            { key: 'lots', label: '净手数', f: lots, sign: true }, { key: 'mark', label: 'Mark', f: (v) => fmt(v) },
             { key: 'market_value', label: '市值', f: cny, sign: true }, { key: 'dollar_delta', label: 'Dollar-Δ', f: cny, sign: true },
             { key: 'gamma', label: 'Gamma', f: cny, sign: true }, { key: 'vega', label: 'Vega', f: cny, sign: true },
             { key: 'theta', label: 'Theta', f: cny, sign: true }, { key: 'unrealized_pnl', label: '未实现', f: cny, sign: true },
@@ -197,7 +202,7 @@ export const PositionsView: React.FC<{ s: HomSummary; drill: Drill | null }> = (
           ]} />
         ) : (
           <>
-            <Table data={pos.data?.items || []} empty={pos.loading ? '加载中…' : '当日无持仓'} onRow={(r) => { setContract(undefined); setVintage(r.vintage_id); }}
+            <Table data={(pos.data?.items || []).map(eodLeg)} empty={pos.loading ? '加载中…' : '当日无持仓'} onRow={(r) => { setContract(undefined); setVintage(r.vintage_id); }}
               cols={[{ key: 'vintage_id', label: 'Vintage', left: true }, { key: 'bucket', label: '档位', left: true, f: (v) => lab(BUCKET_LABEL, v) }, ...POS_COLS.slice(1)]} />
             <div className="flex justify-end mt-2"><Pager total={pos.data?.total || 0} offset={offset} onChange={setOffset} /></div>
           </>
@@ -228,8 +233,8 @@ export const PositionsView: React.FC<{ s: HomSummary; drill: Drill | null }> = (
       <Card title="期货交易记录" right={<CsvButton name={`hom_futures_${s.id}.csv`} cols={['date', 'hedge_contract', 'hedge_target', 'hedge_qty', 'futures_traded', 'hedge_price', 'hedge_roll', 'futures_mtm', 'fc']} data={trades} />}>
         <Table maxH={280} data={trades} empty="无期货交易" onRow={(r) => go(dates.indexOf(r.date))} cols={[
           { key: 'date', label: '日期', left: true }, { key: 'hedge_contract', label: '合约', left: true },
-          { key: 'hedge_target', label: '目标', f: (v) => fmt(v) }, { key: 'hedge_qty', label: '实际', f: (v) => fmt(v, 0) },
-          { key: 'futures_traded', label: '成交手数', f: (v) => fmt(v, 0) }, { key: 'hedge_price', label: '价格', f: (v) => fmt(v, 1) },
+          { key: 'hedge_target', label: '目标', f: (v) => fmt(v) }, { key: 'hedge_qty', label: '实际', f: lots },
+          { key: 'futures_traded', label: '成交手数', f: lots }, { key: 'hedge_price', label: '价格', f: (v) => fmt(v, 1) },
           { key: 'hedge_roll', label: '换月', f: (v) => (v ? '是' : '') }, { key: 'futures_mtm', label: '期货 MTM', f: cny, sign: true },
           { key: 'fc', label: '期货成本', f: cny },
         ]} />

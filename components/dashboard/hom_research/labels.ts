@@ -27,7 +27,7 @@ export const SIZING_LABEL: Record<string, string> = {
 export const EXPOSURE_LABELS: [string, string, string][] = [
   ['delta', '期权 Delta', '元，n·δ·m·F'],
   ['futures_dollar_delta', '期货 Dollar-Delta', '元'],
-  ['net_dollar_delta', '净 Dollar-Delta', '元'],
+  ['net_dollar_delta', '净 Dollar-Delta', '元，对冲后'],
   ['gamma', 'Gamma', '元，标的每变动 1% 的 Delta 变化'],
   ['vega', '净 Vega', '元 / vol pt'],
   ['gross_vega', 'Gross Vega', '元 / vol pt'],
@@ -44,7 +44,7 @@ export const EXPOSURE_LABELS: [string, string, string][] = [
 ];
 
 export const ATTR_LABEL: Record<string, string> = {
-  theta: 'Theta', delta: 'Delta', gamma: 'Gamma', vega: 'Vega（ATM 水平）', skew: 'Skew', surface: '其余曲面',
+  theta: 'Theta', delta: 'Delta（期权，对冲前）', gamma: 'Gamma', vega: 'Vega（ATM 水平）', skew: 'Skew', surface: '其余曲面',
   expiry: '到期结算', residual: '残差',
 };
 
@@ -103,3 +103,11 @@ export const DECOMP_LABEL: Record<string, string> = {
   vega: 'Vega', skew: 'Skew', surface: '其余曲面', theta: 'Theta', gamma: 'Gamma', net_delta: 'Net Delta（对冲后）',
   expiry: '到期结算', residual: '残差', cost: '交易成本',
 };
+
+export function hedgeText(c: Record<string, any>): string {
+  const h = c?.hedge || {};
+  if (h.enabled === false) return 'Delta 对冲关闭';
+  const unit = h.round_lots === false ? '期货按小数手数' : `期货按 ${h.lot_unit ?? 1} 手取整`;
+  const min = h.min_trade_unit ? `，最小调仓 ${h.min_trade_unit} 手` : '';
+  return `日终期货 Delta 对冲开启（比例 ${h.hedge_ratio ?? 1}，${unit}${min}）`;
+}
