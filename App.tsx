@@ -8,6 +8,7 @@ import VolatilitySurfaceChart from './components/VolatilitySurface';
 import BoosterResearch from './components/BoosterResearch';
 import DashboardLayout from './components/dashboard/DashboardLayout';
 import QisView from './components/dashboard/QisView';
+import HomResearchView from './components/dashboard/hom_research/HomResearchView';
 import EventDrivenStudyView from './components/dashboard/EventDrivenStudyView';
 import { PayoffChart, GreeksChart, GreekOverlaySeries } from './components/Charts';
 import StrikeAxisToggle from './components/StrikeAxisToggle';
@@ -29,6 +30,7 @@ enum ActiveTab {
     VOL_SURFACE = 'Vol Surface',
     MARKET = 'Market Data',
     QIS = 'QIS',
+    HOM_RESEARCH = 'HOM Research',
     EVENT_DRIVEN = 'Event',
 }
 
@@ -438,7 +440,7 @@ const App: React.FC = () => {
              </div>
           </div>
           <div className="flex flex-wrap bg-[#000044] rounded p-1 gap-1 max-w-[70%]">
-             {[ActiveTab.VANILLA, ActiveTab.EXOTIC, ActiveTab.QIS, ActiveTab.RESEARCH, ActiveTab.VOL_SURFACE, ActiveTab.MARKET, ActiveTab.EVENT_DRIVEN].map(tab => (
+             {[ActiveTab.VANILLA, ActiveTab.EXOTIC, ActiveTab.QIS, ActiveTab.HOM_RESEARCH, ActiveTab.RESEARCH, ActiveTab.VOL_SURFACE, ActiveTab.MARKET, ActiveTab.EVENT_DRIVEN].map(tab => (
                  <button 
                     key={tab}
                     onClick={() => setActiveTab(tab)}
@@ -447,6 +449,7 @@ const App: React.FC = () => {
                     {tab === ActiveTab.VANILLA && <BarChart2 size={14} />}
                     {tab === ActiveTab.EXOTIC && <Zap size={14} />}
                     {tab === ActiveTab.QIS && <Layers size={14} />}
+                    {tab === ActiveTab.HOM_RESEARCH && <BarChart3 size={14} />}
                     {tab === ActiveTab.RESEARCH && <Microscope size={14} />}
                     {tab === ActiveTab.VOL_SURFACE && <Grid size={14} />}
                     {tab === ActiveTab.MARKET && <LineChart size={14} />}
@@ -1296,6 +1299,8 @@ const App: React.FC = () => {
         )}
 
         {activeTab === ActiveTab.QIS && <QisView />}
+
+        {activeTab === ActiveTab.HOM_RESEARCH && <HomResearchView />}
 
         {activeTab === ActiveTab.EVENT_DRIVEN && <EventDrivenStudyView />}
 

@@ -152,6 +152,15 @@ except Exception as _v1_err:  # pragma: no cover
 
     logging.getLogger("clsa").warning("api v1 routers not loaded: %s", _v1_err)
 
+try:
+    from api.v1 import hom_research as hom_research_routes
+
+    app.include_router(hom_research_routes.router, prefix="/api/v1/hom-research")
+except Exception as _homr_err:  # pragma: no cover
+    import logging
+
+    logging.getLogger("clsa").warning("HOM Research router not loaded: %s", _homr_err)
+
 
 def connect() -> sqlite3.Connection:
     global DB_PATH
