@@ -387,30 +387,34 @@ def raw_weights(mkt, ch, cfg, spec, rows: np.ndarray, sides: List[str], shares: 
     return signs * mag
 
 
-def scale_to_budget(mkt, ch, cfg, spec, rows, sides, raw, budget_frac: float, nav_base: float) -> np.ndarray:
+def scale_to_budget(mkt, ch, cfg, spec, rows, sides, raw, budget_frac: float, nav_base: float,
+                    buckets: Optional[Sequence[str]] = None) -> np.ndarray:
     """Scale raw weights onto one vintage's share of the portfolio budget."""
-    mode = cfg["construction"]["sizing_mode"]
+    c = cfg["construction"]
+    mode = c["sizing_mode"]
     b = cfg["budget"]
     mult = mkt.row_mult[rows]
-    if mode in ("gross_vega", "bucket_risk"):
+    if mode == "gross_vega":
         v = mkt.vega[rows] / 100.0 * mult
+        g = float((np.abs(raw) * v).sum())
         target = b["vega_budget_frac"] * nav_base * budget_frac
-        if mode == "gross_vega":
-            g = float((np.abs(raw) * v).sum())
-            return raw * (target / g) if g > 0 else raw * 0
-        ss = side_shares(cfg)
+        return raw * (target / g) if g > 0 else raw * 0
+    if mode == "bucket_risk":
+        # Each of the five buckets independently receives its configured share of
+        # the stress-risk budget; a missing bucket's share stays unused.
+        rb = _stress_per_lot(mkt, rows, sides)
+        target = b["bucket_risk_budget_frac"] * nav_base * budget_frac
+        names = np.array(list(buckets) if buckets is not None else list(sides))
+        share = {n: (c["buckets"][n]["share"] * c[f"{BUCKET_SIDE[n]}_weight"] if c["buckets"][n]["enabled"] else 0.0)
+                 for n in BUCKETS}
+        tot = sum(share.values()) or 1.0
         out = np.zeros_like(raw)
-        sa = np.array(sides)
-        if cfg["construction"]["weight_method"] == "theoretical_moment":
-            g = np.abs(raw) * v
-            tot = g.sum()
-            ss = {s: float(g[sa == s].sum() / tot) if tot > 0 else 0.0 for s in ss}
-        for s in ("put", "call", "atm"):
-            m = sa == s
+        for n in BUCKETS:
+            m = names == n
             if m.any():
-                g = float((np.abs(raw[m]) * v[m]).sum())
+                g = float((np.abs(raw[m]) * rb[m]).sum())
                 if g > 0:
-                    out[m] = raw[m] * target * ss[s] / g
+                    out[m] = raw[m] * target * share[n] / tot / g
         return out
     if mode == "dollar_notional":
         g = float((np.abs(raw) * mult * mkt.F[rows]).sum())
@@ -487,7 +491,7 @@ def actual_proposal(mkt, ch, cfg, spec, tradable, budget_frac: float, nav_base: 
                             "reason": f"missing_{s}_side"})
                 return None
     raw = raw_weights(mkt, ch, cfg, spec, rows, sides, shares)
-    lots = scale_to_budget(mkt, ch, cfg, spec, rows, sides, raw, budget_frac, nav_base)
+    lots = scale_to_budget(mkt, ch, cfg, spec, rows, sides, raw, budget_frac, nav_base, buckets)
     keep = np.isfinite(lots) & (np.abs(lots) > 1e-12)
     if not keep.any():
         return None

@@ -24,5 +24,5 @@ def default_config() -> Dict[str, Any]:
     }
     cfg["budget"]["vega_budget_frac"] = 0.0010
     cfg["budget"]["moment_budget_frac"] = 0.0002
-    cfg["budget"]["notional_budget_frac"] = 2.0
+    cfg["budget"]["notional_budget_frac"] = 1.5
     return cfg

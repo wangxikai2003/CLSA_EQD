@@ -224,6 +224,9 @@ def test_sizing_modes(mkt, mode):
         assert abs(p.moment_exposure) == pytest.approx(b["moment_budget_frac"] * 1e8 / 14)
     elif mode == "dollar_notional":
         assert (np.abs(p.lots) * 100 * mkt.F[p.rows]).sum() == pytest.approx(b["notional_budget_frac"] * 1e8 / 14)
+    elif mode == "bucket_risk":
+        rb = C._stress_per_lot(mkt, p.rows, C.leg_sides(p.buckets))
+        assert (np.abs(p.lots) * rb).sum() == pytest.approx(b["bucket_risk_budget_frac"] * 1e8 / 14)
     else:
         assert (np.abs(p.lots) * mkt.vega[p.rows]).sum() == pytest.approx(b["vega_budget_frac"] * 1e8 / 14)
 

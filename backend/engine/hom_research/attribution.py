@@ -36,7 +36,7 @@ def attribute(
     Order: time and rate -> forward (delta linear, gamma the remainder) ->
     parallel ATM shift -> linear skew-slope change -> remaining surface.
     Settled legs go wholly to expiry. Stale marks have zero P&L. Legs whose IV
-    is unreliable on either day put the full surface move in surface and are
+    is unreliable on either day put the full IV move in vega and are
     reported as estimated.
     """
     total = (mark1 - mark0) * qty_mult

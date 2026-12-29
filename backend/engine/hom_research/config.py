@@ -109,6 +109,7 @@ def base_config() -> Dict[str, Any]:
             "vega_budget_frac": 0.0010,
             "notional_budget_frac": 3.0,
             "moment_budget_frac": 0.0010,
+            "bucket_risk_budget_frac": 0.10,
             "expected_vintages": None,
             "compound_with_nav": False,
         },

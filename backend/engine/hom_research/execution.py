@@ -66,8 +66,9 @@ def option_fills(
         base = np.where(real, real_quote, quote)
         spread_pts = np.where(buy, base - mark, mark - base)
         if mode == "conservative":
-            slip_pts = (c["option_slippage_ticks"] * c["tick"]
-                        + c["option_slippage_spread_frac"] * np.abs(spread_pts)) * k
+            # Proxy spreads already carry the cost multiplier.
+            frac = np.where(real, k, 1.0) * c["option_slippage_spread_frac"]
+            slip_pts = c["option_slippage_ticks"] * c["tick"] * k + frac * np.abs(spread_pts)
         # Estimated costs on cheap options are capped as a share of the mark.
         cap = c["spread_cap_frac"] * mark
         over = estimated & (spread_pts + slip_pts > cap)
