@@ -1,4 +1,6 @@
-import { API_BASE, cache, getJson, postJson } from './http';
+import { API_BASE, cache, getJsonWithRetry, postJson } from './http';
+
+const getJson = <T,>(path: string) => getJsonWithRetry<T>(path, { maxAttempts: 4 });
 
 export const HOM_SKEWNESS = 'hom_research_skewness';
 export const HOM_KURTOSIS = 'hom_research_kurtosis';
@@ -22,6 +24,7 @@ export interface HomOptions {
   weight_definitions: Record<string, string>;
   engine_version: string;
   defaults: Record<string, HomConfig>;
+  storage?: 'cloud' | 'local';
 }
 
 export interface HomExperimentMeta {
@@ -41,6 +44,7 @@ export interface HomExperimentMeta {
   cost_mode?: string;
   metrics: Row | null;
   config?: HomConfig;
+  driver?: 'request';
 }
 
 export interface PortfolioBlock {
@@ -148,6 +152,8 @@ export const submitHomBacktest = (strategy_id: string, config: HomConfig, name?:
 
 export const listHomExperiments = (strategy_id?: string, limit = 50) =>
   getJson<{ items: HomExperimentMeta[] }>(`${BASE}/experiments${query({ strategy_id, limit })}`);
+
+export const runHomExperiment = (id: string) => send<HomExperimentMeta>(`${BASE}/experiments/${id}/run`, {});
 
 export const fetchHomStatus = (id: string) => getJson<HomExperimentMeta>(`${BASE}/experiments/${id}/status`);
 

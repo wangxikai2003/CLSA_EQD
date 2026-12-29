@@ -1,11 +1,17 @@
-"""Local sqlite storage and background jobs for HOM Research experiments."""
+"""Experiment storage and jobs for HOM Research.
+
+Locally results go to sqlite and run in background threads. With Cloud SQL and
+GCS configured, ``cloud_store`` persists them and jobs run inside a request.
+"""
 from __future__ import annotations
 
+import gc
 import gzip
 import json
 import os
 import sqlite3
 import threading
+import time
 import traceback
 import uuid
 from contextlib import contextmanager
@@ -17,6 +23,7 @@ import numpy as np
 import pandas as pd
 
 import data_paths
+from engine.hom_research import cloud_store
 from engine.hom_research.analytics import clean, records
 from engine.hom_research.backtest import POSITION_COLS, run_experiment
 from engine.hom_research.config import COST_MODE_LABELS, build_config, config_hash, normalize_strategy
@@ -63,8 +70,19 @@ def db_path() -> Path:
     return Path(os.environ.get("HOM_RESEARCH_DB") or DEFAULT_DB)
 
 
+def _cloud() -> Optional[cloud_store.CloudStore]:
+    return cloud_store.get(_SCHEMA) if cloud_store.enabled() else None
+
+
 @contextmanager
-def connect():
+def connect(exp_id: Optional[str] = None):
+    cloud = _cloud()
+    if cloud is not None:
+        if exp_id is None:
+            raise RuntimeError("cloud ledger access needs an experiment id")
+        with cloud.ledger(exp_id) as conn:
+            yield conn
+        return
     path = db_path()
     with _INIT_LOCK:
         if str(path) not in _INIT or not path.exists():
@@ -90,6 +108,8 @@ def connect():
 
 
 def _now() -> str:
+    if cloud_store.enabled():
+        return cloud_store.now_text()
     return datetime.now().isoformat(timespec="seconds")
 
 
@@ -129,6 +149,10 @@ def create(cfg: Dict[str, Any], name: Optional[str] = None, saved: bool = True) 
     mode = cfg["costs"].get("mode", "default")
     if not name and mode != "default":
         label += f" {COST_MODE_LABELS[mode]}"
+    cloud = _cloud()
+    if cloud is not None:
+        cloud.create(exp_id, cfg, label, config_hash(cfg), saved)
+        return exp_id
     with connect() as c:
         c.execute(
             "INSERT INTO experiments (id, strategy_id, name, universe, direction, config_hash, status, progress,"
@@ -140,6 +164,10 @@ def create(cfg: Dict[str, Any], name: Optional[str] = None, saved: bool = True) 
 
 
 def _update(exp_id: str, **kw: Any) -> None:
+    cloud = _cloud()
+    if cloud is not None:
+        cloud.update(exp_id, **kw)
+        return
     cols = ", ".join(f"{k}=?" for k in kw)
     with connect() as c:
         c.execute(f"UPDATE experiments SET {cols} WHERE id=?", (*kw.values(), exp_id))
@@ -151,61 +179,141 @@ def store_result(exp_id: str, result: Dict[str, Any]) -> None:
     legs: pd.DataFrame = actual["legs"]
     vins: pd.DataFrame = actual["vintages"]
     pos: pd.DataFrame = actual["positions"]
+    metrics = json.dumps(clean(headline(summary)))
+    cloud = _cloud()
+    if cloud is not None:
+        cloud.save_result(exp_id, blob, metrics, lambda c: _write_ledger(c, exp_id, legs, vins, pos, mkt))
+        return
     with connect() as c:
         for t in ("vintages", "legs", "positions"):
             c.execute(f"DELETE FROM {t} WHERE exp_id=?", (exp_id,))
-        if len(vins):
-            recs = records(vins)
-            c.executemany(
-                "INSERT INTO vintages VALUES (?,?,?,?,?)",
-                [(exp_id, r["vintage_id"], r["open_date"], r["exit_date"], json.dumps(r)) for r in recs],
-            )
-        if len(legs):
-            frame = legs.reindex(columns=list(LEG_COLS))
-            rows = [(exp_id, *(_cell(v) for v in row)) for row in frame.itertuples(index=False, name=None)]
-            c.executemany(f"INSERT INTO legs VALUES ({','.join('?' * (len(LEG_COLS) + 1))})", rows)
-            if len(pos):
-                dates = np.asarray(mkt.dates, dtype=object)[pos["date_i"].to_numpy(np.int64)]
-                leg_ids = pos["leg"].to_numpy(np.int64)
-                vid = legs["vintage_id"].to_numpy(object)[leg_ids]
-                vals = pos[list(POSITION_COLS[2:])].round(6).to_numpy().tolist()
-                c.executemany(
-                    f"INSERT INTO positions VALUES ({','.join('?' * (len(POS_DB) + 1))})",
-                    ((exp_id, dt, vv, li, *rest) for dt, vv, li, rest in
-                     zip(dates.tolist(), vid.tolist(), leg_ids.tolist(), vals)),
-                )
+        _write_ledger(c, exp_id, legs, vins, pos, mkt)
         c.execute(
             "UPDATE experiments SET status='done', progress=1, stage='done', finished_at=?, metrics_json=?,"
             " summary=?, error=NULL WHERE id=?",
-            (_now(), json.dumps(clean(headline(summary))), blob, exp_id),
+            (_now(), metrics, blob, exp_id),
         )
+
+
+def _write_ledger(c: sqlite3.Connection, exp_id: str, legs: pd.DataFrame, vins: pd.DataFrame,
+                  pos: pd.DataFrame, mkt) -> None:
+    if len(vins):
+        recs = records(vins)
+        c.executemany(
+            "INSERT INTO vintages VALUES (?,?,?,?,?)",
+            [(exp_id, r["vintage_id"], r["open_date"], r["exit_date"], json.dumps(r)) for r in recs],
+        )
+    if len(legs):
+        frame = legs.reindex(columns=list(LEG_COLS))
+        rows = [(exp_id, *(_cell(v) for v in row)) for row in frame.itertuples(index=False, name=None)]
+        c.executemany(f"INSERT INTO legs VALUES ({','.join('?' * (len(LEG_COLS) + 1))})", rows)
+        if len(pos):
+            dates = np.asarray(mkt.dates, dtype=object)[pos["date_i"].to_numpy(np.int64)]
+            leg_ids = pos["leg"].to_numpy(np.int64)
+            vid = legs["vintage_id"].to_numpy(object)[leg_ids]
+            vals = pos[list(POSITION_COLS[2:])].round(6).to_numpy().tolist()
+            c.executemany(
+                f"INSERT INTO positions VALUES ({','.join('?' * (len(POS_DB) + 1))})",
+                ((exp_id, dt, vv, li, *rest) for dt, vv, li, rest in
+                 zip(dates.tolist(), vid.tolist(), leg_ids.tolist(), vals)),
+            )
 
 
 def execute(exp_id: str, cfg: Dict[str, Any], market=None) -> None:
     last = [-1.0]
+    beat = [time.time()]
+    cloud = _cloud()
 
     def progress(p: float, stage: str) -> None:
-        if p - last[0] >= 0.05 or p >= 1.0:
-            last[0] = p
+        stale = cloud is not None and time.time() - beat[0] > 30
+        if p - last[0] >= 0.05 or p >= 1.0 or stale:
+            last[0] = max(last[0], p)
+            beat[0] = time.time()
             _update(exp_id, progress=float(min(p, 0.98)), stage=stage)
 
-    with _RUN_LOCK:
+    if cloud is None:
+        _RUN_LOCK.acquire()
+    else:
+        while not _RUN_LOCK.acquire(timeout=30):
+            _update(exp_id, stage="waiting")
+    try:
         _update(exp_id, status="running", stage="starting")
         try:
+            if cloud is not None:
+                _make_room()
             res = run_experiment(cfg, market=market, progress=progress)
+            res.pop("theoretical", None)
             _update(exp_id, stage="saving")
             store_result(exp_id, res)
+            del res
         except Exception as exc:  # surfaced through the status endpoint
             traceback.print_exc()
             _update(exp_id, status="error", stage="error", error=f"{type(exc).__name__}: {exc}", finished_at=_now())
         finally:
             _JOBS.pop(exp_id, None)
+            if cloud is not None:
+                from engine.hom_research import data
+
+                data.trim_caches()
+                gc.collect()
+    finally:
+        _RUN_LOCK.release()
+
+
+def _memory_headroom() -> Optional[int]:
+    """Bytes left under the container limit, or None when unknown."""
+    for root, lim, used, inactive in (
+            ("/sys/fs/cgroup", "memory.max", "memory.current", "inactive_file"),
+            ("/sys/fs/cgroup/memory", "memory.limit_in_bytes", "memory.usage_in_bytes", "total_inactive_file")):
+        try:
+            base = Path(root)
+            cap = (base / lim).read_text().strip()
+            if cap == "max" or int(cap) > 1 << 50:
+                return None
+            stat = dict(ln.split() for ln in (base / "memory.stat").read_text().splitlines() if " " in ln)
+            in_use = int((base / used).read_text().strip()) - int(stat.get(inactive, 0))
+            return int(cap) - in_use
+        except (OSError, ValueError):
+            continue
+    return None
+
+
+def _make_room() -> None:
+    need = 700 * 1024 * 1024
+    free = _memory_headroom()
+    if free is None or free >= need:
+        return
+    from engine.hom_research import data, research
+
+    research.clear_cache()
+    data.clear_memory()
+    gc.collect()
+    free = _memory_headroom()
+    if free is not None and free < need:
+        raise MemoryError("服务内存不足，暂时无法运行 HOM Research 回测，请稍后重试")
+
+
+def run_pending(exp_id: str) -> None:
+    """Run a queued cloud experiment inside the caller's request."""
+    cloud = _cloud()
+    if cloud is None:
+        return
+    st = cloud.status(exp_id)
+    if st is None or st["status"] != "queued":
+        return
+    if cloud.claim(exp_id):
+        execute(exp_id, st["config"])
 
 
 def submit(strategy_id: str, overrides: Optional[Dict[str, Any]] = None, name: Optional[str] = None,
            saved: bool = True, market=None, background: bool = True) -> str:
     cfg = build_config(strategy_id, overrides)
     exp_id = create(cfg, name, saved)
+    cloud = _cloud()
+    if cloud is not None:
+        if not background and cloud.claim(exp_id):
+            execute(exp_id, cfg, market)
+        return exp_id
     if background:
         th = threading.Thread(target=execute, args=(exp_id, cfg, market), daemon=True, name=f"homr-{exp_id}")
         _JOBS[exp_id] = th
@@ -231,6 +339,9 @@ _META = ("id, strategy_id, name, universe, direction, config_hash, status, progr
 
 
 def status(exp_id: str) -> Optional[Dict[str, Any]]:
+    cloud = _cloud()
+    if cloud is not None:
+        return cloud.status(exp_id)
     with connect() as c:
         r = c.execute(f"SELECT {_META}, config_json FROM experiments WHERE id=?", (exp_id,)).fetchone()
     if r is None:
@@ -241,6 +352,9 @@ def status(exp_id: str) -> Optional[Dict[str, Any]]:
 
 
 def list_experiments(strategy_id: Optional[str] = None, limit: int = 100, saved_only: bool = False):
+    cloud = _cloud()
+    if cloud is not None:
+        return cloud.list(normalize_strategy(strategy_id) if strategy_id else None, limit, saved_only)
     q = f"SELECT {_META} FROM experiments"
     where, args = [], []
     if strategy_id:
@@ -257,6 +371,9 @@ def list_experiments(strategy_id: Optional[str] = None, limit: int = 100, saved_
 
 
 def get_summary(exp_id: str) -> Optional[Dict[str, Any]]:
+    cloud = _cloud()
+    if cloud is not None:
+        return cloud.summary(exp_id)
     with connect() as c:
         r = c.execute("SELECT summary, name FROM experiments WHERE id=?", (exp_id,)).fetchone()
     if r is None or r["summary"] is None:
@@ -267,6 +384,9 @@ def get_summary(exp_id: str) -> Optional[Dict[str, Any]]:
 
 
 def update_meta(exp_id: str, name: Optional[str] = None, saved: Optional[bool] = None) -> bool:
+    cloud = _cloud()
+    if cloud is not None:
+        return cloud.update_meta(exp_id, name, saved)
     kw: Dict[str, Any] = {}
     if name is not None:
         kw["name"] = name
@@ -285,6 +405,9 @@ def delete(exp_id: str) -> bool:
         return False
     if st["status"] in ("queued", "running"):
         raise ValueError("cannot delete a running experiment")
+    cloud = _cloud()
+    if cloud is not None:
+        return cloud.delete(exp_id)
     with connect() as c:
         for t in ("vintages", "legs", "positions"):
             c.execute(f"DELETE FROM {t} WHERE exp_id=?", (exp_id,))
@@ -293,7 +416,7 @@ def delete(exp_id: str) -> bool:
 
 
 def vintages(exp_id: str, offset: int = 0, limit: int = 200, date: Optional[str] = None) -> Dict[str, Any]:
-    with connect() as c:
+    with connect(exp_id) as c:
         if date:
             rows = c.execute(
                 "SELECT payload FROM vintages WHERE exp_id=? AND vintage_id IN"
@@ -334,7 +457,7 @@ def positions(exp_id: str, date: Optional[str] = None, vintage_id: Optional[str]
         raise ValueError("provide date, vintage_id or contract")
     cond = " AND ".join(where)
     base = f"FROM positions p JOIN legs l ON l.exp_id=p.exp_id AND l.leg=p.leg WHERE {cond}"
-    with connect() as c:
+    with connect(exp_id) as c:
         total = c.execute(f"SELECT COUNT(*) {base}", args).fetchone()[0]
         rows = c.execute(
             f"SELECT p.*, l.contract, l.cp, l.strike, l.bucket, l.lots, l.multiplier, l.expiry, l.open_date,"
@@ -362,7 +485,7 @@ def legs(exp_id: str, vintage_id: Optional[str] = None, contract: Optional[str] 
         args.append(contract)
     q += " ORDER BY leg LIMIT ?"
     args.append(limit)
-    with connect() as c:
+    with connect(exp_id) as c:
         rows = c.execute(q, args).fetchall()
     return [{k: r[k] for k in r.keys() if k != "exp_id"} for r in rows]
 

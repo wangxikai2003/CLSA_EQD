@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   deleteHomExperiment, fetchHomDataRange, fetchHomOptions, fetchHomResearch, type HomResearch, fetchHomStatus, fetchHomSummary, HOM_KURTOSIS, HOM_SKEWNESS,
-  listHomExperiments, submitHomBacktest, updateHomExperiment, type HomConfig, type HomExperimentMeta, type HomOptions, type HomSummary,
+  listHomExperiments, runHomExperiment, submitHomBacktest, updateHomExperiment, type HomConfig, type HomExperimentMeta, type HomOptions, type HomSummary,
 } from '../../../services/api_v1/homResearch';
 import { BRAND, UI } from '../../../utils/brand';
 import { ConfigForm, CostModeSwitch, flattenConfig } from './ConfigForm';
@@ -41,6 +41,14 @@ function withDefaults(def: HomConfig, c: HomConfig): HomConfig {
 }
 
 const busy = (m?: HomExperimentMeta | null) => !!m && (m.status === 'queued' || m.status === 'running');
+
+// Cloud Run only grants CPU while a request is open, so queued cloud jobs are driven from here.
+const driving = new Set<string>();
+function drive(m: HomExperimentMeta) {
+  if (m.driver !== 'request' || m.status !== 'queued' || driving.has(m.id)) return;
+  driving.add(m.id);
+  runHomExperiment(m.id).catch(() => undefined).finally(() => driving.delete(m.id));
+}
 
 type Memo = { tab: string; cfg: HomConfig; id?: string; compare?: string[] };
 
@@ -119,6 +127,7 @@ const StrategyPage: React.FC<{ sid: string; options: HomOptions; memo: Record<st
 
   useEffect(() => {
     if (!busy(job)) return;
+    drive(job!);
     const t = setTimeout(async () => {
       try {
         const st = await fetchHomStatus(job!.id);
@@ -147,6 +156,7 @@ const StrategyPage: React.FC<{ sid: string; options: HomOptions; memo: Record<st
       const mode = costModeOf(cfg);
       const auto = `${cfg.universe} ${cfg.direction} ${cfg.construction.weight_method}${mode === 'default' ? '' : ` ${costModeText(mode)}`}`;
       const st = await submitHomBacktest(sid, flattenConfig(cfg), name.trim() || auto, save);
+      drive(st);
       setJob(st);
       setName('');
       refresh().catch(() => undefined);
@@ -263,7 +273,7 @@ const StrategyPage: React.FC<{ sid: string; options: HomOptions; memo: Record<st
           <ConfigForm options={options} strategy={sid} value={cfg} onChange={setCfg} />
         </div>
       ) : tab === 'history' ? (
-        <Card title="实验历史" hint="实验结果与逐日持仓保存在 data/hom_research.sqlite。点击查看；勾选“对比”叠加到净值曲线。"
+        <Card title="实验历史" hint={`${options.storage === 'cloud' ? '实验结果与逐日持仓保存在云端，所有访问者共享；未保存的实验 7 天后清理。' : '实验结果与逐日持仓保存在 data/hom_research.sqlite。'}点击查看；勾选“对比”叠加到净值曲线。`}
           right={compare.length && res ? <button type="button" className={`${UI.btnPrimary} px-3 py-1 text-xs`} onClick={() => setTab('overview')}>查看对比（{compare.length}）</button> : undefined}>
           <Table maxH={640} data={history.map((h) => ({ ...h, ...(h.metrics || {}), cost_mode: h.cost_mode || h.metrics?.cost_mode || 'default', meta: h }))} active={(r) => r.id === res?.id}
             onRow={(r) => { if (r.status === 'done') { open(r.id); setTab('overview'); } }} empty="尚无实验" cols={[

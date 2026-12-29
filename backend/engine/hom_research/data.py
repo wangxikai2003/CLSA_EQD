@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import bisect
 import hashlib
+import os
 import pickle
 import sqlite3
 import threading
@@ -429,6 +430,8 @@ def _sources() -> Dict[str, Path]:
     oi = data_paths.resolve_any(["cffex_option_oi.parquet", "option_oi.parquet"])
     if oi is not None:
         out["oi"] = oi
+    elif _on_cloud_run():
+        raise FileNotFoundError("cffex_option_oi.parquet not found")
     return out
 
 
@@ -471,13 +474,47 @@ def load_frames(universe: str) -> Tuple[pd.DataFrame, pd.Series, pd.DataFrame]:
     return opt, spot.sort_index(), fut
 
 
+def _on_cloud_run() -> bool:
+    return bool(os.environ.get("K_SERVICE"))
+
+
+def trim_caches() -> None:
+    """Drop per-config memo tables that accumulate on cached panels."""
+    with _LOCK:
+        for mkt in _MEM.values():
+            ref = getattr(mkt, "_ref_cache", None)
+            if ref is not None and len(ref) > 2:
+                ref.clear()
+            if len(mkt._liquidity) > 2:
+                mkt._liquidity.clear()
+            if len(mkt._ranked) > 4 * len(mkt.dates):
+                mkt._ranked.clear()
+            for chains in mkt.chains:
+                for ch in chains.values():
+                    if len(ch.cache) > 4:
+                        ch.cache.clear()
+
+
+def clear_memory() -> None:
+    with _LOCK:
+        _MEM.clear()
+
+
 def load_market(universe: str = "300", *, use_disk_cache: bool = True) -> MarketData:
+    cloud = _on_cloud_run()
+    if cloud:
+        # The Cloud Run filesystem is held in memory.
+        use_disk_cache = False
     fp = source_fingerprint()
     key = (universe, fp)
     with _LOCK:
         hit = _MEM.get(key)
         if hit is not None:
+            _MEM[key] = _MEM.pop(key)
             return hit
+        if cloud:
+            while len(_MEM) >= 2:
+                _MEM.pop(next(iter(_MEM)))
         path = CACHE_DIR / f"market_{universe}_{fp}.pkl"
         mkt: Optional[MarketData] = None
         if use_disk_cache and path.exists():
@@ -489,6 +526,7 @@ def load_market(universe: str = "300", *, use_disk_cache: bool = True) -> Market
         if mkt is None:
             opt, spot, fut = load_frames(universe)
             mkt = MarketData(universe, opt, spot, fut, source=f"cffex:{fp}")
+            del opt, spot, fut
             if use_disk_cache:
                 root = CACHE_DIR.parent
                 root.mkdir(parents=True, exist_ok=True)

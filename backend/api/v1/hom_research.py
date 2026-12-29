@@ -47,6 +47,9 @@ def options() -> Dict[str, Any]:
 
     cat = option_catalog()
     cat["defaults"] = {sid: strategy_default(sid) for sid in STRATEGY_IDS}
+    from engine.hom_research import cloud_store
+
+    cat["storage"] = "cloud" if cloud_store.enabled() else "local"
     return cat
 
 
@@ -68,7 +71,19 @@ def data_range(universe: str = "300") -> Dict[str, Any]:
 @router.post("/backtest")
 def backtest(req: RunRequest) -> Dict[str, Any]:
     st = _store()
-    exp_id = _call(st.submit, req.strategy_id, req.config, req.name, req.save)
+    try:
+        exp_id = _call(st.submit, req.strategy_id, req.config, req.name, req.save)
+    except st.cloud_store.Busy as exc:
+        raise HTTPException(429, str(exc)) from exc
+    return _found(st.status(exp_id))
+
+
+@router.post("/experiments/{exp_id}/run")
+def run_experiment_job(exp_id: str) -> Dict[str, Any]:
+    """Execute a queued experiment while this request holds CPU on Cloud Run."""
+    st = _store()
+    _found(st.status(exp_id))
+    st.run_pending(exp_id)
     return _found(st.status(exp_id))
 
 

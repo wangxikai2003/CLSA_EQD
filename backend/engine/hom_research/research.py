@@ -52,9 +52,14 @@ def _cached(key: tuple, fn):
         val = fn()
         with _LOCK:
             _CACHE[key] = val
-            while len(_CACHE) > 12:
+            while len(_CACHE) > (4 if experiments.cloud_store.enabled() else 12):
                 _CACHE.popitem(last=False)
         return val
+
+
+def clear_cache() -> None:
+    with _LOCK:
+        _CACHE.clear()
 
 
 def _r(a, nd: int = 4) -> List[Optional[float]]:
@@ -188,7 +193,7 @@ class _Book:
         d = s["daily"]
         self.dates: List[str] = list(d["date"])
         self.pos_i = {x: i for i, x in enumerate(self.dates)}
-        with experiments.connect() as c:
+        with experiments.connect(exp_id) as c:
             legs = pd.read_sql_query("SELECT * FROM legs WHERE exp_id=? ORDER BY leg", c, params=(exp_id,))
             pos = pd.read_sql_query(
                 "SELECT date, leg, mark, iv, F, days, raw_delta, dollar_delta, gamma, vega, theta,"
