@@ -4,8 +4,8 @@ import {
   listHomExperiments, submitHomBacktest, updateHomExperiment, type HomConfig, type HomExperimentMeta, type HomOptions, type HomSummary,
 } from '../../../services/api_v1/homResearch';
 import { BRAND, UI } from '../../../utils/brand';
-import { ConfigForm, flattenConfig } from './ConfigForm';
-import { lab, WEIGHT_LABEL } from './labels';
+import { ConfigForm, CostModeSwitch, flattenConfig } from './ConfigForm';
+import { costModeOf, costModeText, lab, WEIGHT_LABEL } from './labels';
 import { Overview } from './Overview';
 import { PnlView, type Drill } from './PnlView';
 import { PositionsView } from './PositionsView';
@@ -132,7 +132,8 @@ const StrategyPage: React.FC<{ sid: string; options: HomOptions; memo: Record<st
   const run = async () => {
     setError(null);
     try {
-      const auto = `${cfg.universe} ${cfg.direction} ${cfg.construction.weight_method}`;
+      const mode = costModeOf(cfg);
+      const auto = `${cfg.universe} ${cfg.direction} ${cfg.construction.weight_method}${mode === 'default' ? '' : ` ${costModeText(mode)}`}`;
       const st = await submitHomBacktest(sid, flattenConfig(cfg), name.trim() || auto, save);
       setJob(st);
       setName('');
@@ -198,7 +199,18 @@ const StrategyPage: React.FC<{ sid: string; options: HomOptions; memo: Record<st
         </div>
       </div>
 
-      <Segments name="HOM Research 子页" items={TABS} value={tab} onChange={setTab} />
+      <div className="flex flex-wrap items-center gap-3">
+        <Segments name="HOM Research 子页" items={TABS} value={tab} onChange={setTab} />
+        {res && (
+          <span data-testid="hom-cost-mode-result" className="rounded border border-[#000066] px-2.5 py-1 text-xs font-bold"
+            style={costModeOf(res.config) === 'default' ? { background: BRAND.white, color: BRAND.blue } : { background: BRAND.yellow, color: BRAND.blue }}>
+            当前结果成本模式：{costModeText(costModeOf(res.config))}
+          </span>
+        )}
+        {res && costModeOf(cfg) !== costModeOf(res.config) && (
+          <span className={UI.subtitle}>已选 {costModeText(costModeOf(cfg))}，重新回测后生效</span>
+        )}
+      </div>
 
       {busy(job) && (
         <div className={`${UI.card} p-3 text-xs`} role="status">
@@ -218,13 +230,14 @@ const StrategyPage: React.FC<{ sid: string; options: HomOptions; memo: Record<st
         </div>
       ) : tab === 'history' ? (
         <Card title="实验历史" hint="实验结果与逐日持仓保存在 data/hom_research.sqlite。点击查看。">
-          <Table maxH={640} data={history.map((h) => ({ ...h, ...(h.metrics || {}), meta: h }))} active={(r) => r.id === res?.id}
+          <Table maxH={640} data={history.map((h) => ({ ...h, ...(h.metrics || {}), cost_mode: h.cost_mode || h.metrics?.cost_mode || 'default', meta: h }))} active={(r) => r.id === res?.id}
             onRow={(r) => { if (r.status === 'done') { open(r.id); setTab('overview'); } }} empty="尚无实验" cols={[
               { key: 'name', label: '名称', left: true, f: (v, r) => v || r.id },
               { key: 'created_at', label: '创建时间', left: true, f: (v) => String(v).replace('T', ' ') },
               { key: 'status', label: '状态', left: true, f: (v, r) => (v === 'error' ? <span className={UI.neg} title={r.error || ''}>失败</span> : v) },
               { key: 'universe', label: '标的' }, { key: 'direction', label: '方向', left: true },
               { key: 'weight_method', label: '权重', left: true, f: (v) => lab(WEIGHT_LABEL, v) },
+              { key: 'cost_mode', label: '成本模式', left: true, f: (v) => <Tag strong={v !== 'default'}>{costModeText(v)}</Tag> },
               { key: 'start', label: '区间', left: true, f: (v, r) => (v ? `${v} ~ ${r.end}` : '—') },
               { key: 'total_return', label: '总收益', f: (v) => pct(v), sign: true },
               { key: 'sharpe', label: 'Sharpe', f: (v) => fmt(v), sign: true },
@@ -246,6 +259,7 @@ const StrategyPage: React.FC<{ sid: string; options: HomOptions; memo: Record<st
         <div className={`${UI.card} p-8 text-center text-sm text-slate-500`}>加载中…</div>
       ) : !res ? (
         <Card title="尚无回测结果" hint={`数据范围 ${range || '加载中'}。可以直接运行默认配置，或先到 Configuration 调整。`}>
+          <div className="mb-3 rounded-lg border border-[#000066] px-3 py-2"><CostModeSwitch options={options} value={cfg} onChange={setCfg} /></div>
           <div className="flex flex-wrap gap-3 items-end">
             <div>
               <label htmlFor="hom-quick-start" className="block text-[10px] text-slate-500">开始日期</label>
@@ -264,7 +278,7 @@ const StrategyPage: React.FC<{ sid: string; options: HomOptions; memo: Record<st
             : tab === 'weights' ? <WeightsView s={res} options={options} />
               : <RiskView s={res} />}
       {tab !== 'config' && res?.execution && (
-        <p className={UI.subtitle}>执行模式 {res.execution.mode}{res.execution.lag_days ? `，滞后 ${res.execution.lag_days} 日` : ''}。{res.execution.proxy}</p>
+        <p className={UI.subtitle}>成本模式 {costModeText(costModeOf(res.config))} · 执行模式 {res.execution.mode}{res.execution.lag_days ? `，滞后 ${res.execution.lag_days} 日` : ''}。{res.execution.proxy}</p>
       )}
     </div>
   );

@@ -33,6 +33,8 @@ SIZING_MODES = ("gross_vega", "dollar_notional", "moment", "bucket_risk")
 SELECTION_MODES = ("delta", "moneyness")
 MISSING_MODES = ("skip", "nearest")
 EXECUTION_MODES = ("mid", "bid_ask", "conservative")
+COST_MODES = ("default", "no_fees", "zero")
+COST_MODE_LABELS = {"default": "默认成本", "no_fees": "无手续费", "zero": "零交易成本"}
 
 WEIGHT_DEFINITIONS = {
     "theoretical_moment": (
@@ -136,6 +138,7 @@ def base_config() -> Dict[str, Any]:
             "lag_days": 0,
         },
         "costs": {
+            "mode": "default",
             "tick": 0.2,
             "option_fee_per_lot": 15.0,
             "vol_bump_min": 0.005,
@@ -282,6 +285,7 @@ def build_config(strategy_id: Optional[str] = None, overrides: Optional[Dict[str
     _check(c["atm_cp"], ("C", "P", "both", "otm"), "atm_cp")
     _check(c["atm_direction"], ("strategy", "long", "short"), "atm_direction")
     _check(cfg["execution"]["mode"], EXECUTION_MODES, "execution.mode")
+    _check(cfg["costs"]["mode"], COST_MODES, "costs.mode")
     if cfg["initial_nav"] <= 0:
         raise ValueError("initial_nav must be positive")
 
@@ -322,6 +326,9 @@ def build_config(strategy_id: Optional[str] = None, overrides: Optional[Dict[str
 
 
 def config_hash(cfg: Dict[str, Any]) -> str:
+    # Keep hashes of the default mode equal to experiments saved before costs.mode existed.
+    if cfg["costs"].get("mode", "default") == "default" and "mode" in cfg["costs"]:
+        cfg = {**cfg, "costs": {k: v for k, v in cfg["costs"].items() if k != "mode"}}
     raw = json.dumps({"v": ENGINE_VERSION, "cfg": cfg}, sort_keys=True, default=str)
     return hashlib.sha256(raw.encode()).hexdigest()[:20]
 
@@ -338,6 +345,7 @@ def option_catalog() -> Dict[str, Any]:
         "sizing_modes": list(SIZING_MODES),
         "missing_strike_modes": list(MISSING_MODES),
         "execution_modes": list(EXECUTION_MODES),
+        "cost_modes": [{"key": m, "label": COST_MODE_LABELS[m]} for m in COST_MODES],
         "buckets": list(BUCKETS),
         "weight_definitions": WEIGHT_DEFINITIONS,
         "engine_version": ENGINE_VERSION,

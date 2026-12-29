@@ -1,7 +1,7 @@
 import React, { useMemo } from 'react';
 import type { HomSummary } from '../../../services/api_v1/homResearch';
 import { BRAND } from '../../../utils/brand';
-import { EXPOSURE_LABELS, lab, REGIME_LABEL, WEIGHT_LABEL } from './labels';
+import { costModeOf, costModeText, EXPOSURE_LABELS, lab, REGIME_LABEL, WEIGHT_LABEL } from './labels';
 import { Card, cny, fmt, Kpis, Lines, pct, rows, signClass, Table, Tag } from './ui';
 
 const two = (v: any) => fmt(v, 2);
@@ -75,7 +75,7 @@ export const Overview: React.FC<{ s: HomSummary }> = ({ s }) => {
 
   return (
     <div className="space-y-4">
-      <Card title="收益指标" hint={`${p.start} 至 ${p.end}，${p.n_days} 个交易日 · ${WEIGHT_LABEL[s.weights.method] || s.weights.method} · 扣除全部交易成本`}>
+      <Card title="收益指标" hint={`${p.start} 至 ${p.end}，${p.n_days} 个交易日 · ${WEIGHT_LABEL[s.weights.method] || s.weights.method} · 成本模式：${costModeText(costModeOf(s.config))}`}>
         <Kpis items={[
           { label: '总收益', value: pct(p.total_return), raw: p.total_return },
           { label: '年化收益', value: pct(p.annualized_return), raw: p.annualized_return },

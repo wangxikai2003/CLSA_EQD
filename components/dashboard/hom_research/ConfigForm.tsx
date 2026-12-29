@@ -1,7 +1,7 @@
 import React, { useState } from 'react';
 import type { HomConfig, HomOptions } from '../../../services/api_v1/homResearch';
 import { UI } from '../../../utils/brand';
-import { BUCKET_LABEL, BUCKET_ORDER, LIMIT_LABEL, SIZING_LABEL, WEIGHT_LABEL } from './labels';
+import { BUCKET_LABEL, BUCKET_ORDER, COST_MODE_HINT, costModeOf, LIMIT_LABEL, SIZING_LABEL, WEIGHT_LABEL } from './labels';
 import { Card } from './ui';
 
 type Opt = { v: string; l: string };
@@ -34,6 +34,31 @@ const FIELD_LABEL: Record<string, string> = {
   iv_shift: 'IV 平移', skew_shift: 'Put Skew 冲击', call_wing_shift: 'Call 翼冲击', twist: '期限扭转', gap_spot: '跳空标的幅度', gap_iv: '跳空 IV 幅度',
   run_theoretical: '同时回测理论组合', theoretical_apply_risk: '理论组合施加限额', record_positions: '记录逐日持仓',
   stress_every_n_days: '每隔 N 日压力测试',
+};
+
+const FEE_FIELDS = ['option_fee_per_lot', 'close_cost_per_lot', 'futures_fee_rate', 'roll_cost_per_lot'];
+
+export const CostModeSwitch: React.FC<{ options: HomOptions; value: HomConfig; onChange: (c: HomConfig) => void }> = ({ options, value, onChange }) => {
+  const modes = options.cost_modes || [];
+  if (!modes.length) {
+    return <p className={`${UI.subtitle}`}>重启后端后可切换成本模式。</p>;
+  }
+  const cur = costModeOf(value);
+  return (
+    <div className="flex flex-wrap items-center gap-3" data-testid="hom-cost-mode">
+      <span className={`${UI.title} text-sm`}>成本模式</span>
+      <div className={UI.segmentWrap} role="radiogroup" aria-label="成本模式">
+        {modes.map((m) => (
+          <button key={m.key} type="button" role="radio" aria-checked={cur === m.key}
+            onClick={() => onChange({ ...clone(value), costs: { ...value.costs, mode: m.key } })}
+            className={`px-4 py-1.5 text-xs rounded ${cur === m.key ? 'bg-[#FFF100] text-[#000066] font-bold' : UI.segmentOff}`}>
+            {m.label}
+          </button>
+        ))}
+      </div>
+      <span className={UI.subtitle}>{COST_MODE_HINT[cur]}</span>
+    </div>
+  );
 };
 
 const SECTIONS: [string, string, string][] = [
@@ -74,11 +99,11 @@ const Num: React.FC<{ id: string; value: number | null; onChange: (v: number | n
   );
 };
 
-export const Control: React.FC<{ f: Field; path: string; value: any; fallback: any; onChange: (v: any) => void }> = ({ f, path, value, fallback, onChange }) => {
+export const Control: React.FC<{ f: Field; path: string; value: any; fallback: any; muted?: boolean; onChange: (v: any) => void }> = ({ f, path, value, fallback, muted, onChange }) => {
   const id = `hom-${path}`;
   const isBool = typeof fallback === 'boolean';
   return (
-    <div className="min-w-0">
+    <div className={`min-w-0 ${muted ? 'opacity-40 pointer-events-none' : ''}`} aria-disabled={muted || undefined}>
       <label htmlFor={id} className="block text-[10px] text-slate-500 mb-0.5 truncate" title={f.hint || path}>{f.l}</label>
       {f.opts ? (
         <select id={id} className={`${UI.input} w-full px-2 py-1 text-xs`} value={value} onChange={(e) => onChange(e.target.value)}>
@@ -110,7 +135,9 @@ export const ConfigForm: React.FC<{
   const ctl = (path: string, f?: Partial<Field>) => {
     const k = path.split('.').pop()!;
     const nullable = path.startsWith('risk.max_') || path === 'budget.expected_vintages';
-    return <Control key={path} path={path} f={{ k, l: FIELD_LABEL[k] || k, nullable, ...f }} value={get(value, path)} fallback={get(def, path)} onChange={(v) => set(path, v)} />;
+    const cm = costModeOf(value);
+    const muted = path.startsWith('costs.') && k !== 'tick' && (cm === 'zero' || (cm === 'no_fees' && FEE_FIELDS.includes(k)));
+    return <Control key={path} path={path} f={{ k, l: FIELD_LABEL[k] || k, nullable, ...f }} value={get(value, path)} fallback={get(def, path)} muted={muted} onChange={(v) => set(path, v)} />;
   };
   const bands: any[] = value.lifecycle.dte_bands || [];
   const grid = 'grid grid-cols-2 md:grid-cols-3 xl:grid-cols-6 gap-3';
@@ -119,6 +146,9 @@ export const ConfigForm: React.FC<{
   return (
     <div className="space-y-4">
       <Card title="基本设置">
+        <div className="mb-4 rounded-lg border border-[#000066] px-3 py-2">
+          <CostModeSwitch options={options} value={value} onChange={onChange} />
+        </div>
         <div className={grid}>
           {ctl('universe', { l: '标的', opts: options.universes.map((u) => ({ v: u.key, l: `${u.label}` })) })}
           {ctl('direction', { l: '方向', opts: o(options.directions, { long: 'Long', short: 'Short' }) })}
@@ -174,7 +204,7 @@ export const ConfigForm: React.FC<{
       </Card>
 
       {SECTIONS.map(([sec, title, hint], i) => {
-        const keys = Object.keys(def[sec]).filter((k) => k !== 'dte_bands' && !(sec === 'hedge' && k === 'enabled') && typeof def[sec][k] !== 'object' || (sec === 'budget' && k === 'expected_vintages'));
+        const keys = Object.keys(def[sec]).filter((k) => k !== 'dte_bands' && !(sec === 'costs' && k === 'mode') && !(sec === 'hedge' && k === 'enabled') && typeof def[sec][k] !== 'object' || (sec === 'budget' && k === 'expected_vintages'));
         return (
           <details key={sec} open={i < 3} className={`${UI.card} p-4`}>
             <summary className={`${UI.title} text-sm cursor-pointer`}>{title} <span className={`${UI.subtitle} font-normal ml-2`}>{hint}</span></summary>

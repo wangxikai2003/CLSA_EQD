@@ -1,7 +1,7 @@
 import React, { useMemo, useState } from 'react';
 import type { HomSummary, Row } from '../../../services/api_v1/homResearch';
 import { BRAND, CHART_SERIES, UI } from '../../../utils/brand';
-import { ATTR_LABEL, BUCKET_LABEL, BUCKET_ORDER, COST_LABEL, lab, STATUS_LABEL } from './labels';
+import { ATTR_LABEL, BUCKET_LABEL, BUCKET_ORDER, COST_LABEL, costModeOf, costModeText, lab, STATUS_LABEL } from './labels';
 import { Bars, Card, cny, cumulate, Kpis, Lines, pct, rows, signClass, Table, Tag } from './ui';
 
 export type Drill = { date?: string; contract?: string; vintage_id?: string };
@@ -96,7 +96,7 @@ export const PnlView: React.FC<{ s: HomSummary; onDrill: (d: Drill) => void }> =
       </div>
 
       <div className="grid xl:grid-cols-5 gap-4">
-        <Card className="xl:col-span-2" title="交易成本分项">
+        <Card className="xl:col-span-2" title="交易成本分项" right={<Tag strong={costModeOf(s.config) !== 'default'}>{costModeText(costModeOf(s.config))}</Tag>}>
           <Table data={Object.entries(a.costs || {}).map(([k, v]) => ({ k, v }))} cols={[
             { key: 'k', label: '项目', left: true, f: (v) => lab(COST_LABEL, v) },
             { key: 'v', label: '元', f: cny },

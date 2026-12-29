@@ -80,3 +80,14 @@ export const STATUS_LABEL: Record<string, string> = {
 };
 
 export const lab = (m: Record<string, string>, k: any) => m[k] ?? (k ?? '—');
+
+export const COST_MODE_LABEL: Record<string, string> = { default: '默认成本', no_fees: '无手续费', zero: '零交易成本' };
+
+export const COST_MODE_HINT: Record<string, string> = {
+  default: '按成本参数计收手续费、价差和滑点。',
+  no_fees: '期权手续费、期货手续费、换月附加费和平仓附加费为 0；价差和滑点照常。',
+  zero: '手续费、价差和滑点全部为 0，按收盘价成交。',
+};
+
+export const costModeOf = (cfg?: Record<string, any> | null): string => cfg?.costs?.mode || 'default';
+export const costModeText = (mode?: string | null) => COST_MODE_LABEL[mode || 'default'] || mode || '默认成本';

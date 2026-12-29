@@ -19,7 +19,7 @@ import pandas as pd
 import data_paths
 from engine.hom_research.analytics import clean, records
 from engine.hom_research.backtest import POSITION_COLS, run_experiment
-from engine.hom_research.config import build_config, config_hash, normalize_strategy
+from engine.hom_research.config import COST_MODE_LABELS, build_config, config_hash, normalize_strategy
 
 DEFAULT_DB = data_paths.ROOT / "data" / "hom_research.sqlite"
 
@@ -114,6 +114,7 @@ def headline(summary: Dict[str, Any]) -> Dict[str, Any]:
     out.update({k: a.get(k) for k in ("option_mtm", "futures_mtm", "fees", "spread_slippage", "total_pnl")})
     out["weight_method"] = summary["weights"]["method"]
     out["execution_mode"] = summary["execution"]["mode"]
+    out["cost_mode"] = summary["config"]["costs"].get("mode", "default")
     out["runtime_sec"] = summary.get("runtime_sec")
     t = summary.get("theoretical")
     if t:
@@ -125,6 +126,9 @@ def headline(summary: Dict[str, Any]) -> Dict[str, Any]:
 def create(cfg: Dict[str, Any], name: Optional[str] = None, saved: bool = True) -> str:
     exp_id = uuid.uuid4().hex[:12]
     label = name or f"{cfg['universe']} {cfg['direction']} {cfg['construction']['weight_method']}"
+    mode = cfg["costs"].get("mode", "default")
+    if not name and mode != "default":
+        label += f" {COST_MODE_LABELS[mode]}"
     with connect() as c:
         c.execute(
             "INSERT INTO experiments (id, strategy_id, name, universe, direction, config_hash, status, progress,"
@@ -217,12 +221,13 @@ def _row_meta(r: sqlite3.Row) -> Dict[str, Any]:
         "direction": r["direction"], "config_hash": r["config_hash"], "status": r["status"],
         "progress": r["progress"], "stage": r["stage"], "error": r["error"], "created_at": r["created_at"],
         "finished_at": r["finished_at"], "saved": bool(r["saved"]),
+        "cost_mode": r["cost_mode"] or "default",
         "metrics": json.loads(r["metrics_json"]) if r["metrics_json"] else None,
     }
 
 
 _META = ("id, strategy_id, name, universe, direction, config_hash, status, progress, stage, error,"
-         " created_at, finished_at, saved, metrics_json")
+         " created_at, finished_at, saved, metrics_json, json_extract(config_json, '$.costs.mode') AS cost_mode")
 
 
 def status(exp_id: str) -> Optional[Dict[str, Any]]:

@@ -17,6 +17,7 @@ export interface HomOptions {
   sizing_modes: string[];
   missing_strike_modes: string[];
   execution_modes: string[];
+  cost_modes?: { key: string; label: string }[];
   buckets: string[];
   weight_definitions: Record<string, string>;
   engine_version: string;
@@ -37,6 +38,7 @@ export interface HomExperimentMeta {
   created_at: string;
   finished_at: string | null;
   saved: boolean;
+  cost_mode?: string;
   metrics: Row | null;
   config?: HomConfig;
 }
@@ -79,7 +81,7 @@ export interface HomSummary extends PortfolioBlock {
   universe: string;
   product: string;
   direction: string;
-  execution: { mode: string; price_source: string; estimated: boolean; proxy: string; lag_days: number };
+  execution: { cost_mode?: string; cost_mode_label?: string; mode: string; price_source: string; estimated: boolean; proxy: string; lag_days: number };
   replication_note: string;
   multipliers: { option: number; futures: number };
   daily: Columns;
