@@ -129,24 +129,28 @@ def resolve_opra_file(filename: str, *, required: bool = False) -> Optional[Path
             if required:
                 raise FileNotFoundError(filename)
             return None
-        cache.parent.mkdir(parents=True, exist_ok=True)
+        from storage.gcs_client import download_lock
         import tempfile
 
-        fd, tmp_name = tempfile.mkstemp(prefix=f".{cache.name}.", suffix=".part", dir=str(cache.parent))
-        os.close(fd)
-        tmp_path = Path(tmp_name)
-        try:
-            blob = mgr._blob(object_name)  # noqa: SLF001
-            if not blob.exists():
-                if required:
-                    raise FileNotFoundError(object_name)
-                return None
-            blob.download_to_filename(str(tmp_path))
-            os.replace(tmp_path, cache)
-        except Exception:
-            if tmp_path.exists():
-                tmp_path.unlink(missing_ok=True)
-            raise
+        with download_lock(cache):
+            if cache.exists() and cache.stat().st_size > 0:
+                return cache
+            cache.parent.mkdir(parents=True, exist_ok=True)
+            fd, tmp_name = tempfile.mkstemp(prefix=f".{cache.name}.", suffix=".part", dir=str(cache.parent))
+            os.close(fd)
+            tmp_path = Path(tmp_name)
+            try:
+                blob = mgr._blob(object_name)  # noqa: SLF001
+                if not blob.exists():
+                    if required:
+                        raise FileNotFoundError(object_name)
+                    return None
+                blob.download_to_filename(str(tmp_path))
+                os.replace(tmp_path, cache)
+            except Exception:
+                if tmp_path.exists():
+                    tmp_path.unlink(missing_ok=True)
+                raise
         return cache
     except FileNotFoundError:
         if required:

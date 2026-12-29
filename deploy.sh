@@ -135,7 +135,9 @@ GCS_BUCKET_NAME="${GCS_BUCKET_NAME:-ai-studio-bucket-1028820556246-us-west1}"
 GCS_MARKET_PREFIX="${GCS_MARKET_PREFIX:-clsa-eqd-data/}"
 GCS_CACHE_PREFIX="${GCS_CACHE_PREFIX:-clsa-eqd-data/qis_cache/}"
 ENABLE_LOCAL_FALLBACK="${ENABLE_LOCAL_FALLBACK:-false}"
-SYNC_LIVE_ON_START="${SYNC_LIVE_ON_START:-1}"
+# Market files load on demand through data_paths; background sync is throttled
+# under request-based billing.
+SYNC_LIVE_ON_START="${SYNC_LIVE_ON_START:-0}"
 LIVE_DATA_DIR="${LIVE_DATA_DIR:-/tmp/clsa_live_data}"
 # Init schema once:  DATABASE_URL=... PYTHONPATH=backend python scripts/init_db.py
 # Migrate local:     PYTHONPATH=backend python scripts/migrate_local_to_gcp.py
@@ -169,9 +171,10 @@ gcloud run deploy "$SERVICE" \
   --cpu 2 \
   --concurrency 40 \
   --timeout 900 \
-  --min-instances 1 \
+  --min-instances 0 \
   --max-instances 3 \
-  --no-cpu-throttling \
+  --cpu-throttling \
+  --cpu-boost \
   ${_DEPLOY_EXTRA[@]+"${_DEPLOY_EXTRA[@]}"} \
   --no-traffic \
   --quiet

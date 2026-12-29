@@ -8,6 +8,7 @@ from __future__ import annotations
 import gzip
 import json
 import sqlite3
+import threading
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Set
 
@@ -240,6 +241,16 @@ _COMMODITY_DB_CANDIDATES = [
 ]
 
 _cache: Dict[str, Any] = {"key": None, "payload": None}
+_payload_lock = threading.Lock()
+
+
+def _spot_path() -> Optional[Path]:
+    from data_paths import index_spot
+
+    p = index_spot()
+    if p is not None and p.exists():
+        return p
+    return next((p for p in _SPOT_CANDIDATES if p.exists()), None)
 
 
 def _equity_db() -> Path:
@@ -405,7 +416,7 @@ def _synth_from_futures(fut: pd.DataFrame, db_keys: Set[str], expiry_fn) -> Dict
 
 def _load_spot_levels() -> Dict[str, List[Dict[str, Any]]]:
     out: Dict[str, List[Dict[str, Any]]] = {p: [] for p in _SPOT_CODE}
-    path = next((p for p in _SPOT_CANDIDATES if p.exists()), None)
+    path = _spot_path()
     if path is None:
         return out
     df = pd.read_parquet(path)
@@ -597,8 +608,13 @@ def write_disk_cache(payload: Dict[str, Any], path: Optional[Path] = None) -> Pa
 
 
 def get_cached_payload(refresh: bool = False) -> Dict[str, Any]:
+    with _payload_lock:
+        return _get_cached_payload_locked(refresh)
+
+
+def _get_cached_payload_locked(refresh: bool) -> Dict[str, Any]:
     db = _equity_db()
-    spot = next((p for p in _SPOT_CANDIDATES if p.exists()), None)
+    spot = _spot_path()
     cdb = _commodity_db()
     odb = _overseas_db()
     key = (

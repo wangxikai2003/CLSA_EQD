@@ -95,7 +95,10 @@ async def _lifespan(_app: FastAPI):
     global DB_PATH
     DB_PATH = _resolve_cffex_db()
     _warmup_vectorized_engine()
-    _warmup_synth_tenors_cache()
+    # Under request-based billing background work is throttled, so synth-tenors
+    # builds on first request unless startup sync is explicitly enabled.
+    if (os.environ.get("SYNC_LIVE_ON_START") or "0").strip().lower() in ("1", "true", "yes", "on"):
+        _warmup_synth_tenors_cache()
     yield
     try:
         from db.session import dispose_engines

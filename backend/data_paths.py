@@ -73,8 +73,7 @@ def _gcs_resolve(name: str) -> Optional[Path]:
         return None
 
 
-def resolve(name: str, *, required: bool = False) -> Optional[Path]:
-    """Return first existing path for `name` (live overlay wins)."""
+def _resolve_local(name: str) -> Optional[Path]:
     live = LIVE_DATA_DIR / name
     if live.exists():
         return live
@@ -82,6 +81,23 @@ def resolve(name: str, *, required: bool = False) -> Optional[Path]:
         p = d / name
         if p.exists():
             return p
+    return None
+
+
+def _postgres_enabled() -> bool:
+    try:
+        from config.storage_config import get_storage_settings
+
+        return bool(get_storage_settings().use_postgres)
+    except Exception:
+        return bool(os.environ.get("DATABASE_URL"))
+
+
+def resolve(name: str, *, required: bool = False) -> Optional[Path]:
+    """Return first existing path for `name` (live overlay wins)."""
+    local = _resolve_local(name)
+    if local is not None:
+        return local
     gcs_path = _gcs_resolve(name)
     if gcs_path is not None and gcs_path.exists():
         return gcs_path
@@ -208,8 +224,13 @@ def synth_tenors_cache() -> Optional[Path]:
 
 def describe() -> dict:
     files = {}
+    postgres = _postgres_enabled()
     for name in HOT_FILES:
-        p = resolve(name)
+        # With Postgres the SQLite QIS store is unused; never download it for status.
+        if name == "qis_results.sqlite" and postgres:
+            p = _resolve_local(name)
+        else:
+            p = resolve(name)
         files[name] = {
             "path": str(p) if p else None,
             "exists": p is not None,

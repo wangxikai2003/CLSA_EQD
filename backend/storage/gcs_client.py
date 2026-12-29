@@ -5,12 +5,27 @@ import gzip
 import json
 import os
 import tempfile
+import threading
 from pathlib import Path
-from typing import Any, Optional, Union
+from typing import Any, Dict, Optional, Union
 
 from config.storage_config import StorageSettings, get_storage_settings
 
 LedgerPayload = Union[dict, list]
+
+# Module-level: get_gcs_manager(settings) returns a fresh manager per call.
+_LOCKS_GUARD = threading.Lock()
+_DOWNLOAD_LOCKS: Dict[str, threading.Lock] = {}
+
+
+def download_lock(path: Path) -> threading.Lock:
+    """Serialize downloads of one cached file so concurrent requests fetch it once."""
+    key = os.path.abspath(str(path))
+    with _LOCKS_GUARD:
+        lock = _DOWNLOAD_LOCKS.get(key)
+        if lock is None:
+            lock = _DOWNLOAD_LOCKS[key] = threading.Lock()
+        return lock
 
 
 class GCSStorageManager:
@@ -126,22 +141,25 @@ class GCSStorageManager:
 
         prefix = self.settings.GCS_MARKET_PREFIX.rstrip("/") + "/"
         object_name = f"{prefix}{rel}"
-        cached.parent.mkdir(parents=True, exist_ok=True)
-        fd, tmp_name = tempfile.mkstemp(
-            prefix=f".{cached.name}.",
-            suffix=".part",
-            dir=str(cached.parent),
-        )
-        os.close(fd)
-        tmp_path = Path(tmp_name)
-        try:
-            blob = self._blob(object_name)
-            blob.download_to_filename(str(tmp_path))
-            os.replace(tmp_path, cached)
-        except Exception:
-            if tmp_path.exists():
-                tmp_path.unlink(missing_ok=True)
-            raise
+        with download_lock(cached):
+            if cached.exists() and cached.stat().st_size > 0:
+                return cached
+            cached.parent.mkdir(parents=True, exist_ok=True)
+            fd, tmp_name = tempfile.mkstemp(
+                prefix=f".{cached.name}.",
+                suffix=".part",
+                dir=str(cached.parent),
+            )
+            os.close(fd)
+            tmp_path = Path(tmp_name)
+            try:
+                blob = self._blob(object_name)
+                blob.download_to_filename(str(tmp_path))
+                os.replace(tmp_path, cached)
+            except Exception:
+                if tmp_path.exists():
+                    tmp_path.unlink(missing_ok=True)
+                raise
         return cached
 
 

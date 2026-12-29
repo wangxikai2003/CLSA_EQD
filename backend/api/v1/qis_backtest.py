@@ -2198,7 +2198,9 @@ def autocall_snowball_inspect_date(
 def cache_status():
     from api.v1 import qis_results_store as qrs
 
-    return {"db": str(qrs.results_db_path(create_parent=False)), "entries": qrs.list_cached()}
+    # Postgres owns the cache; resolving the SQLite path would pull ~424MB from GCS.
+    db = "postgresql" if qrs._postgres_enabled() else str(qrs.results_db_path(create_parent=False))
+    return {"db": db, "entries": qrs.list_cached()}
 
 
 @router.get("/benchmarks/csvc300c")

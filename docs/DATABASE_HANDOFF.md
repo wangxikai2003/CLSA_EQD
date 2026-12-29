@@ -286,7 +286,7 @@ API 入口见根 `README.md`（`/api/products`, `/api/dates`, surface, qis, exot
 ```
 L1 TTLCache (process) → L2 Cloud SQL qis_backtest_runs / qis_daily_nav
                       → L3 GCS qis_cache/{run_id}/ledger.json.gz
-Market files          → LIVE_DATA_DIR（SYNC_LIVE_ON_START）或 GCS → LOCAL_CACHE_DIR
+Market files          → GCS → LOCAL_CACHE_DIR（按需下载）；ops sync-live 写入 LIVE_DATA_DIR
 路径优先级            → LIVE → bundled /app/data → GCS
 ```
 
@@ -303,7 +303,7 @@ Market files          → LIVE_DATA_DIR（SYNC_LIVE_ON_START）或 GCS → LOCAL
 | `ENGINE_VERSION` | 默认 `v1.0.0`； bump 使热缓存全部失效 |
 | `LOCAL_CACHE_DIR` | 默认 `/tmp/clsa_eqd_cache` |
 | `LIVE_DATA_DIR` | 默认 `/tmp/clsa_live_data` |
-| `SYNC_LIVE_ON_START` | 生产建议 `1`：启动时从 GCS 拉白名单到 LIVE |
+| `SYNC_LIVE_ON_START` | 生产默认 `0`：行情按需从 GCS 下载；`1` 会在启动时后台拉白名单到 LIVE |
 | `ENABLE_LOCAL_FALLBACK` | 生产建议 `false`；本地未配云时可为 `true` |
 | `USE_GCS_DATA` | Dockerfile ARG / `deploy.sh` 默认 `1`（瘦构建） |
 | `XAI_API_KEY` | Quant Copilot（xAI Grok）；Cursor 聊天密钥**不可用** |
@@ -333,7 +333,8 @@ GCS_MARKET_PREFIX=clsa-eqd-data/ \
 
 - `USE_GCS_DATA=1`（`.gcloudignore` / `.dockerignore` 排除 `data/*.sqlite|*.parquet`）
 - `--add-cloudsql-instances $CLOUDSQL_INSTANCE`
-- env：`GCS_*`、`SYNC_LIVE_ON_START=1`、`ENABLE_LOCAL_FALLBACK=false`、`LIVE_DATA_DIR`
+- 2 vCPU / 4GiB、`--min-instances 0`、`--max-instances 3`、`--cpu-throttling`（按请求计费）、`--cpu-boost`
+- env：`GCS_*`、`SYNC_LIVE_ON_START=0`、`ENABLE_LOCAL_FALLBACK=false`、`LIVE_DATA_DIR`
 - `DATABASE_URL` 建议继续挂 Secret Manager（勿在 argv 明文覆盖）
 
 离线 bake：`USE_GCS_DATA=0` 且暂时去掉 ignore 中的 sqlite 排除后再构建。
