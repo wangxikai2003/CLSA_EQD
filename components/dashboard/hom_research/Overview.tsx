@@ -1,8 +1,11 @@
-import React, { useMemo } from 'react';
-import type { HomSummary } from '../../../services/api_v1/homResearch';
-import { BRAND } from '../../../utils/brand';
-import { costModeOf, costModeText, EXPOSURE_LABELS, lab, REGIME_LABEL, WEIGHT_LABEL } from './labels';
-import { Card, cny, fmt, Kpis, Lines, pct, rows, signClass, Table, Tag } from './ui';
+import React, { useMemo, useState } from 'react';
+import type { HomExperimentMeta, HomSummary, Row } from '../../../services/api_v1/homResearch';
+import { BRAND, UI } from '../../../utils/brand';
+import { ComparePicker, CompareTable, NavChart, useCompare } from './Compare';
+import { BUCKET_LABEL, costModeOf, costModeText, EXPOSURE_LABELS, lab, REGIME_LABEL, SIZING_LABEL, WEIGHT_LABEL } from './labels';
+import { LedgerPanel } from './Ledger';
+import { MetricsPanel, useResearch } from './Research';
+import { Card, cny, cumulate, fmt, Kpis, Lines, pct, rows, signClass, Table, Tag } from './ui';
 
 const two = (v: any) => fmt(v, 2);
 const sci = (v: any) => (typeof v === 'number' ? v.toExponential(1) : '—');
@@ -57,24 +60,83 @@ const MonthlyTable: React.FC<{ monthly: Record<string, number>; yearly: Record<s
   );
 };
 
-export const Overview: React.FC<{ s: HomSummary }> = ({ s }) => {
+const StrategyCard: React.FC<{ s: HomSummary }> = ({ s }) => {
+  const r = useResearch().data;
+  const c = s.config;
+  const p = s.performance;
+  const first = r?.summary.first_open ?? s.daily.date[s.daily.vintages_open?.findIndex((v: number) => v > 0) ?? -1];
+  const mode = costModeOf(c);
+  const lc = c.lifecycle || {};
+  const cons = c.construction || {};
+  const costs = c.costs || {};
+  return (
+    <Card title={`${s.strategy_name} 回测摘要`} right={<span className="text-[10px] font-mono text-slate-500">
+      {p.start} → {p.end} · final ×{fmt(p.final_nav / c.initial_nav, 3)} · NAV {fmt(p.final_nav, 0)}{first ? ` · first open ${first}` : ''}
+    </span>}>
+      <p className="text-[11px] text-slate-600 leading-relaxed">
+        每 {lc.open_every_n_days ?? 1} 个交易日开一个 Vintage，选 DTE ≥ {lc.min_dte} 的近月，剩余 DTE ≤ {lc.n_roll} 时整体退出
+        {c.execution?.lag_days ? `，信号滞后 ${c.execution.lag_days} 日成交` : ''}。
+        权重：{WEIGHT_LABEL[s.weights.method] || s.weights.method}（{s.weights.definition}）。
+        规模：{lab(SIZING_LABEL, cons.sizing_mode)}。
+        对冲：{c.hedge?.enabled === false ? '关闭' : `每日收盘用期货对冲合计 Dollar Δ（比例 ${fmt(c.hedge?.hedge_ratio ?? 1, 2)}）`}。
+        风险限额{c.risk?.enabled === false ? '关闭' : '开启，超限时缩放新开 Vintage'}。
+        P&L 按期权与期货逐日盯市并扣除交易成本。
+      </p>
+      {r?.legs?.length ? (
+        <div className="flex flex-wrap gap-2 mt-2">
+          {r.legs.map((l) => (
+            <span key={l.bucket} title="手数取最近一个 Vintage" className="px-2 py-1 text-[10px] font-bold rounded border bg-white"
+              style={{ color: l.sign < 0 ? BRAND.citicRed : BRAND.blue, borderColor: l.sign < 0 ? BRAND.citicRed : BRAND.blue }}>
+              {l.product} {l.sign < 0 ? 'Short' : 'Long'} {lab(BUCKET_LABEL, l.bucket)} {l.target}
+              {l.lots != null ? ` · ${l.lots > 0 ? '+' : ''}${fmt(l.lots, 0)} lot` : ''}
+            </span>
+          ))}
+        </div>
+      ) : null}
+      <div className="grid grid-cols-2 md:grid-cols-4 gap-2 text-[10px] text-slate-500 mt-2">
+        <div>Initial capital: ¥{fmt(c.initial_nav / 1e8, 2)} 亿</div>
+        <div>成本模式: {costModeText(mode)}</div>
+        <div>期权 / 期货手续费: {mode === 'default' ? `${fmt(costs.option_fee_per_lot, 0)} 元/手 / ${(costs.futures_fee_rate * 1e4).toFixed(2)} bp` : '0'}</div>
+        <div>执行: {s.execution.mode} · lag {s.execution.lag_days ?? 0}</div>
+      </div>
+    </Card>
+  );
+};
+
+export const Overview: React.FC<{ s: HomSummary; history: HomExperimentMeta[]; compare: string[]; onCompare: (v: string[]) => void }> = ({ s, history, compare, onCompare }) => {
+  const research = useResearch().data;
+  const cmp = useCompare(s.id, compare);
+  const [regime, setRegime] = useState('none');
   const p = s.performance;
   const t = s.trading;
-  const skew = s.weights.order === 3;
-  const nav = useMemo(() => {
-    const d = rows(s.daily, ['nav']);
-    let peak = s.config.initial_nav;
-    return d.map((r, i) => {
-      peak = Math.max(peak, r.nav);
-      return { ...r, theo: s.theoretical?.daily.nav[i], dd: r.nav / peak - 1 };
+  const dd = useMemo(() => {
+    const nav0 = s.config.initial_nav;
+    let peak = nav0, tpeak = nav0;
+    const maps = (compare.length && cmp.data?.items[0]?.id === s.id ? cmp.data.items.slice(1) : []).map((o) => {
+      let pk = 1;
+      return new Map(o.dates.map((d, i) => { pk = Math.max(pk, o.nav[i]); return [d, o.nav[i] / pk - 1] as [string, number]; }));
     });
-  }, [s]);
-  const ref = useMemo(() => rows(s.reference), [s]);
-  const mom = useMemo(() => rows(s.daily, ['moment_exposure']), [s]);
-  const lastRef = ref[ref.length - 1] || {};
+    return s.daily.date.map((date: string, i: number) => {
+      const n = s.daily.nav[i];
+      peak = Math.max(peak, n);
+      const r: Row = { date, dd: n / peak - 1 };
+      const t = s.theoretical?.daily.nav[i];
+      if (t != null) { tpeak = Math.max(tpeak, t); r.tdd = t / tpeak - 1; }
+      maps.forEach((m, j) => { r[`c${j}`] = m.get(date) ?? null; });
+      return r;
+    });
+  }, [s, cmp.data, compare.length]);
+  const overlays = compare.length && cmp.data?.items[0]?.id === s.id ? cmp.data.items.slice(1) : [];
+  const regimes = research?.regime_series || null;
+  const regCum = useMemo(() => {
+    const f = regimes?.[regime];
+    if (!f) return [];
+    return cumulate(s.daily.date.map((date: string, i: number) => ({ date, in: f[i] ? s.daily.net_pnl[i] : 0, out: f[i] ? 0 : s.daily.net_pnl[i] })), ['in', 'out']);
+  }, [regimes, regime, s]);
 
   return (
     <div className="space-y-4">
+      <StrategyCard s={s} />
       <Card title="收益指标" hint={`${p.start} 至 ${p.end}，${p.n_days} 个交易日 · ${WEIGHT_LABEL[s.weights.method] || s.weights.method} · 成本模式：${costModeText(costModeOf(s.config))}`}>
         <Kpis items={[
           { label: '总收益', value: pct(p.total_return), raw: p.total_return },
@@ -92,17 +154,37 @@ export const Overview: React.FC<{ s: HomSummary }> = ({ s }) => {
         ]} />
       </Card>
 
-      <div className="grid xl:grid-cols-3 gap-4">
-        <Card className="xl:col-span-2" title="净值（元）" hint={s.theoretical ? `理论组合使用同一生命周期、对冲与成本，日收益相关系数 ${fmt(s.theoretical.corr_with_actual)}` : undefined}>
-          <Lines data={nav} zero={false} height={270} series={[
-            { key: 'nav', label: '实际交易组合' },
-            ...(s.theoretical ? [{ key: 'theo', label: '理论权重组合', color: BRAND.navy40, dash: true }] : []),
-          ]} />
-        </Card>
-        <Card title="回撤">
-          <Lines data={nav} height={270} yFmt={(v) => pct(v, 1)} series={[{ key: 'dd', label: '回撤', color: BRAND.citicRed }]} />
-        </Card>
-      </div>
+      <Card title="净值曲线 (NAV / initial)" hint={<>
+        实线为主曲线净值；虚线为{overlays.length ? ' Compare 叠加的实验' : '理论权重组合'}。点击日期打开当日交易台账。贴边滑条可缩放/平移，设置开始日期后从 1 重新起算。
+        {s.theoretical && !overlays.length ? ` 理论组合日收益相关系数 ${fmt(s.theoretical.corr_with_actual)}。` : ''}
+      </>}>
+        <div className="mb-3 space-y-2">
+          <ComparePicker s={s} history={history} value={compare} onChange={onCompare} />
+          {regimes && (
+            <label className="flex items-center gap-2 text-[10px] font-bold text-slate-500">市场状态着色
+              <select aria-label="市场状态着色" className={`${UI.input} px-1 py-0.5`} value={regime} onChange={(e) => setRegime(e.target.value)}>
+                <option value="none">无</option>
+                {Object.entries(REGIME_LABEL).map(([k, v]) => <option key={k} value={k}>{v}</option>)}
+              </select>
+            </label>
+          )}
+        </div>
+        <NavChart s={s} cmp={cmp.data} active={compare.length > 0} regime={regime} regimes={regimes} />
+        {cmp.loading && compare.length > 0 && <p className={UI.subtitle}>加载对比实验…</p>}
+        {cmp.err && <p className={`${UI.neg} text-xs`}>{cmp.err}</p>}
+        {overlays.length > 0 && cmp.data && <CompareTable c={cmp.data} />}
+      </Card>
+
+      <Card title="回撤">
+        <Lines data={dd} height={200} yFmt={(v) => pct(v, 1)} testId="hom-drawdown" series={[
+          { key: 'dd', label: '回撤', color: BRAND.citicRed },
+          ...(overlays.length
+            ? overlays.map((o, j) => ({ key: `c${j}`, label: `#${j + 1} ${o.name || o.id}`, dash: true }))
+            : s.theoretical ? [{ key: 'tdd', label: '理论组合回撤', color: BRAND.navy40, dash: true }] : []),
+        ]} />
+      </Card>
+
+      <MetricsPanel />
 
       <Card title="月度与年度收益"><MonthlyTable monthly={p.monthly_returns || {}} yearly={p.yearly_returns || {}} /></Card>
 
@@ -136,8 +218,8 @@ export const Overview: React.FC<{ s: HomSummary }> = ({ s }) => {
         </Card>
       </div>
 
-      <Card title="市场状态表现" hint="持续状态用前一交易日及以前的数据划分；大幅涨跌按当日收益相对此前波动率是否超过 2 倍标准差判定。">
-        <Table data={s.regimes} cols={[
+      <Card title="市场状态表现" hint={`持续状态用前一交易日及以前的数据划分；大幅涨跌按当日收益相对此前波动率是否超过 2 倍标准差判定。${regimes ? '点击某个状态，在净值曲线和累计 P&L 中查看该状态。' : ''}`}>
+        <Table data={s.regimes} onRow={regimes ? (r) => setRegime(regime === r.regime ? 'none' : r.regime) : undefined} active={(r) => r.regime === regime} cols={[
           { key: 'regime', label: '状态', left: true, f: (v) => lab(REGIME_LABEL, v) },
           { key: 'days', label: '天数' },
           { key: 'total_pnl', label: '总 P&L', f: cny, sign: true },
@@ -148,34 +230,16 @@ export const Overview: React.FC<{ s: HomSummary }> = ({ s }) => {
           { key: 'win_rate', label: '胜率', f: (v) => pct(v, 1) },
           { key: 'worst_day_pnl', label: '最差日', f: cny, sign: true },
         ]} />
+        {regCum.length > 0 && (
+          <div className="mt-3"><Lines data={regCum} recalc="zero" series={[
+            { key: 'in', label: `${REGIME_LABEL[regime]}期间累计 P&L` },
+            { key: 'out', label: '其余交易日累计 P&L', color: BRAND.navy40, dash: true },
+          ]} /></div>
+        )}
       </Card>
 
-      <Card title="理论矩参考序列" right={<Tag>仅供研究参考</Tag>}
-        hint="IVar 为 OTM 期权条带的日度模型无关隐含方差；M3 = r³/IVar^1.5，M4 = r⁴/IVar²，IVar 取前一日。这些序列不计入实际 P&L。">
-        <Kpis items={[
-          { label: 'IVar（日度）', value: sci(lastRef.ivar_daily) },
-          { label: 'ATM IV', value: pct(lastRef.atm_iv, 1) },
-          { label: '隐含 Skew', value: two(lastRef.implied_skew) },
-          { label: '隐含 Kurt', value: two(lastRef.implied_kurt) },
-          { label: '统计偏度 60D', value: two(lastRef.stat_skew_60d) },
-          { label: '统计峰度 60D', value: two(lastRef.stat_kurt_60d) },
-        ]} />
-        <div className="grid xl:grid-cols-2 gap-3 mt-3">
-          <Lines data={ref} yFmt={two} height={210} series={skew
-            ? [{ key: 'implied_skew', label: '隐含 Skew' }, { key: 'stat_skew_60d', label: '统计偏度 60D', color: BRAND.citicRed }, { key: 'm3_20d', label: 'M3 20D 均值' }]
-            : [{ key: 'implied_kurt', label: '隐含 Kurt' }, { key: 'stat_kurt_60d', label: '统计峰度 60D', color: BRAND.citicRed }, { key: 'm4_20d', label: 'M4 20D 均值' }]} />
-          <Lines data={ref} yFmt={(v) => pct(v, 1)} height={210} series={[
-            { key: 'risk_reversal', label: '25Δ Risk Reversal (C-P)' },
-            { key: 'put25_minus_atm', label: 'Put25 - ATM', color: BRAND.citicRed },
-            { key: 'call25_minus_atm', label: 'Call25 - ATM', color: BRAND.navy40 },
-          ]} />
-          <Lines data={ref} yFmt={sci} height={210} zero={false} series={[{ key: 'ivar_daily', label: 'IVar（日度）' }]} />
-          <Lines data={ref} height={210} yFmt={two} series={skew
-            ? [{ key: 'm3', label: 'M3' }, { key: 'm4', label: 'M4', color: BRAND.navy40 }]
-            : [{ key: 'm4', label: 'M4' }, { key: 'm3', label: 'M3', color: BRAND.navy40 }]} />
-          <Lines data={ref} height={210} yFmt={(v) => fmt(v, 0)} series={[{ key: 'theoretical_swap_pnl', label: '理论矩互换累计单位收益' }]} />
-          <Lines data={mom} height={210} series={[{ key: 'moment_exposure', label: `持仓${skew ? '三' : '四'}阶矩暴露（元）` }]} />
-        </div>
+      <Card title="持仓盈亏台账" hint="点击合约展开当日成交。全周期视图按合约汇总整个回测。">
+        <LedgerPanel s={s} greeks={false} />
       </Card>
     </div>
   );

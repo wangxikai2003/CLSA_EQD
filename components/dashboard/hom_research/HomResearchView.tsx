@@ -1,20 +1,23 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
-  deleteHomExperiment, fetchHomDataRange, fetchHomOptions, fetchHomStatus, fetchHomSummary, HOM_KURTOSIS, HOM_SKEWNESS,
+  deleteHomExperiment, fetchHomDataRange, fetchHomOptions, fetchHomResearch, type HomResearch, fetchHomStatus, fetchHomSummary, HOM_KURTOSIS, HOM_SKEWNESS,
   listHomExperiments, submitHomBacktest, updateHomExperiment, type HomConfig, type HomExperimentMeta, type HomOptions, type HomSummary,
 } from '../../../services/api_v1/homResearch';
 import { BRAND, UI } from '../../../utils/brand';
 import { ConfigForm, CostModeSwitch, flattenConfig } from './ConfigForm';
 import { costModeOf, costModeText, lab, WEIGHT_LABEL } from './labels';
+import { LedgerDrawer } from './Ledger';
+import { MarketView } from './MarketView';
 import { Overview } from './Overview';
+import { ResearchContext } from './Research';
 import { PnlView, type Drill } from './PnlView';
 import { PositionsView } from './PositionsView';
 import { RiskView } from './RiskView';
-import { Card, cny, fmt, pct, Segments, Table, Tag } from './ui';
+import { Card, cny, DrillContext, fmt, Notice, pct, Segments, Table, Tag, Toggles, useAsync } from './ui';
 import { WeightsView } from './WeightsView';
 
 const TABS = [
-  { key: 'overview', label: 'Overview' }, { key: 'pnl', label: 'P&L' }, { key: 'positions', label: 'Positions' },
+  { key: 'overview', label: 'Overview' }, { key: 'market', label: 'Market' }, { key: 'pnl', label: 'P&L' }, { key: 'positions', label: 'Positions' },
   { key: 'weights', label: 'Weights' }, { key: 'risk', label: 'Risk' }, { key: 'config', label: 'Configuration' },
   { key: 'history', label: '实验历史' },
 ];
@@ -39,7 +42,7 @@ function withDefaults(def: HomConfig, c: HomConfig): HomConfig {
 
 const busy = (m?: HomExperimentMeta | null) => !!m && (m.status === 'queued' || m.status === 'running');
 
-type Memo = { tab: string; cfg: HomConfig; id?: string };
+type Memo = { tab: string; cfg: HomConfig; id?: string; compare?: string[] };
 
 const StrategyPage: React.FC<{ sid: string; options: HomOptions; memo: Record<string, Memo> }> = ({ sid, options, memo }) => {
   const def = options.defaults[sid];
@@ -54,6 +57,13 @@ const StrategyPage: React.FC<{ sid: string; options: HomOptions; memo: Record<st
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [drill, setDrill] = useState<Drill | null>(null);
+  const [drawer, setDrawer] = useState<string | null>(null);
+  const [compare, setCompare] = useState<string[]>(kept?.compare || []);
+  const closeDrawer = useCallback(() => setDrawer(null), []);
+  const openDrawer = useCallback((d: string) => setDrawer(d), []);
+  const resId = summary?.id;
+  const research = useAsync<HomResearch | null>(() => (resId ? fetchHomResearch(resId) : Promise.resolve(null)), [resId]);
+  const rstate = { data: research.data?.id === resId ? research.data : null, err: research.err, loading: !!resId && research.loading };
   const [range, setRange] = useState<string>('');
   const alive = useRef(true);
   useEffect(() => { alive.current = true; return () => { alive.current = false; }; }, []);
@@ -73,6 +83,8 @@ const StrategyPage: React.FC<{ sid: string; options: HomOptions; memo: Record<st
       setSummary(s);
       setCfg(withDefaults(def, s.config));
       setDrill(null);
+      setDrawer(null);
+      setCompare((c) => c.filter((x) => x !== id));
     } catch (e) {
       if (alive.current) setError(msg(e));
     } finally {
@@ -102,8 +114,8 @@ const StrategyPage: React.FC<{ sid: string; options: HomOptions; memo: Record<st
   }, [refresh, open, def]);
 
   useEffect(() => {
-    if (!loading) memo[sid] = { tab, cfg, id: summary?.id };
-  }, [memo, sid, tab, cfg, summary, loading]);
+    if (!loading) memo[sid] = { tab, cfg, id: summary?.id, compare };
+  }, [memo, sid, tab, cfg, summary, loading, compare]);
 
   useEffect(() => {
     if (!busy(job)) return;
@@ -161,6 +173,7 @@ const StrategyPage: React.FC<{ sid: string; options: HomOptions; memo: Record<st
     if (!window.confirm(`删除实验 ${h.name || h.id}？`)) return;
     try {
       await deleteHomExperiment(h.id);
+      setCompare((c) => c.filter((x) => x !== h.id));
       const items = await refresh();
       if (summary?.id === h.id) {
         const next = items.find((x) => x.status === 'done');
@@ -180,7 +193,11 @@ const StrategyPage: React.FC<{ sid: string; options: HomOptions; memo: Record<st
   );
 
   const res = summary;
+  const dirty = !!res && JSON.stringify(flattenConfig(cfg)) !== JSON.stringify(flattenConfig(withDefaults(def, res.config)));
+  const edit = (f: (c: HomConfig) => void) => { const n = JSON.parse(JSON.stringify(cfg)); f(n); setCfg(n); };
   return (
+    <ResearchContext.Provider value={rstate}>
+    <DrillContext.Provider value={openDrawer}>
     <div className="space-y-4">
       <div className={`${UI.card} p-4 flex flex-wrap items-center justify-between gap-3`}>
         <div>
@@ -196,7 +213,22 @@ const StrategyPage: React.FC<{ sid: string; options: HomOptions; memo: Record<st
         <div className="flex gap-2 items-center">
           {meta && !meta.saved && <button type="button" onClick={() => toggleSave(meta)} className={`${UI.btnPrimary} px-3 py-1.5 text-xs`}>保存当前实验</button>}
           <button type="button" onClick={() => setTab('config')} className={`${UI.btnPrimary} px-3 py-1.5 text-xs`}>修改配置</button>
+          {res && tab !== 'config' && (
+            <button type="button" disabled={busy(job)} onClick={run} className={`${dirty ? UI.btnAccent : UI.btnPrimary} px-3 py-1.5 text-xs disabled:opacity-50`}>
+              {busy(job) ? '回测中…' : dirty ? '应用修改并回测' : '重新回测'}
+            </button>
+          )}
         </div>
+        {res && tab !== 'config' && (
+          <div className="w-full flex flex-wrap items-center gap-3 border-t border-slate-100 pt-3" data-testid="hom-quick">
+            <Toggles label="Index" items={options.universes.map((u) => ({ key: u.key, label: u.label }))} value={cfg.universe} onChange={(k) => edit((c) => { c.universe = k; })} />
+            <Toggles label="Side" items={options.directions.map((k) => ({ key: k, label: k === 'long' ? 'Long' : 'Short' }))} value={cfg.direction} onChange={(k) => edit((c) => { c.direction = k; })} />
+            <Toggles label="Hedger" items={[{ key: 'on', label: 'On' }, { key: 'off', label: 'Off' }]} value={cfg.hedge.enabled ? 'on' : 'off'} onChange={(k) => edit((c) => { c.hedge.enabled = k === 'on'; })} />
+            <Toggles label="Risk" items={[{ key: 'on', label: 'On' }, { key: 'off', label: 'Off' }]} value={cfg.risk.enabled ? 'on' : 'off'} onChange={(k) => edit((c) => { c.risk.enabled = k === 'on'; })} />
+            {options.cost_modes?.length ? <Toggles label="Cost" items={options.cost_modes} value={costModeOf(cfg)} onChange={(k) => edit((c) => { c.costs.mode = k; })} /> : null}
+            {dirty && <button type="button" className="text-[10px] text-slate-500 underline" onClick={() => setCfg(withDefaults(def, res.config))}>撤销修改</button>}
+          </div>
+        )}
       </div>
 
       <div className="flex flex-wrap items-center gap-3">
@@ -219,6 +251,7 @@ const StrategyPage: React.FC<{ sid: string; options: HomOptions; memo: Record<st
         </div>
       )}
       {error && <div className={`${UI.card} p-3 text-xs ${UI.neg}`} role="alert">{error}</div>}
+      {res && tab !== 'config' && tab !== 'history' && rstate.data?.notices?.map((n) => <Notice key={n}>{n}</Notice>)}
 
       {tab === 'config' ? (
         <div className="space-y-4">
@@ -229,9 +262,14 @@ const StrategyPage: React.FC<{ sid: string; options: HomOptions; memo: Record<st
           <ConfigForm options={options} strategy={sid} value={cfg} onChange={setCfg} />
         </div>
       ) : tab === 'history' ? (
-        <Card title="实验历史" hint="实验结果与逐日持仓保存在 data/hom_research.sqlite。点击查看。">
+        <Card title="实验历史" hint="实验结果与逐日持仓保存在 data/hom_research.sqlite。点击查看；勾选“对比”叠加到净值曲线。"
+          right={compare.length && res ? <button type="button" className={`${UI.btnPrimary} px-3 py-1 text-xs`} onClick={() => setTab('overview')}>查看对比（{compare.length}）</button> : undefined}>
           <Table maxH={640} data={history.map((h) => ({ ...h, ...(h.metrics || {}), cost_mode: h.cost_mode || h.metrics?.cost_mode || 'default', meta: h }))} active={(r) => r.id === res?.id}
             onRow={(r) => { if (r.status === 'done') { open(r.id); setTab('overview'); } }} empty="尚无实验" cols={[
+              { key: 'cmp', label: '对比', left: true, f: (_v, r) => (r.status === 'done' && r.id !== res?.id ? (
+                <input type="checkbox" aria-label={`对比 ${r.name || r.id}`} className="accent-[#000066]" checked={compare.includes(r.id)} onClick={(e) => e.stopPropagation()}
+                  onChange={() => setCompare((c) => (c.includes(r.id) ? c.filter((x) => x !== r.id) : c.length < 7 ? [...c, r.id] : c))} />
+              ) : r.id === res?.id ? '主' : null) },
               { key: 'name', label: '名称', left: true, f: (v, r) => v || r.id },
               { key: 'created_at', label: '创建时间', left: true, f: (v) => String(v).replace('T', ' ') },
               { key: 'status', label: '状态', left: true, f: (v, r) => (v === 'error' ? <span className={UI.neg} title={r.error || ''}>失败</span> : v) },
@@ -240,7 +278,10 @@ const StrategyPage: React.FC<{ sid: string; options: HomOptions; memo: Record<st
               { key: 'cost_mode', label: '成本模式', left: true, f: (v) => <Tag strong={v !== 'default'}>{costModeText(v)}</Tag> },
               { key: 'start', label: '区间', left: true, f: (v, r) => (v ? `${v} ~ ${r.end}` : '—') },
               { key: 'total_return', label: '总收益', f: (v) => pct(v), sign: true },
+              { key: 'annualized_return', label: '年化收益', f: (v) => pct(v), sign: true },
+              { key: 'annualized_vol', label: '年化波动', f: (v) => pct(v) },
               { key: 'sharpe', label: 'Sharpe', f: (v) => fmt(v), sign: true },
+              { key: 'calmar', label: 'Calmar', f: (v) => fmt(v) },
               { key: 'max_drawdown', label: '最大回撤', f: (v) => pct(v) },
               { key: 'total_pnl', label: '总 P&L', f: cny, sign: true },
               { key: 'theoretical_total_return', label: '理论总收益', f: (v) => pct(v) },
@@ -272,15 +313,19 @@ const StrategyPage: React.FC<{ sid: string; options: HomOptions; memo: Record<st
             {runBar}
           </div>
         </Card>
-      ) : tab === 'overview' ? <Overview s={res} />
-        : tab === 'pnl' ? <PnlView s={res} onDrill={(d) => { setDrill(d); setTab('positions'); }} />
-          : tab === 'positions' ? <PositionsView s={res} drill={drill} />
-            : tab === 'weights' ? <WeightsView s={res} options={options} />
-              : <RiskView s={res} />}
+      ) : tab === 'overview' ? <Overview key={res.id} s={res} history={history} compare={compare} onCompare={setCompare} />
+        : tab === 'market' ? <MarketView key={res.id} s={res} />
+        : tab === 'pnl' ? <PnlView key={res.id} s={res} onDrill={(d) => { setDrill(d); setTab('positions'); }} />
+          : tab === 'positions' ? <PositionsView key={`${res.id}:${JSON.stringify(drill)}`} s={res} drill={drill} />
+            : tab === 'weights' ? <WeightsView key={res.id} s={res} options={options} />
+              : <RiskView key={res.id} s={res} />}
       {tab !== 'config' && res?.execution && (
         <p className={UI.subtitle}>成本模式 {costModeText(costModeOf(res.config))} · 执行模式 {res.execution.mode}{res.execution.lag_days ? `，滞后 ${res.execution.lag_days} 日` : ''}。{res.execution.proxy}</p>
       )}
+      {res && drawer && <LedgerDrawer s={res} date={drawer} onClose={closeDrawer} onFull={(d) => { setDrawer(null); setDrill({ date: d }); setTab('positions'); }} />}
     </div>
+    </DrillContext.Provider>
+    </ResearchContext.Provider>
   );
 };
 

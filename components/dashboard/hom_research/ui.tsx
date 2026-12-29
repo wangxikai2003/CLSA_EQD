@@ -1,7 +1,8 @@
-import React from 'react';
+import React, { createContext, useContext, useEffect, useMemo, useState } from 'react';
 import {
-  Bar, BarChart, CartesianGrid, Cell, Legend, Line, LineChart, ReferenceLine, ResponsiveContainer, Tooltip, XAxis, YAxis,
+  Bar, BarChart, CartesianGrid, Cell, Legend, Line, LineChart, ReferenceArea, ReferenceLine, ResponsiveContainer, Tooltip, XAxis, YAxis,
 } from 'recharts';
+import ChartZoomFrame, { type ChartRecalcMode, type ChartWindow } from '../ChartZoomFrame';
 import type { Columns, Row } from '../../../services/api_v1/homResearch';
 import { BRAND, CHART_AXIS, CHART_GRID, CHART_TOOLTIP, seriesColor, UI } from '../../../utils/brand';
 
@@ -39,6 +40,72 @@ export function rows(cols: Columns | undefined | null, keys?: string[]): Row[] {
   }
   return out;
 }
+
+/** Same as rows() for QIS-style columns keyed by `dates` or `d`. */
+export function seriesRows(cols: Record<string, any> | undefined | null, keys?: string[]): Row[] {
+  const axis: string[] | undefined = cols?.dates || cols?.d || cols?.date;
+  if (!cols || !axis) return [];
+  const ks = (keys || Object.keys(cols)).filter((k) => Array.isArray(cols[k]) && cols[k].length === axis.length && !['dates', 'd', 'date'].includes(k));
+  return axis.map((date, i) => {
+    const r: Row = { date };
+    for (const k of ks) r[k] = cols[k][i];
+    return r;
+  });
+}
+
+export function useAsync<T>(fn: () => Promise<T>, deps: any[]) {
+  const [state, set] = useState<{ data: T | null; err: string | null; loading: boolean }>({ data: null, err: null, loading: true });
+  useEffect(() => {
+    let live = true;
+    set((s) => ({ ...s, loading: true, err: null }));
+    fn().then((data) => live && set({ data, err: null, loading: false }))
+      .catch((e) => live && set({ data: null, err: String(e.message || e), loading: false }));
+    return () => { live = false; };
+
+  }, deps);
+  return state;
+}
+
+/** Click on a date chart opens that day's ledger. */
+export const DrillContext = createContext<((date: string) => void) | null>(null);
+export const useDrill = () => useContext(DrillContext);
+
+export function downloadCsv(name: string, cols: string[], data: Row[]) {
+  const esc = (v: any) => {
+    const s = v == null ? '' : String(v);
+    return /[",\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
+  };
+  const body = [cols.join(','), ...data.map((r) => cols.map((c) => esc(r[c])).join(','))].join('\n');
+  const url = URL.createObjectURL(new Blob(['﻿' + body], { type: 'text/csv;charset=utf-8' }));
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = name;
+  a.click();
+  URL.revokeObjectURL(url);
+}
+
+export const CsvButton: React.FC<{ name: string; cols: string[]; data: Row[]; label?: string }> = ({ name, cols, data, label = 'CSV' }) => (
+  <button type="button" disabled={!data.length} onClick={() => downloadCsv(name, cols, data)}
+    className="px-2 py-1 text-[10px] font-bold border border-slate-200 rounded text-[#000066] bg-white disabled:opacity-40">{label}</button>
+);
+
+/** QIS-style compact toggle group. */
+export const Toggles: React.FC<{ label?: string; items: { key: string; label: string; color?: string; title?: string; disabled?: boolean }[];
+  value: string | string[]; onChange: (k: string) => void }> = ({ label, items, value, onChange }) => {
+  const on = (k: string) => (Array.isArray(value) ? value.includes(k) : value === k);
+  return (
+    <div className="flex items-center gap-1.5 flex-wrap">
+      {label && <span className="text-[10px] font-bold text-slate-500">{label}</span>}
+      <div className="flex flex-wrap rounded-md border border-slate-200 overflow-hidden" role="group" aria-label={label}>
+        {items.map((it) => (
+          <button key={it.key} type="button" title={it.title} disabled={it.disabled} aria-pressed={on(it.key)} onClick={() => onChange(it.key)}
+            className={`px-2 py-1 text-[10px] font-bold disabled:opacity-40 ${on(it.key) ? 'bg-[#000066] text-white' : 'bg-white text-slate-600 hover:bg-slate-50'}`}
+            style={on(it.key) && it.color ? { boxShadow: `inset 0 -2px 0 ${it.color}` } : undefined}>{it.label}</button>
+        ))}
+      </div>
+    </div>
+  );
+};
 
 export function cumulate(data: Row[], keys: string[]): Row[] {
   const acc: Record<string, number> = Object.fromEntries(keys.map((k) => [k, 0]));
@@ -152,9 +219,23 @@ export const Segments: React.FC<{ items: { key: string; label: string }[]; value
   </div>
 );
 
-export type Series = { key: string; label: string; color?: string; dash?: boolean };
+export type Series = { key: string; label: string; color?: string; dash?: boolean; right?: boolean; width?: number };
+export type Band = { from: string; to: string };
 
 const axisTick = { fontSize: 10, fill: CHART_AXIS };
+
+const Frame: React.FC<{ data: Row[]; x: string; keys: string[]; zoom: boolean; recalc?: ChartRecalcMode; height: number;
+  children: (w: ChartWindow) => React.ReactNode }> = ({ data, x, keys, zoom, recalc = 'none', height, children }) => {
+  const sig = keys.join('|');
+  const yKeys = useMemo(() => sig.split('|').filter(Boolean), [sig]);
+  if (!zoom) return <div style={{ width: '100%', height }}>{children({ data, yDomain: null, xZoom: 1, yZoom: 1 })}</div>;
+  return <ChartZoomFrame data={data} dateKey={x} yKeys={yKeys} height={height} recalcMode={recalc}>{children}</ChartZoomFrame>;
+};
+
+const onDate = (drill: ((d: string) => void) | null) => (drill ? (st: any) => {
+  const label = st?.activeLabel;
+  if (typeof label === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(label)) drill(label);
+} : undefined);
 
 export const Lines: React.FC<{
   data: Row[];
@@ -163,32 +244,63 @@ export const Lines: React.FC<{
   x?: string;
   xLabel?: string;
   yFmt?: (v: any) => string;
+  rFmt?: (v: any) => string;
   zero?: boolean;
   numericX?: boolean;
-}> = ({ data, series, height = 240, x = 'date', xLabel = '日期', yFmt = cny, zero = true, numericX = false }) => (
-  <div style={{ width: '100%', height }}>
-    <ResponsiveContainer>
-      <LineChart data={data} margin={{ top: 5, right: 16, left: 4, bottom: 14 }}>
-        <CartesianGrid strokeDasharray="3 3" stroke={CHART_GRID} />
-        <XAxis
-          dataKey={x} tick={axisTick} minTickGap={40} stroke={CHART_AXIS}
-          {...(numericX ? { type: 'number' as const, domain: ['dataMin', 'dataMax'] } : {})}
-          label={{ value: xLabel, position: 'insideBottom', offset: -10, fontSize: 10, fill: BRAND.muted }}
-        />
-        <YAxis tick={axisTick} width={58} stroke={CHART_AXIS} tickFormatter={yFmt} domain={['auto', 'auto']} />
-        <Tooltip contentStyle={CHART_TOOLTIP} formatter={(v: any) => yFmt(v)} />
-        <Legend verticalAlign="top" height={24} wrapperStyle={{ fontSize: 10, color: BRAND.ink }} />
-        {zero && <ReferenceLine y={0} stroke={BRAND.muted} />}
-        {series.map((s, i) => (
-          <Line
-            key={s.key} dataKey={s.key} name={s.label} stroke={s.color || seriesColor(i)} strokeWidth={i === 0 ? 1.8 : 1.3}
-            strokeDasharray={s.dash ? '4 3' : undefined} dot={false} isAnimationActive={false}
-          />
-        ))}
-      </LineChart>
-    </ResponsiveContainer>
-  </div>
-);
+  zoom?: boolean;
+  recalc?: ChartRecalcMode;
+  bands?: Band[];
+  testId?: string;
+  rDomain?: [number, number];
+}> = ({ data, series, height = 240, x = 'date', xLabel = '日期', yFmt = cny, rFmt, zero = true, numericX = false,
+  zoom, recalc, bands, testId, rDomain }) => {
+  const drill = useDrill();
+  const dated = x === 'date' && !numericX;
+  const right = new Set(series.filter((s) => s.right).map((s) => s.key));
+  const rf = rFmt || yFmt;
+  return (
+    <div data-testid={testId} style={{ cursor: dated && drill ? 'crosshair' : undefined }}>
+      <Frame data={data} x={x} keys={series.filter((s) => !s.right).map((s) => s.key)} zoom={zoom ?? (dated && data.length > 30)} recalc={recalc} height={height}>
+        {(w) => {
+          const lo = w.data[0]?.[x] as string, hi = w.data[w.data.length - 1]?.[x] as string;
+          return (
+            <ResponsiveContainer>
+              <LineChart data={w.data} onClick={dated ? onDate(drill) : undefined} margin={{ top: 5, right: 16, left: 4, bottom: 14 }}>
+                <CartesianGrid strokeDasharray="3 3" stroke={CHART_GRID} />
+                {bands?.filter((b) => b.to >= lo && b.from <= hi).map((b) => (
+                  <ReferenceArea key={b.from} yAxisId="l" x1={b.from < lo ? lo : b.from} x2={b.to > hi ? hi : b.to}
+                    fill={BRAND.navy20} fillOpacity={0.45} stroke="none" />
+                ))}
+                <XAxis
+                  dataKey={x} tick={axisTick} minTickGap={40} stroke={CHART_AXIS}
+                  {...(numericX ? { type: 'number' as const, domain: ['dataMin', 'dataMax'] } : {})}
+                  label={{ value: xLabel, position: 'insideBottom', offset: -10, fontSize: 10, fill: BRAND.muted }}
+                />
+                <YAxis yAxisId="l" tick={axisTick} width={58} stroke={CHART_AXIS} tickFormatter={yFmt}
+                  domain={w.yDomain || ['auto', 'auto']} allowDataOverflow={!!w.yDomain} />
+                {right.size > 0 && <YAxis yAxisId="r" orientation="right" tick={axisTick} width={54} stroke={CHART_AXIS} tickFormatter={rf} domain={rDomain || ['auto', 'auto']} />}
+                <Tooltip contentStyle={CHART_TOOLTIP} formatter={(v: any, _n: any, it: any) => (right.has(it?.dataKey) ? rf(v) : yFmt(v))} />
+                <Legend verticalAlign="top" wrapperStyle={{ fontSize: 10, color: BRAND.ink }} />
+                {zero && !w.yDomain && <ReferenceLine yAxisId="l" y={0} stroke={BRAND.muted} />}
+                {series.map((s, i) => {
+                  const c = s.color || seriesColor(i);
+                  return (
+                    <Line
+                      key={s.key} yAxisId={s.right ? 'r' : 'l'} dataKey={s.key} name={s.label} stroke={c}
+                      strokeWidth={s.width || (i === 0 ? 1.8 : 1.3)}
+                      strokeDasharray={s.dash ? '4 3' : undefined} dot={false}
+                      connectNulls isAnimationActive={false}
+                    />
+                  );
+                })}
+              </LineChart>
+            </ResponsiveContainer>
+          );
+        }}
+      </Frame>
+    </div>
+  );
+};
 
 export const Bars: React.FC<{
   data: Row[];
@@ -199,26 +311,67 @@ export const Bars: React.FC<{
   signed?: boolean;
   yFmt?: (v: any) => string;
   stacked?: boolean;
-}> = ({ data, x, xLabel, series, height = 240, signed = false, yFmt = cny, stacked = false }) => (
-  <div style={{ width: '100%', height }}>
-    <ResponsiveContainer>
-      <BarChart data={data} margin={{ top: 5, right: 16, left: 4, bottom: 14 }}>
-        <CartesianGrid strokeDasharray="3 3" stroke={CHART_GRID} />
-        <XAxis dataKey={x} tick={axisTick} stroke={CHART_AXIS} minTickGap={8}
-          label={{ value: xLabel, position: 'insideBottom', offset: -10, fontSize: 10, fill: BRAND.muted }} />
-        <YAxis tick={axisTick} width={58} stroke={CHART_AXIS} tickFormatter={yFmt} />
-        <Tooltip contentStyle={CHART_TOOLTIP} formatter={(v: any) => yFmt(v)} />
-        {series.length > 1 && <Legend verticalAlign="top" height={24} wrapperStyle={{ fontSize: 10 }} />}
-        <ReferenceLine y={0} stroke={BRAND.muted} />
-        {series.map((s, i) => (
-          <Bar key={s.key} dataKey={s.key} name={s.label} fill={s.color || seriesColor(i)} isAnimationActive={false}
-            stackId={stacked ? 'a' : undefined}>
-            {signed && data.map((r, j) => <Cell key={j} fill={(r[s.key] || 0) >= 0 ? BRAND.blue : BRAND.citicRed} />)}
-          </Bar>
-        ))}
-      </BarChart>
-    </ResponsiveContainer>
-  </div>
+  zoom?: boolean;
+}> = ({ data, x, xLabel, series, height = 240, signed = false, yFmt = cny, stacked = false, zoom }) => {
+  const drill = useDrill();
+  const dated = x === 'date';
+  const right = series.some((s) => s.right);
+  // Keep zero at the same height on both axes.
+  const aligned = (rowsIn: Row[]): [[number, number], [number, number]] => {
+    const span = (r: boolean) => {
+      const ks = series.filter((s) => !!s.right === r).map((s) => s.key);
+      let lo = 0;
+      let hi = 0;
+      for (const row of rowsIn) {
+        const vs = ks.map((k) => Number(row[k]) || 0);
+        lo = Math.min(lo, stacked ? vs.reduce((a, v) => a + Math.min(v, 0), 0) : Math.min(0, ...vs));
+        hi = Math.max(hi, stacked ? vs.reduce((a, v) => a + Math.max(v, 0), 0) : Math.max(0, ...vs));
+      }
+      return [-lo, hi, Math.max(-lo, hi) || 1] as const;
+    };
+    const l = span(false);
+    const r = span(true);
+    const up = Math.max(l[1] / l[2], r[1] / r[2]) || 0.01;
+    const dn = Math.max(l[0] / l[2], r[0] / r[2]) || 0.01;
+    const dom = (v: readonly [number, number, number]): [number, number] => {
+      const k = Math.max(v[0] / dn, v[1] / up) || 1;
+      return [-dn * k, up * k];
+    };
+    return [dom(l), dom(r)];
+  };
+  return (
+    <Frame data={data} x={x} keys={series.filter((s) => !s.right).map((s) => s.key)} zoom={zoom ?? (dated && data.length > 30)} height={height}>
+      {(w) => {
+        const ax = right ? aligned(w.data as Row[]) : null;
+        return (
+        <ResponsiveContainer>
+          <BarChart data={w.data} onClick={dated ? onDate(drill) : undefined} stackOffset="sign" barCategoryGap={w.data.length > 200 ? 0 : '10%'}
+            margin={{ top: 5, right: 16, left: 4, bottom: 14 }}>
+            <CartesianGrid strokeDasharray="3 3" stroke={CHART_GRID} />
+            <XAxis dataKey={x} tick={axisTick} stroke={CHART_AXIS} minTickGap={8}
+              label={{ value: xLabel, position: 'insideBottom', offset: -10, fontSize: 10, fill: BRAND.muted }} />
+            <YAxis yAxisId="l" tick={axisTick} width={58} stroke={CHART_AXIS} tickFormatter={yFmt}
+              {...(w.yDomain ? { domain: w.yDomain, allowDataOverflow: true } : ax ? { domain: ax[0] } : {})} />
+            {ax && <YAxis yAxisId="r" orientation="right" domain={ax[1]} tick={axisTick} width={54} stroke={CHART_AXIS} tickFormatter={yFmt} />}
+            <Tooltip contentStyle={CHART_TOOLTIP} formatter={(v: any) => yFmt(v)} />
+            {series.length > 1 && <Legend verticalAlign="top" wrapperStyle={{ fontSize: 10 }} />}
+            {!w.yDomain && <ReferenceLine yAxisId="l" y={0} stroke={BRAND.muted} />}
+            {series.map((s, i) => (
+              <Bar key={s.key} yAxisId={s.right ? 'r' : 'l'} dataKey={s.key} name={s.label} fill={s.color || seriesColor(i)} isAnimationActive={false}
+                stackId={stacked ? (s.right ? 'r' : 'a') : undefined}>
+                {signed && (w.data as Row[]).map((r, j) => <Cell key={j} fill={(r[s.key] || 0) >= 0 ? BRAND.blue : BRAND.citicRed} />)}
+              </Bar>
+            ))}
+          </BarChart>
+        </ResponsiveContainer>
+        );
+      }}
+    </Frame>
+  );
+};
+
+export const Notice: React.FC<{ children: React.ReactNode }> = ({ children }) => (
+  <div role="note" className="rounded border border-slate-200 bg-slate-50 px-3 py-2 text-[11px] text-slate-600">{children}</div>
 );
 
 export const Tag: React.FC<{ children: React.ReactNode; strong?: boolean }> = ({ children, strong }) => (

@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useState } from 'react';
 import { fetchHomWeights, type HomOptions, type HomSummary, type Row, type WeightComparison, type WeightLeg } from '../../../services/api_v1/homResearch';
 import { BRAND, UI } from '../../../utils/brand';
 import { BUCKET_LABEL, BUCKET_ORDER, lab, STATUS_LABEL, WEIGHT_LABEL } from './labels';
+import { Replication } from './Research';
 import { Bars, Card, cny, fmt, Kpis, Lines, pct, Segments, Table } from './ui';
 
 const FIELDS = [
@@ -93,6 +94,8 @@ export const WeightsView: React.FC<{ s: HomSummary; options: HomOptions }> = ({ 
           </>}
         </div>
       </div>
+
+      <Replication s={s} />
 
       <Card title="单个 Vintage 权重分布" hint={snap ? `${snap.date} 开仓 · 到期 ${snap.expiry} · 远期 ${fmt(snap.forward, 1)}` : '无权重快照'} right={
         <div className="flex gap-2 items-center">

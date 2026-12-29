@@ -176,3 +176,60 @@ export const fetchHomLegs = (id: string, p: { vintage_id?: string; contract?: st
 
 export const fetchHomWeights = (id: string, date?: string) =>
   getJson<WeightComparison>(`${BASE}/experiments/${id}/weights${query({ date })}`);
+
+export interface HomMetrics {
+  n_days: number; start?: string | null; end?: string | null; year?: number; full_window?: boolean;
+  total_return: number | null; ann_return: number | null; ann_vol: number | null; sharpe: number | null;
+  sortino: number | null; mdd: number | null; mdd_vol: number | null; calmar: number | null;
+  win_rate: number | null; pct_positive_months: number | null; best_month: number | null; worst_month: number | null;
+  pnl: number | null;
+}
+export interface HomMetricPack { metrics: Record<'1y' | '3y' | '5y' | 'max', HomMetrics>; yearly_metrics: HomMetrics[] }
+export interface HomFit { alpha: number | null; beta: number | null; r2: number | null; n: number }
+
+/** Derived research views. Key names follow the QIS response layout. */
+export interface HomResearch extends HomMetricPack {
+  id: string;
+  strategy_id: string;
+  summary: { start: string; end: string; final_nav: number; final_nav_multiple: number; first_open: string | null; cost_mode: string };
+  nav_series: Columns;
+  legs: { bucket: string; product: string; sign: number; target: string; tenor: string; lots: number | null }[];
+  theoretical_metrics: HomMetricPack | null;
+  pnl_decomposition: Columns;
+  daily_greeks: Columns;
+  pnl_contribution: { total_pnl: number; items: Row[]; [k: string]: any };
+  greeks_series: Columns | null;
+  pnl_split?: Columns;
+  margin?: Columns;
+  premium_history?: Columns;
+  iv_history: Columns;
+  iv_meta: { bucket_series: { key: string; bucket: string; delta: number }[]; median_window: number; median_min_obs: number; moment: string; prior_history: boolean };
+  regime_series: Columns | null;
+  hom: {
+    implied_vs_realized: Row; swap_fit: HomFit | null; strip_weights: Row[]; strip_date: string | null;
+    replication_scatter: { daily: HomFit; monthly: HomFit; monthly_points: Row[] } | null;
+    risk_utilization: Row; limit_utilization: Columns;
+  };
+  notices: string[];
+}
+
+export interface HomLedger {
+  id: string; strategy_id: string; view: 'day' | 'aggregate'; trade_date: string;
+  rows: Row[]; blotter: Row[]; summary: Row; available: boolean; notices: string[];
+}
+
+export interface HomCompare {
+  align_start: string; align_end: string;
+  items: { id: string; name: string | null; strategy_id: string; universe: string; direction: string; cost_mode: string;
+    dates: string[]; nav: number[]; metrics: HomMetrics; corr: number | null; coverage: number }[];
+}
+
+export const fetchHomResearch = (id: string) => getJson<HomResearch>(`${BASE}/experiments/${id}/research`);
+
+export const fetchHomLedger = (id: string, p: { view?: 'day' | 'aggregate'; trade_date?: string; ticker?: string } = {}) =>
+  getJson<HomLedger>(`${BASE}/experiments/${id}/ledger${query(p)}`);
+
+export const fetchHomBlotter = (id: string, p: { offset?: number; limit?: number; ticker?: string; action?: string } = {}) =>
+  getJson<Page & { actions: Record<string, number> }>(`${BASE}/experiments/${id}/blotter${query(p)}`);
+
+export const fetchHomCompare = (ids: string[]) => getJson<HomCompare>(`${BASE}/compare${query({ ids: ids.join(',') })}`);

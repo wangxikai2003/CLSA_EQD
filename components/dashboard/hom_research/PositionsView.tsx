@@ -5,23 +5,12 @@ import {
 import { BRAND, UI } from '../../../utils/brand';
 import { BUCKET_LABEL, lab, STATUS_LABEL } from './labels';
 import type { Drill } from './PnlView';
-import { Card, cny, cumulate, fmt, Kpis, Lines, pct, rows, Segments, Table, type Col } from './ui';
+import { Blotter, LedgerPanel, MarginSeries } from './Ledger';
+import { GreeksSeries } from './Research';
+import { Card, cny, CsvButton, cumulate, DrillContext, fmt, Kpis, Lines, pct, rows, Segments, Table, useAsync, type Col } from './ui';
 
 const PAGE = 100;
 const cpFmt = (v: any) => <span style={{ color: v === 'P' ? BRAND.citicRed : BRAND.blue, fontWeight: 700 }}>{v === 'P' ? 'Put' : 'Call'}</span>;
-
-function useAsync<T>(fn: () => Promise<T>, deps: any[]) {
-  const [state, set] = useState<{ data: T | null; err: string | null; loading: boolean }>({ data: null, err: null, loading: true });
-  useEffect(() => {
-    let live = true;
-    set((s) => ({ ...s, loading: true, err: null }));
-    fn().then((data) => live && set({ data, err: null, loading: false }))
-      .catch((e) => live && set({ data: null, err: String(e.message || e), loading: false }));
-    return () => { live = false; };
-
-  }, deps);
-  return state;
-}
 
 const Pager: React.FC<{ total: number; offset: number; onChange: (o: number) => void }> = ({ total, offset, onChange }) => (
   <div className="flex items-center gap-2 text-[11px] text-slate-500">
@@ -154,7 +143,10 @@ export const PositionsView: React.FC<{ s: HomSummary; drill: Drill | null }> = (
     go(j < 0 ? dates.length - 1 : j);
   };
 
+  const pick = (d: string) => { const j = dates.indexOf(d); if (j >= 0) go(j); };
+
   return (
+    <DrillContext.Provider value={pick}>
     <div className="space-y-4">
       {(vintage || contract) && (
         <Detail id={s.id} vintage={vintage} contract={contract} onVintage={(v) => setVintage(v)}
@@ -183,6 +175,10 @@ export const PositionsView: React.FC<{ s: HomSummary; drill: Drill | null }> = (
           { label: 'Theta', value: cny(d('theta')), raw: d('theta') },
           { label: 'NAV', value: cny(d('nav')) },
         ]} />
+      </Card>
+
+      <Card title="持仓盈亏台账" hint="QIS 口径的逐合约台账。点击成交查看对应 Vintage。">
+        <LedgerPanel s={s} initialDate={day} onVintage={(v) => { setContract(undefined); setVintage(v); }} onContract={(c) => { setVintage(undefined); setContract(c); }} />
       </Card>
 
       <Card title="当日持仓" hint="点击合约查看该合约全部记录" right={
@@ -229,7 +225,7 @@ export const PositionsView: React.FC<{ s: HomSummary; drill: Drill | null }> = (
         </Card>
       </div>
 
-      <Card title="期货交易记录">
+      <Card title="期货交易记录" right={<CsvButton name={`hom_futures_${s.id}.csv`} cols={['date', 'hedge_contract', 'hedge_target', 'hedge_qty', 'futures_traded', 'hedge_price', 'hedge_roll', 'futures_mtm', 'fc']} data={trades} />}>
         <Table maxH={280} data={trades} empty="无期货交易" onRow={(r) => go(dates.indexOf(r.date))} cols={[
           { key: 'date', label: '日期', left: true }, { key: 'hedge_contract', label: '合约', left: true },
           { key: 'hedge_target', label: '目标', f: (v) => fmt(v) }, { key: 'hedge_qty', label: '实际', f: (v) => fmt(v, 0) },
@@ -238,6 +234,11 @@ export const PositionsView: React.FC<{ s: HomSummary; drill: Drill | null }> = (
           { key: 'fc', label: '期货成本', f: cny },
         ]} />
       </Card>
+
+      <Blotter s={s} onVintage={(v) => { setContract(undefined); setVintage(v); }} />
+      <GreeksSeries />
+      <MarginSeries />
     </div>
+    </DrillContext.Provider>
   );
 };

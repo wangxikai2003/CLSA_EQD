@@ -1,9 +1,40 @@
 import React, { useMemo, useState } from 'react';
-import type { HomSummary, Row } from '../../../services/api_v1/homResearch';
+import type { HomResearch, HomSummary, Row } from '../../../services/api_v1/homResearch';
 import { BRAND, UI } from '../../../utils/brand';
 import { lab, LIMIT_LABEL, STRESS_LABEL } from './labels';
 import { ExposureTable } from './Overview';
-import { Bars, Card, cny, fmt, Kpis, Lines, pct, rows, Table } from './ui';
+import { Derived, GreeksSeries } from './Research';
+import { Bars, Card, cny, fmt, Kpis, Lines, pct, rows, seriesRows, Table, Toggles } from './ui';
+
+const Utilization: React.FC<{ r: HomResearch; n: number }> = ({ r, n }) => {
+  const ru = r.hom.risk_utilization;
+  const lu = r.hom.limit_utilization;
+  const keys = Object.keys(lu).filter((k) => k !== 'dates');
+  const [on, setOn] = useState(() => ['max_vega', 'max_gross_notional', 'max_short_put_leverage', 'max_stress_loss'].filter((k) => keys.includes(k)));
+  const [which, setWhich] = useState(ru.put_cap && (ru.put_leverage as number[]).some((v) => v > 0) ? 'put' : 'stress');
+  const put = which === 'put';
+  const cap = put ? ru.put_cap : ru.stress_cap;
+  const a = useMemo(() => seriesRows(ru).map((x) => ({ ...x, cap })), [ru, cap]);
+  const b = useMemo(() => seriesRows(lu).map((x) => ({ ...x, cap: 1 })), [lu]);
+  return (
+    <div className="grid xl:grid-cols-2 gap-4">
+      <Card title="Risk Control Utilization" hint={`Short Put 杠杆或压力损失（占初始 NAV）对比上限；右轴为新开 Vintage 的风控缩放。${n ? `共 ${n} 次风控事件。` : ''}`}
+        right={<Toggles items={[{ key: 'put', label: 'Put Lev' }, { key: 'stress', label: 'Stress Loss' }]} value={which} onChange={setWhich} />}>
+        <Lines data={a} height={280} yFmt={(v) => (put ? `${fmt(v, 2)}×` : pct(v, 1))} rFmt={(v) => fmt(v, 2)} testId="hom-utilization" rDomain={[0, 1.1]}
+          series={[
+            put ? { key: 'put_leverage', label: 'Put Lev', color: BRAND.citicRed } : { key: 'stress_loss', label: 'Stress Loss', color: BRAND.navy60 },
+            ...(cap ? [{ key: 'cap', label: put ? 'Put Cap' : 'Stress Cap', color: BRAND.ink, dash: true }] : []),
+            { key: 'scale', label: 'Scale（右轴）', color: BRAND.navy40, right: true, dash: true },
+          ]} />
+      </Card>
+      <Card title="各限额使用率时间序列" hint="100% 为限额上限。">
+        <div className="mb-2"><Toggles items={keys.map((k) => ({ key: k, label: lab(LIMIT_LABEL, k) }))} value={on}
+          onChange={(k) => setOn((p) => (p.includes(k) ? p.filter((x) => x !== k) : [...p, k]))} /></div>
+        <Lines data={b} height={250} yFmt={(v) => pct(v, 0)} series={[...on.map((k) => ({ key: k, label: lab(LIMIT_LABEL, k) })), { key: 'cap', label: '限额 100%', color: BRAND.muted, dash: true }]} />
+      </Card>
+    </div>
+  );
+};
 
 function describe(sc: Row | undefined) {
   if (!sc) return '—';
@@ -59,9 +90,12 @@ export const RiskView: React.FC<{ s: HomSummary }> = ({ s }) => {
               <div className="w-28 h-2 bg-slate-100 rounded"><div className="h-2 rounded" style={{ width: `${Math.min(100, (v || 0) * 100)}%`, background: v >= 1 ? BRAND.citicRed : BRAND.blue }} /></div>
             ) },
           ]} />
-          <div className="mt-3"><Lines data={d} height={170} yFmt={(v) => pct(v, 0)} series={[{ key: 'max_utilisation', label: '最高限额使用率' }]} /></div>
+          <div className="mt-3"><Lines data={d} height={170} zoom={false} yFmt={(v) => pct(v, 0)} series={[{ key: 'max_utilisation', label: '最高限额使用率' }]} /></div>
         </Card>
       </div>
+
+      <Derived title="风控使用率">{(x) => <Utilization r={x} n={Object.values(s.risk_events?.counts || {}).reduce((a, b) => a + b, 0)} />}</Derived>
+      <GreeksSeries />
 
       <div className="grid xl:grid-cols-2 gap-4">
         <Card title="压力测试（实际持仓全量重估，含期货对冲）" hint={`每 ${s.config.output.stress_every_n_days} 个交易日计算一次。点击情景查看时间序列。`}>

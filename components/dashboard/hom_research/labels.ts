@@ -91,3 +91,15 @@ export const COST_MODE_HINT: Record<string, string> = {
 
 export const costModeOf = (cfg?: Record<string, any> | null): string => cfg?.costs?.mode || 'default';
 export const costModeText = (mode?: string | null) => COST_MODE_LABEL[mode || 'default'] || mode || '默认成本';
+
+export const ROLE_LABEL: Record<string, string> = { SHORT_LEG: 'Short Leg', LONG_LEG: 'Long Leg', HEDGE_FUT: 'Hedge Fut' };
+
+export const ACTION_LABEL: Record<string, string> = {
+  OPEN_NEW_VINTAGE: '开仓', CLOSE_ROLL: '到期前退出', EXPIRY_SETTLE: '到期结算', LIQUIDATION: '紧急清仓',
+  EOD_DELTA_HEDGE: '期货对冲', FUTURES_ROLL: '期货换月',
+};
+
+export const DECOMP_LABEL: Record<string, string> = {
+  vega: 'Vega', skew: 'Skew', surface: '其余曲面', theta: 'Theta', gamma: 'Gamma', net_delta: 'Net Delta（对冲后）',
+  expiry: '到期结算', residual: '残差', cost: '交易成本',
+};

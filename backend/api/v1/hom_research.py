@@ -135,3 +135,40 @@ def experiment_legs(exp_id: str, vintage_id: Optional[str] = None, contract: Opt
 @router.get("/experiments/{exp_id}/weights")
 def experiment_weights(exp_id: str, date: Optional[str] = None) -> Dict[str, Any]:
     return _found(_call(_store().weights, exp_id, date))
+
+
+def _done(exp_id: str):
+    meta = _found(_store().status(exp_id))
+    if meta["status"] != "done":
+        raise HTTPException(409, f"experiment is {meta['status']}")
+    from engine.hom_research import research
+
+    return research
+
+
+@router.get("/experiments/{exp_id}/research")
+def experiment_research(exp_id: str) -> Dict[str, Any]:
+    return _call(_done(exp_id).research, exp_id)
+
+
+@router.get("/experiments/{exp_id}/ledger")
+def experiment_ledger(exp_id: str, trade_date: Optional[str] = None, view: str = "day",
+                      ticker: Optional[str] = None) -> Dict[str, Any]:
+    return _call(_done(exp_id).ledger, exp_id, trade_date, view, ticker)
+
+
+@router.get("/experiments/{exp_id}/blotter")
+def experiment_blotter(exp_id: str, offset: int = Query(0, ge=0), limit: int = Query(200, ge=1, le=2000),
+                       ticker: Optional[str] = None, action: Optional[str] = None) -> Dict[str, Any]:
+    return _call(_done(exp_id).blotter, exp_id, offset, limit, ticker, action)
+
+
+@router.get("/compare")
+def compare_experiments(ids: str = Query(..., description="comma-separated experiment ids; first is primary")):
+    keys = [x for x in dict.fromkeys(i.strip() for i in ids.split(",")) if x]
+    if not keys or len(keys) > 8:
+        raise HTTPException(400, "provide 1 to 8 experiment ids")
+    rs = None
+    for k in keys:
+        rs = _done(k)
+    return _call(rs.compare, keys)
