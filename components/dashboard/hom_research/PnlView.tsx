@@ -1,0 +1,146 @@
+import React, { useMemo, useState } from 'react';
+import type { HomSummary, Row } from '../../../services/api_v1/homResearch';
+import { BRAND, CHART_SERIES, UI } from '../../../utils/brand';
+import { ATTR_LABEL, BUCKET_LABEL, BUCKET_ORDER, COST_LABEL, lab, STATUS_LABEL } from './labels';
+import { Bars, Card, cny, cumulate, Kpis, Lines, pct, rows, signClass, Table, Tag } from './ui';
+
+export type Drill = { date?: string; contract?: string; vintage_id?: string };
+
+const ATTRS = Object.keys(ATTR_LABEL);
+
+export const PnlView: React.FC<{ s: HomSummary; onDrill: (d: Drill) => void }> = ({ s, onDrill }) => {
+  const a = s.attribution;
+  const acc = a.accounting;
+  const bucketKey = s.weights.order === 3 ? 'skew' : 'surface';
+  const [attr, setAttr] = useState(bucketKey);
+  const comps: Row[] = a.option_components || [];
+  const comp = (n: string) => comps.find((c) => c.name === n)?.pnl || 0;
+
+  const cum = useMemo(() => rows(s.daily, ['cum_pnl', 'cum_option_mtm', 'cum_futures_mtm', 'cum_cost']).map((r) => ({
+    ...r, cost: -(r.cum_cost || 0),
+  })), [s]);
+  const daily = useMemo(() => rows(s.daily, ['net_pnl', 'option_mtm', 'futures_mtm', 'fees', 'spread_slippage', 'total_cost']), [s]);
+  const attrCum = useMemo(() => {
+    const keys = ATTRS.map((k) => `attr_${k}`);
+    return cumulate(rows(s.daily, [...keys, 'futures_mtm']), [...keys, 'futures_mtm']).map((r) => ({
+      ...r, hedged_delta: r.attr_delta + r.futures_mtm,
+    }));
+  }, [s]);
+  const costCum = useMemo(() => {
+    const keys = Object.keys(COST_LABEL).map((k) => `cost_${k}`);
+    return cumulate(rows(s.daily, keys), keys);
+  }, [s]);
+  const buckets = (a.by_bucket || []).slice().sort((x: Row, y: Row) => BUCKET_ORDER.indexOf(x.bucket) - BUCKET_ORDER.indexOf(y.bucket));
+  const hedgeAdj = comp('delta') + acc.futures_mtm;
+
+  const focus = s.weights.order === 3 ? [
+    { label: 'Skew 归因', value: cny(comp('skew')), raw: comp('skew'), note: '隐含 smile 斜率变化' },
+    { label: 'Put 翼期权 MTM', value: cny(sum(buckets, 'put')), raw: sum(buckets, 'put') },
+    { label: 'Call 翼期权 MTM', value: cny(sum(buckets, 'call')), raw: sum(buckets, 'call') },
+    { label: '对冲后 Delta', value: cny(hedgeAdj), raw: hedgeAdj, note: 'Delta 归因 + 期货 MTM' },
+  ] : [
+    { label: 'Theta + Gamma', value: cny(comp('theta') + comp('gamma')), raw: comp('theta') + comp('gamma') },
+    { label: '其余曲面归因', value: cny(comp('surface')), raw: comp('surface') },
+    { label: '深尾翼 MTM', value: cny(sum(buckets, 'deep')), raw: sum(buckets, 'deep') },
+    { label: 'Vega（ATM 水平）', value: cny(comp('vega')), raw: comp('vega') },
+  ];
+
+  return (
+    <div className="space-y-4">
+      <Card title="会计口径" hint={`总 P&L = 期权 MTM + 期货 MTM − 手续费 − 价差和滑点。对账误差：会计 ${acc.check_error?.toFixed?.(6) ?? 0}，逐腿 MTM ${acc.leg_mtm_error?.toFixed?.(6) ?? 0}，逐腿成本 ${acc.leg_cost_error?.toFixed?.(6) ?? 0}`}>
+        <Kpis items={[
+          { label: '期权 MTM', value: cny(acc.option_mtm), raw: acc.option_mtm },
+          { label: '期货 MTM', value: cny(acc.futures_mtm), raw: acc.futures_mtm },
+          { label: '手续费', value: cny(-acc.fees), raw: -acc.fees },
+          { label: '价差和滑点（估算）', value: cny(-acc.spread_slippage), raw: -acc.spread_slippage },
+          { label: '成本前 P&L', value: cny(acc.option_mtm + acc.futures_mtm), raw: acc.option_mtm + acc.futures_mtm },
+          { label: '总 P&L', value: cny(acc.total_pnl), raw: acc.total_pnl },
+          ...focus,
+        ]} />
+      </Card>
+
+      <div className="grid xl:grid-cols-2 gap-4">
+        <Card title="累计 P&L（元）">
+          <Lines data={cum} series={[
+            { key: 'cum_pnl', label: '总 P&L' },
+            { key: 'cum_option_mtm', label: '期权 MTM', color: CHART_SERIES[2] },
+            { key: 'cum_futures_mtm', label: '期货 MTM', color: CHART_SERIES[4] },
+            { key: 'cost', label: '成本', color: BRAND.citicRed, dash: true },
+          ]} />
+        </Card>
+        <Card title="每日净 P&L（元）">
+          <Bars data={daily} x="date" xLabel="日期" signed series={[{ key: 'net_pnl', label: '日 P&L' }]} />
+        </Card>
+      </div>
+
+      <div className="grid xl:grid-cols-5 gap-4">
+        <Card className="xl:col-span-2" title="期权 MTM 顺序重估归因" hint={`残差占比 ${pct(a.residual_share)}；估算归因 ${a.estimated_leg_days ?? 0} 腿日`}>
+          <Table data={comps} onRow={(r) => setAttr(r.name)} active={(r) => r.name === attr} cols={[
+            { key: 'name', label: '分项', left: true, f: (v) => lab(ATTR_LABEL, v) },
+            { key: 'pnl', label: '元', f: cny, sign: true },
+            { key: 'status', label: '状态', f: (v) => <Tag strong={v !== 'ok'}>{lab(STATUS_LABEL, v)}</Tag> },
+          ]} />
+          {a.basis && <p className={`${UI.subtitle} mt-2`}>基差 <Tag>{lab(STATUS_LABEL, a.basis.status)}</Tag> {a.basis.note}</p>}
+        </Card>
+        <Card className="xl:col-span-3" title={`累计归因：${ATTR_LABEL[attr]}`}>
+          <div className="flex gap-1 flex-wrap mb-2">
+            {[...new Set([bucketKey, 'theta', 'gamma', 'vega', 'residual'])].map((k) => (
+              <button key={k} onClick={() => setAttr(k)} className={`text-[11px] px-2 py-0.5 rounded ${k === attr ? UI.segmentOn : UI.segmentOff}`}>{ATTR_LABEL[k]}</button>
+            ))}
+          </div>
+          <Lines data={attrCum} series={[
+            { key: `attr_${attr}`, label: ATTR_LABEL[attr] },
+            { key: 'hedged_delta', label: '对冲后 Delta', color: BRAND.navy40, dash: true },
+          ]} />
+        </Card>
+      </div>
+
+      <div className="grid xl:grid-cols-5 gap-4">
+        <Card className="xl:col-span-2" title="交易成本分项">
+          <Table data={Object.entries(a.costs || {}).map(([k, v]) => ({ k, v }))} cols={[
+            { key: 'k', label: '项目', left: true, f: (v) => lab(COST_LABEL, v) },
+            { key: 'v', label: '元', f: cny },
+          ]} />
+          <p className={`${UI.subtitle} mt-2`}>
+            备忘：平仓交易合计 {cny(a.memo_costs?.exit_trades_total)} 元，换月交易合计 {cny(a.memo_costs?.roll_trades_total)} 元，已包含在上表分项中，不重复计入。
+          </p>
+        </Card>
+        <Card className="xl:col-span-3" title="累计成本（元）">
+          <Lines data={costCum} series={Object.keys(COST_LABEL).filter((k) => (a.costs?.[k] || 0) !== 0).map((k) => ({ key: `cost_${k}`, label: COST_LABEL[k] }))} />
+        </Card>
+      </div>
+
+      <div className="grid xl:grid-cols-2 gap-4">
+        <Card title="按档位拆分">
+          <Bars data={buckets.map((b: Row) => ({ ...b, name: lab(BUCKET_LABEL, b.bucket) }))} x="name" xLabel="档位" height={200} series={[
+            { key: 'option_mtm', label: '期权 MTM' }, { key: 'total_cost', label: '成本', color: BRAND.citicRed }, { key: 'net_pnl', label: '净额' },
+          ]} />
+        </Card>
+        <Card title="合约贡献（点击下钻）">
+          <Table maxH={210} data={a.top_contracts || []} onRow={(r) => onDrill({ contract: r.contract })} cols={[
+            { key: 'contract', label: '合约', left: true },
+            { key: 'vintages', label: 'Vintage' },
+            { key: 'option_mtm', label: 'MTM', f: cny, sign: true },
+            { key: 'total_cost', label: '成本', f: cny },
+            { key: 'net_pnl', label: '净额', f: cny, sign: true },
+          ]} />
+        </Card>
+      </div>
+
+      <Card title="逐日 P&L 明细" hint="点击某日查看当日存续 Vintage 与合约。期货 MTM 属于组合层。">
+        <Table data={daily.slice().reverse()} onRow={(r) => onDrill({ date: r.date })} cols={[
+          { key: 'date', label: '日期', left: true },
+          { key: 'option_mtm', label: '期权 MTM', f: cny, sign: true },
+          { key: 'futures_mtm', label: '期货 MTM', f: cny, sign: true },
+          { key: 'fees', label: '手续费', f: cny },
+          { key: 'spread_slippage', label: '价差和滑点', f: cny },
+          { key: 'net_pnl', label: '净 P&L', f: (v) => <span className={signClass(v)}>{cny(v)}</span> },
+        ]} />
+      </Card>
+    </div>
+  );
+};
+
+function sum(b: Row[], tag: string) {
+  return b.filter((r) => String(r.bucket).includes(tag)).reduce((acc, r) => acc + (r.option_mtm || 0), 0);
+}
