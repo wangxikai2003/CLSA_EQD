@@ -268,6 +268,18 @@ const VOL_RV_UNIVERSES: { key: QisVolRvUniverse; label: string }[] = [
   { key: 'GC', label: 'COMEX GC' },
   { key: 'CL', label: 'NYMEX CL' },
   { key: 'ES', label: 'E-mini ES' },
+  { key: 'NQ', label: 'E-mini NQ' },
+  { key: 'CU', label: 'Copper CU' },
+  { key: 'M', label: 'Meal M' },
+  { key: 'I', label: 'Iron I' },
+  { key: 'RB', label: 'Rebar RB' },
+  { key: 'HC', label: 'Coil HC' },
+  { key: 'J', label: 'Coke J' },
+  { key: 'JM', label: 'Coking JM' },
+  { key: 'LCO', label: 'Brent LCO' },
+  { key: 'TU', label: 'US 2y TU' },
+  { key: 'FV', label: 'US 5y FV' },
+  { key: 'TY', label: 'US 10y TY' },
 ];
 
 const VOL_RV_CHART = {

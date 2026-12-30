@@ -63,7 +63,27 @@ export type QisVolRvBookMode = 'both' | 'short_only' | 'long_only';
 export type QisVolRvShortStructure = 'strangle' | 'call' | 'put';
 /** atm = legacy ATM short; otm4 = four OTM calls at δ=0.2/0.25/0.3/0.35 with equal N/4. */
 export type QisVolRvShortStrikeMode = 'atm' | 'otm4';
-export type QisVolRvUniverse = '300' | '50' | '1000' | 'AU' | 'SC' | 'GC' | 'CL' | 'ES';
+export type QisVolRvUniverse =
+  | '300'
+  | '50'
+  | '1000'
+  | 'AU'
+  | 'SC'
+  | 'GC'
+  | 'CL'
+  | 'ES'
+  | 'CU'
+  | 'M'
+  | 'I'
+  | 'RB'
+  | 'HC'
+  | 'J'
+  | 'JM'
+  | 'NQ'
+  | 'TU'
+  | 'FV'
+  | 'TY'
+  | 'LCO';
 export const CALL_SKEW_STRATEGY_ID = 'qis_call_skew';
 /** Dashboard default short-call |delta|. Engine/API fallback stays 0.30 when the query is omitted. */
 export const CALL_SKEW_TARGET_OTM_DELTA = 0.2;

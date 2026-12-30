@@ -75,6 +75,18 @@ const VRV_ASSETS: { key: QisVolRvUniverse; label: string }[] = [
   { key: 'GC', label: 'COMEX Gold' },
   { key: 'CL', label: 'NYMEX WTI' },
   { key: 'ES', label: 'E-mini S&P' },
+  { key: 'NQ', label: 'E-mini Nasdaq' },
+  { key: 'CU', label: 'Copper' },
+  { key: 'M', label: 'Soybean Meal' },
+  { key: 'I', label: 'Iron Ore' },
+  { key: 'RB', label: 'Rebar' },
+  { key: 'HC', label: 'Hot Coil' },
+  { key: 'J', label: 'Coke' },
+  { key: 'JM', label: 'Coking Coal' },
+  { key: 'LCO', label: 'ICE Brent' },
+  { key: 'TU', label: 'US 2y' },
+  { key: 'FV', label: 'US 5y' },
+  { key: 'TY', label: 'US 10y' },
 ];
 const CAL_UNIS = [
   { key: '50', label: '50' },

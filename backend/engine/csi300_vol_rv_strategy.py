@@ -7,9 +7,10 @@ Daily overlapping vintages:
   premium-based long leverage (Step 3), and Step1/2/3 ablation NAV paths.
 
 Universes: CSI300 (IO), SSE50 (HO), CSI1000 (MO), SHFE Gold (AU), INE Crude (SC),
-COMEX Gold (GC), NYMEX WTI (CL), CME E-mini S&P (ES) — overseas via CMDS
-→ commodity_vol_{gc,cl,es}.sqlite. ES hedge leg = ES futures (not SPX spot).
-Does not modify calendar_vol_strategy.
+COMEX Gold (GC), NYMEX WTI (CL), CME E-mini S&P (ES), plus GMAT3 listed-option
+underlyings with their own chains (CU/M/I/RB/HC/J/JM and overseas NQ/TU/FV/TY/LCO).
+Overseas books come from CMDS → commodity_vol_{gc,cl,es,...}.sqlite. Hedge legs
+are the matching futures (ES/NQ not cash indices). Does not modify calendar_vol_strategy.
 """
 from __future__ import annotations
 
@@ -272,7 +273,208 @@ VOL_RV_UNIVERSES: Dict[str, Dict[str, Any]] = {
         "quarter_months": (3, 6, 9, 12),
         "cache_tenor": "ES-ES",
     },
+    "CU": {
+        "key": "CU",
+        "label": "SHFE Copper",
+        "strategy_name": "SHFE Copper Vol RV",
+        "product": "CU",
+        "fut_root": "CU",
+        "spot_code": None,
+        "spot_mode": "front_fut",
+        "db": "commodity",
+        # SHFE CU: quote ¥/ton, contract size 5 tons.
+        "m_opt": 5.0,
+        "m_fut": 5.0,
+        "quarter_months": tuple(range(1, 13)),
+        "cache_tenor": "CU-CU",
+    },
+    "M": {
+        "key": "M",
+        "label": "DCE Soybean Meal",
+        "strategy_name": "DCE Soybean Meal Vol RV",
+        "product": "M",
+        "fut_root": "M",
+        "spot_code": None,
+        "spot_mode": "front_fut",
+        "db": "commodity",
+        # DCE M: quote ¥/ton, contract size 10 tons.
+        "m_opt": 10.0,
+        "m_fut": 10.0,
+        "quarter_months": tuple(range(1, 13)),
+        "cache_tenor": "M-M",
+    },
+    "I": {
+        "key": "I",
+        "label": "DCE Iron Ore",
+        "strategy_name": "DCE Iron Ore Vol RV",
+        "product": "I",
+        "fut_root": "I",
+        "spot_code": None,
+        "spot_mode": "front_fut",
+        "db": "commodity",
+        # DCE I: quote ¥/ton, contract size 100 tons.
+        "m_opt": 100.0,
+        "m_fut": 100.0,
+        "quarter_months": tuple(range(1, 13)),
+        "cache_tenor": "I-I",
+    },
+    "RB": {
+        "key": "RB",
+        "label": "SHFE Rebar",
+        "strategy_name": "SHFE Rebar Vol RV",
+        "product": "RB",
+        "fut_root": "RB",
+        "spot_code": None,
+        "spot_mode": "front_fut",
+        "db": "commodity",
+        # SHFE RB: quote ¥/ton, contract size 10 tons.
+        "m_opt": 10.0,
+        "m_fut": 10.0,
+        "quarter_months": tuple(range(1, 13)),
+        "cache_tenor": "RB-RB",
+    },
+    "HC": {
+        "key": "HC",
+        "label": "SHFE Hot Coil",
+        "strategy_name": "SHFE Hot Coil Vol RV",
+        "product": "HC",
+        "fut_root": "HC",
+        "spot_code": None,
+        "spot_mode": "front_fut",
+        "db": "commodity",
+        # SHFE HC: quote ¥/ton, contract size 10 tons.
+        "m_opt": 10.0,
+        "m_fut": 10.0,
+        "quarter_months": tuple(range(1, 13)),
+        "cache_tenor": "HC-HC",
+    },
+    "J": {
+        "key": "J",
+        "label": "DCE Coke",
+        "strategy_name": "DCE Coke Vol RV",
+        "product": "J",
+        "fut_root": "J",
+        "spot_code": None,
+        "spot_mode": "front_fut",
+        "db": "commodity",
+        # DCE J: quote ¥/ton, contract size 100 tons.
+        "m_opt": 100.0,
+        "m_fut": 100.0,
+        "quarter_months": tuple(range(1, 13)),
+        "cache_tenor": "J-J",
+    },
+    "JM": {
+        "key": "JM",
+        "label": "DCE Coking Coal",
+        "strategy_name": "DCE Coking Coal Vol RV",
+        "product": "JM",
+        "fut_root": "JM",
+        "spot_code": None,
+        "spot_mode": "front_fut",
+        "db": "commodity",
+        # DCE JM: quote ¥/ton, contract size 60 tons.
+        "m_opt": 60.0,
+        "m_fut": 60.0,
+        "quarter_months": tuple(range(1, 13)),
+        "cache_tenor": "JM-JM",
+    },
+    "NQ": {
+        "key": "NQ",
+        "label": "CME E-mini Nasdaq-100",
+        "strategy_name": "E-mini Nasdaq Vol RV",
+        "product": "NQ",
+        "fut_root": "NQ",
+        "spot_code": None,
+        "spot_mode": "front_fut",
+        "db": "commodity",
+        # E-mini Nasdaq-100: USD 20 × index. Hedge with NQ futures, not NDX spot.
+        "m_opt": 20.0,
+        "m_fut": 20.0,
+        "quarter_months": (3, 6, 9, 12),
+        "cache_tenor": "NQ-NQ",
+    },
+    "TU": {
+        "key": "TU",
+        "label": "CBOT US 2y",
+        "strategy_name": "US 2y Treasury Vol RV",
+        "product": "TU",
+        "fut_root": "TU",
+        "spot_code": None,
+        "spot_mode": "front_fut",
+        "db": "commodity",
+        # CBOT TU: $200,000 face; $2,000 per quoted point.
+        "m_opt": 2000.0,
+        "m_fut": 2000.0,
+        "quarter_months": (3, 6, 9, 12),
+        "cache_tenor": "TU-TU",
+    },
+    "FV": {
+        "key": "FV",
+        "label": "CBOT US 5y",
+        "strategy_name": "US 5y Treasury Vol RV",
+        "product": "FV",
+        "fut_root": "FV",
+        "spot_code": None,
+        "spot_mode": "front_fut",
+        "db": "commodity",
+        # CBOT FV: $100,000 face; $1,000 per quoted point.
+        "m_opt": 1000.0,
+        "m_fut": 1000.0,
+        "quarter_months": (3, 6, 9, 12),
+        "cache_tenor": "FV-FV",
+    },
+    "TY": {
+        "key": "TY",
+        "label": "CBOT US 10y",
+        "strategy_name": "US 10y Treasury Vol RV",
+        "product": "TY",
+        "fut_root": "TY",
+        "spot_code": None,
+        "spot_mode": "front_fut",
+        "db": "commodity",
+        # CBOT TY: $100,000 face; $1,000 per quoted point.
+        "m_opt": 1000.0,
+        "m_fut": 1000.0,
+        "quarter_months": (3, 6, 9, 12),
+        "cache_tenor": "TY-TY",
+    },
+    "LCO": {
+        "key": "LCO",
+        "label": "ICE Brent",
+        "strategy_name": "ICE Brent Vol RV",
+        "product": "LCO",
+        "fut_root": "LCO",
+        "spot_code": None,
+        "spot_mode": "front_fut",
+        "db": "commodity",
+        # ICE Brent: USD/bbl, 1000 barrels.
+        "m_opt": 1000.0,
+        "m_fut": 1000.0,
+        "quarter_months": tuple(range(1, 13)),
+        "cache_tenor": "LCO-LCO",
+    },
 }
+
+
+COMMODITY_UNIVERSE_KEYS = (
+    "AU",
+    "SC",
+    "GC",
+    "CL",
+    "ES",
+    "CU",
+    "M",
+    "I",
+    "RB",
+    "HC",
+    "J",
+    "JM",
+    "NQ",
+    "TU",
+    "FV",
+    "TY",
+    "LCO",
+)
 
 
 def _equity_db() -> Path:
@@ -297,10 +499,11 @@ def _commodity_vol_db(product: str) -> Path:
         except Exception:
             pass
     ordered = [
+        ROOT / "data" / f"commodity_vol_{prod.lower()}.sqlite",
+        ROOT.parent / "data" / f"commodity_vol_{prod.lower()}.sqlite",
         ROOT.parent / "data" / "commodity_vol.sqlite",
         ROOT / "data" / "commodity_vol.sqlite",
         ROOT / "data" / "commodity_vol_lite.sqlite",
-        ROOT / "data" / f"commodity_vol_{prod.lower()}.sqlite",
     ]
     if prod == "AU":
         ordered.append(ROOT / "data" / "commodity_vol_au.sqlite")
@@ -322,12 +525,19 @@ def _commodity_vol_db(product: str) -> Path:
                 ROOT.parent / "data" / "overseas_vol.sqlite",
             ]
         )
-    if prod == "ES":
+    if prod in {"GC", "CL", "ES", "NQ", "TU", "FV", "TY", "LCO"}:
         ordered.extend(
             [
-                ROOT / "data" / "commodity_vol_es.sqlite",
-                ROOT.parent / "data" / "commodity_vol_es.sqlite",
+                ROOT / "data" / f"commodity_vol_{prod.lower()}.sqlite",
+                ROOT.parent / "data" / f"commodity_vol_{prod.lower()}.sqlite",
                 ROOT.parent / "data" / "overseas_vol.sqlite",
+            ]
+        )
+    elif prod in COMMODITY_UNIVERSE_KEYS:
+        ordered.extend(
+            [
+                ROOT / "data" / f"commodity_vol_{prod.lower()}.sqlite",
+                ROOT.parent / "data" / f"commodity_vol_{prod.lower()}.sqlite",
             ]
         )
     for p in ordered:
@@ -389,9 +599,38 @@ def normalize_universe(universe: Optional[str]) -> str:
         "e_mini": "ES",
         "e-mini": "ES",
         "mes": "ES",
+        "cu": "CU",
+        "copper": "CU",
+        "shfe_copper": "CU",
+        "m": "M",
+        "meal": "M",
+        "soybean_meal": "M",
+        "i": "I",
+        "iron": "I",
+        "iron_ore": "I",
+        "rb": "RB",
+        "rebar": "RB",
+        "hc": "HC",
+        "hot_coil": "HC",
+        "j": "J",
+        "coke": "J",
+        "jm": "JM",
+        "coking_coal": "JM",
+        "nq": "NQ",
+        "nasdaq": "NQ",
+        "ndx": "NQ",
+        "tu": "TU",
+        "us2y": "TU",
+        "fv": "FV",
+        "us5y": "FV",
+        "ty": "TY",
+        "us10y": "TY",
+        "lco": "LCO",
+        "brent": "LCO",
+        "ice_brent": "LCO",
     }
     key = aliases.get(raw.lower(), raw)
-    if key.upper() in ("AU", "SC", "GC", "CL", "ES"):
+    if key.upper() in COMMODITY_UNIVERSE_KEYS:
         key = key.upper()
     if key not in VOL_RV_UNIVERSES:
         raise ValueError(f"unknown universe {universe!r}; choose {list(VOL_RV_UNIVERSES)}")
@@ -757,13 +996,19 @@ def _is_valid_ym(ym: Any) -> bool:
 
 
 def _is_continuous_code(code: Any, root: str) -> bool:
-    """True for CME continuous roots like ESc1 / GCc1 (not dated ESH25)."""
-    c = str(code or "").upper()
-    r = str(root or "").upper()
-    if not r or not c.startswith(r):
+    """True for CME continuous roots like ESc1 / GCc1 (not dated ESH25).
+
+    CMDS writes the continuous rank letter in lowercase (GCc1, GCv1, LCOv1).
+    October delivery contracts use an uppercase V (GCV24, CLV24, LCOV4).
+    """
+    c = str(code or "")
+    r = str(root or "")
+    if not r or not c.upper().startswith(r.upper()):
         return False
     rest = c[len(r) :]
-    return bool(re.fullmatch(r"[CV]\d{1,2}", rest))
+    # Ranks can exceed two digits (CLc100) and CMDS also publishes cv / cvoi / voi.
+    # A lowercase rank letter is what separates those from October outrights (GCV24).
+    return bool(re.fullmatch(r"(?:cvoi|cv|voi|[cv])\d+", rest))
 
 
 def _ranked_fut_day(day_fut: pd.DataFrame, root: str) -> pd.DataFrame:
@@ -806,11 +1051,11 @@ def _calendar_fut_expiry(root: str, ym: str, trading_dates: Sequence[str]) -> Op
     y = 2000 + int(ym[:2])
     m = int(ym[2:])
     anchor: Optional[str]
-    if root_u in {"IF", "IH", "IM", "ES"}:
+    if root_u in {"IF", "IH", "IM", "ES", "NQ"}:
         # CFFEX / E-mini: third Friday, postponed to the next trading session.
         anchor = _third_friday(ym)
-    elif root_u == "AU":
-        # SHFE gold: the 15th of the contract month, postponed if not a session.
+    elif root_u in {"AU", "CU", "RB", "HC"}:
+        # SHFE metals / ferrous: the 15th of the contract month, postponed if not a session.
         anchor = f"{y:04d}-{m:02d}-15"
     elif root_u == "SC":
         # INE crude: last trading session of the month before delivery.
@@ -825,6 +1070,40 @@ def _calendar_fut_expiry(root: str, ym: str, trading_dates: Sequence[str]) -> Op
         import calendar as _calendar
 
         last_cal = f"{py:04d}-{pm:02d}-{_calendar.monthrange(py, pm)[1]:02d}"
+        month_done = any(d[:7] > prefix for d in dates) or days[-1] >= last_cal
+        return days[-1] if month_done else None
+    elif root_u == "LCO":
+        # ICE Brent: last business day of the second month preceding delivery.
+        pm = m - 2
+        py = y
+        if pm <= 0:
+            pm += 12
+            py -= 1
+        prefix = f"{py:04d}-{pm:02d}"
+        days = [d for d in dates if d[:7] == prefix]
+        if not days:
+            return None
+        import calendar as _calendar
+
+        last_cal = f"{py:04d}-{pm:02d}-{_calendar.monthrange(py, pm)[1]:02d}"
+        month_done = any(d[:7] > prefix for d in dates) or days[-1] >= last_cal
+        return days[-1] if month_done else None
+    elif root_u in {"M", "I", "J", "JM"}:
+        # DCE: 10th trading day of the delivery month.
+        prefix = f"{y:04d}-{m:02d}"
+        days = [d for d in dates if d[:7] == prefix]
+        if len(days) >= 10:
+            return days[9]
+        return None
+    elif root_u in {"TU", "FV", "TY"}:
+        # CBOT treasury futures: last session of the delivery month in this sample.
+        prefix = f"{y:04d}-{m:02d}"
+        days = [d for d in dates if d[:7] == prefix]
+        if not days:
+            return None
+        import calendar as _calendar
+
+        last_cal = f"{y:04d}-{m:02d}-{_calendar.monthrange(y, m)[1]:02d}"
         month_done = any(d[:7] > prefix for d in dates) or days[-1] >= last_cal
         return days[-1] if month_done else None
     else:

@@ -37,6 +37,17 @@ HOT_FILES = (
     "commodity_vol_gc.sqlite",
     "commodity_vol_cl.sqlite",
     "commodity_vol_es.sqlite",
+    "commodity_vol_m.sqlite",
+    "commodity_vol_i.sqlite",
+    "commodity_vol_rb.sqlite",
+    "commodity_vol_hc.sqlite",
+    "commodity_vol_j.sqlite",
+    "commodity_vol_jm.sqlite",
+    "commodity_vol_nq.sqlite",
+    "commodity_vol_tu.sqlite",
+    "commodity_vol_fv.sqlite",
+    "commodity_vol_ty.sqlite",
+    "commodity_vol_lco.sqlite",
     "commodity_vol.sqlite",
     "overseas_vol.sqlite",
     # qis_results.sqlite: optional local fallback only; production uses Cloud SQL + GCS ledgers
@@ -148,9 +159,9 @@ def commodity_vol_for(product: str) -> Optional[Path]:
     """Resolve a commodity option DB that contains ``product`` (AU/SC/GC/CL/ES/…)."""
     prod = str(product or "").strip().upper()
     names = [
+        f"commodity_vol_{prod.lower()}.sqlite" if prod else "",
         "commodity_vol.sqlite",
         "commodity_vol_lite.sqlite",
-        f"commodity_vol_{prod.lower()}.sqlite" if prod else "",
         "overseas_vol.sqlite",
     ]
     if prod == "AU":

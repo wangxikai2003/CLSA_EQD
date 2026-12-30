@@ -198,12 +198,39 @@ def test_cache_sig_stable():
 
 def test_universe_registry():
     assert set(VOL_RV_UNIVERSES) >= {"300", "50", "1000", "AU", "SC"}
+    assert set(VOL_RV_UNIVERSES) >= {
+        "CU", "M", "I", "RB", "HC", "J", "JM", "NQ", "TU", "FV", "TY", "LCO",
+    }
     assert normalize_universe("ho") == "50"
     assert normalize_universe("gold") == "AU"
     assert normalize_universe("crude") == "SC"
+    assert normalize_universe("copper") == "CU"
+    assert normalize_universe("brent") == "LCO"
+    assert normalize_universe("nasdaq") == "NQ"
     assert VOL_RV_UNIVERSES["AU"]["db"] == "commodity"
     assert VOL_RV_UNIVERSES["SC"]["product"] == "SC"
     assert VOL_RV_UNIVERSES["1000"]["m_fut"] == 200.0
+    assert VOL_RV_UNIVERSES["CU"]["m_fut"] == 5.0
+    assert VOL_RV_UNIVERSES["NQ"]["m_opt"] == 20.0
+    assert VOL_RV_UNIVERSES["LCO"]["fut_root"] == "LCO"
+    assert "500" not in VOL_RV_UNIVERSES
+    assert "TS" not in VOL_RV_UNIVERSES
+
+
+def test_october_futures_are_not_continuous():
+    from engine.csi300_vol_rv_strategy import _is_continuous_code
+
+    assert _is_continuous_code("GCc1", "GC")
+    assert _is_continuous_code("GCv1", "GC")
+    assert _is_continuous_code("LCOc1", "LCO")
+    assert _is_continuous_code("CLc100", "CL")
+    assert _is_continuous_code("LCOcv2", "LCO")
+    assert _is_continuous_code("GCcvoi1", "GC")
+    assert not _is_continuous_code("GCV24", "GC")
+    assert not _is_continuous_code("CLV24", "CL")
+    assert not _is_continuous_code("LCOV4", "LCO")
+    assert not _is_continuous_code("LCOV0", "LCO")
+    assert not _is_continuous_code("GCZ24", "GC")
 
 
 def test_csvc300c_benchmark_parquet():

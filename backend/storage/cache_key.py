@@ -133,6 +133,11 @@ def universe_code_from_strategy(strategy_id: str) -> str:
     for code in ("1000", "300", "50", "AU", "SC", "GC", "CL", "ES"):
         if code.lower() in sid.lower() or sid.endswith(f"_{code}") or f"_{code}_" in sid:
             return code
+    sid_u = sid.upper()
+    for code in ("LCO", "NQ", "TU", "FV", "TY", "CU", "RB", "HC", "JM", "M", "I", "J"):
+        token = f"_{code}"
+        if sid_u.endswith(token) or f"{token}_" in sid_u or sid_u == code:
+            return code
     if "basket" in sid:
         return "basket"
     if "carry" in sid:
