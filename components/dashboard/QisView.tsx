@@ -53,6 +53,7 @@ import QisLedgerPanel from './QisLedgerPanel';
 import QisBasketBuilder, { BasketBuildState } from './QisBasketBuilder';
 import QisVolRvIvChart from './QisVolRvIvChart';
 import QisCallSkewIvChart from './QisCallSkewIvChart';
+import QisCallSkewOpenStats from './QisCallSkewOpenStats';
 import QisVolRvPremiumChart from './QisVolRvPremiumChart';
 import { QIS, QIS_OVERLAY } from './qisTheme';
 import { useSyncAgentContext } from '../../hooks/useSyncAgentContext';
@@ -309,10 +310,11 @@ type VolRvCompareId =
   | 'csvc300c';
 
 const CALL_SKEW_COMPARE_PRESETS: {
-  id: 'otm20' | 'otm30' | 'fixed' | 'hedge';
-  kind: 'delta' | 'mode';
+  id: 'otm20' | 'otm30' | 'fixed' | 'hedge' | 'legacy' | 'ivfilter';
+  kind: 'delta' | 'mode' | 'filter';
   delta?: number;
   hedge?: boolean;
+  filter?: boolean;
   label: string;
   hint: string;
   color: string;
@@ -349,6 +351,22 @@ const CALL_SKEW_COMPARE_PRESETS: {
     hint: '在固定开仓上，按 ATM−OTM IV 分位调整手数，对冲台账剩余 vega',
     color: QIS.green,
   },
+  {
+    id: 'legacy',
+    kind: 'filter',
+    filter: false,
+    label: '无过滤',
+    hint: '固定开仓、不做 ATM−OTM 过滤的老版本',
+    color: QIS.ink,
+  },
+  {
+    id: 'ivfilter',
+    kind: 'filter',
+    filter: true,
+    label: 'IV过滤',
+    hint: '固定开仓，ATM−OTM 大于等于当前阈值时当天不开新仓',
+    color: QIS.gold,
+  },
 ];
 
 type CallSkewCompareId = (typeof CALL_SKEW_COMPARE_PRESETS)[number]['id'];
@@ -357,8 +375,10 @@ function callSkewCompareIsPrimary(
   preset: (typeof CALL_SKEW_COMPARE_PRESETS)[number],
   delta: number,
   hedge: boolean,
+  filterOn: boolean,
 ): boolean {
   if (preset.kind === 'delta') return Math.abs((preset.delta ?? 0) - delta) < 1e-9;
+  if (preset.kind === 'filter') return Boolean(preset.filter) === filterOn && !hedge;
   return Boolean(preset.hedge) === hedge;
 }
 
@@ -366,9 +386,17 @@ function callSkewCompareFetch(
   preset: (typeof CALL_SKEW_COMPARE_PRESETS)[number],
   delta: number,
   hedge: boolean,
-): { delta: number; hedge: boolean } {
-  if (preset.kind === 'delta') return { delta: preset.delta ?? delta, hedge };
-  return { delta, hedge: Boolean(preset.hedge) };
+  filterOn: boolean,
+  spreadMax: number,
+): { delta: number; hedge: boolean; filter: boolean; spreadMax: number } {
+  if (preset.kind === 'delta') {
+    return { delta: preset.delta ?? delta, hedge, filter: filterOn && !hedge, spreadMax };
+  }
+  if (preset.kind === 'filter') {
+    return { delta, hedge: false, filter: Boolean(preset.filter), spreadMax };
+  }
+  const nextHedge = Boolean(preset.hedge);
+  return { delta, hedge: nextHedge, filter: filterOn && !nextHedge, spreadMax };
 }
 
 function callSkewDeltaLabel(delta: number): string {
@@ -592,9 +620,14 @@ const QisView: React.FC = () => {
   const [callSkewOtmDelta, setCallSkewOtmDelta] = useState(CALL_SKEW_TARGET_OTM_DELTA);
   /** Off = fixed daily vega-neutral open. On = tilt that open to offset live-book vega. */
   const [callSkewVegaHedge, setCallSkewVegaHedge] = useState(false);
+  const [callSkewIvFilter, setCallSkewIvFilter] = useState(false);
+  const [callSkewIvSpreadMax, setCallSkewIvSpreadMax] = useState(0);
   const [callSkewCompareIds, setCallSkewCompareIds] = useState<CallSkewCompareId[]>([]);
   const [callSkewOverlayNav, setCallSkewOverlayNav] = useState<
     Partial<Record<CallSkewCompareId, { d: string; nav: number }[]>>
+  >({});
+  const [callSkewOverlayMetrics, setCallSkewOverlayMetrics] = useState<
+    Partial<Record<CallSkewCompareId, QisBacktestResponse['metrics']>>
   >({});
   const [callSkewCompareStatus, setCallSkewCompareStatus] = useState('');
   const [longDeltaThr, setLongDeltaThr] = useState(0);
@@ -705,6 +738,7 @@ const QisView: React.FC = () => {
   const isVolRv =
     strategyId === 'csi300_vol_rv' || strategyId === 'csi300_vol_rv_otm4';
   const isCallSkew = isCallSkewStrategyId(strategyId);
+  const callSkewFilterOn = isCallSkew && callSkewIvFilter && !callSkewVegaHedge;
   const isVolRvLike = isVolRvStyleStrategyId(strategyId);
   const isVolRvOtm4 = strategyId === 'csi300_vol_rv_otm4';
   const callSkewFetchDelta = isCallSkew ? callSkewOtmDelta : targetOtmDelta;
@@ -742,6 +776,7 @@ const QisView: React.FC = () => {
         shortStrikeMode,
         callSkewOtmDelta,
         callSkewVegaHedge,
+        callSkewIvFilter,
         hedgerMode,
         basketReady: basketBuild.ready,
         basketMethod: basketBuild.method,
@@ -780,6 +815,7 @@ const QisView: React.FC = () => {
       shortStrikeMode,
       callSkewOtmDelta,
       callSkewVegaHedge,
+      callSkewIvFilter,
       hedgerMode,
       basketBuild,
       carryOpenEveryN,
@@ -828,6 +864,7 @@ const QisView: React.FC = () => {
         tbTakeProfitPa,
         tbFeePa,
         tbMmfRate,
+        callSkewIvSpreadMax: callSkewFilterOn ? callSkewIvSpreadMax : 0,
       }),
     [
       targetOtmDelta,
@@ -854,6 +891,8 @@ const QisView: React.FC = () => {
       tbTakeProfitPa,
       tbFeePa,
       tbMmfRate,
+      callSkewFilterOn,
+      callSkewIvSpreadMax,
     ],
   );
 
@@ -974,6 +1013,8 @@ const QisView: React.FC = () => {
                   short_strike_mode: effectiveShortStrike,
                   target_otm_delta: callSkewFetchDelta,
                   vega_hedge_open: isCallSkew ? callSkewVegaHedge : undefined,
+                  iv_spread_filter_enabled: callSkewFilterOn ? true : undefined,
+                  iv_spread_max: callSkewFilterOn ? callSkewIvSpreadMax : undefined,
                   long_delta_threshold: longDeltaThr,
                   lambda_tilt: lambdaTilt,
                   l_min: lMin,
@@ -1271,13 +1312,14 @@ const QisView: React.FC = () => {
   useEffect(() => {
     if (!isCallSkew) {
       setCallSkewOverlayNav({});
+      setCallSkewOverlayMetrics({});
       setCallSkewCompareStatus('');
       return;
     }
     const presets = CALL_SKEW_COMPARE_PRESETS.filter(
       (p) =>
         callSkewCompareIds.includes(p.id) &&
-        !callSkewCompareIsPrimary(p, callSkewOtmDelta, callSkewVegaHedge),
+        !callSkewCompareIsPrimary(p, callSkewOtmDelta, callSkewVegaHedge, callSkewFilterOn),
     );
     setCallSkewOverlayNav((prev) => {
       const next: Partial<Record<CallSkewCompareId, { d: string; nav: number }[]>> = {};
@@ -1288,6 +1330,7 @@ const QisView: React.FC = () => {
       return next;
     });
     if (!presets.length) {
+      setCallSkewOverlayMetrics({});
       setCallSkewCompareStatus('');
       return;
     }
@@ -1323,8 +1366,38 @@ const QisView: React.FC = () => {
             0.9,
             {
               universe: volUniverse,
-              target_otm_delta: callSkewCompareFetch(p, callSkewOtmDelta, callSkewVegaHedge).delta,
-              vega_hedge_open: callSkewCompareFetch(p, callSkewOtmDelta, callSkewVegaHedge).hedge,
+              target_otm_delta: callSkewCompareFetch(
+                p,
+                callSkewOtmDelta,
+                callSkewVegaHedge,
+                callSkewFilterOn,
+                callSkewIvSpreadMax,
+              ).delta,
+              vega_hedge_open: callSkewCompareFetch(
+                p,
+                callSkewOtmDelta,
+                callSkewVegaHedge,
+                callSkewFilterOn,
+                callSkewIvSpreadMax,
+              ).hedge,
+              iv_spread_filter_enabled: callSkewCompareFetch(
+                p,
+                callSkewOtmDelta,
+                callSkewVegaHedge,
+                callSkewFilterOn,
+                callSkewIvSpreadMax,
+              ).filter
+                ? true
+                : undefined,
+              iv_spread_max: callSkewCompareFetch(
+                p,
+                callSkewOtmDelta,
+                callSkewVegaHedge,
+                callSkewFilterOn,
+                callSkewIvSpreadMax,
+              ).filter
+                ? callSkewIvSpreadMax
+                : undefined,
               long_delta_threshold: longDeltaThr,
               hedger_mode: hedgerMode,
               ...volRvCostParams,
@@ -1341,28 +1414,37 @@ const QisView: React.FC = () => {
           const src = d._cache?.source;
           return {
             id: p.id,
+            metrics: d.metrics,
             nav,
             cacheLabel: hit ? `HIT/${src ?? '?'}` : 'MISS',
           } as const;
         } catch (e) {
           if ((e as Error)?.name === 'AbortError' || ac.signal.aborted) throw e;
-          return { id: p.id, nav: [] as { d: string; nav: number }[], cacheLabel: 'FAIL' } as const;
+          return {
+            id: p.id,
+            metrics: undefined,
+            nav: [] as { d: string; nav: number }[],
+            cacheLabel: 'FAIL',
+          } as const;
         }
       }),
     )
       .then((rows) => {
         if (ac.signal.aborted) return;
         const next: Partial<Record<CallSkewCompareId, { d: string; nav: number }[]>> = {};
+        const nextMetrics: Partial<Record<CallSkewCompareId, QisBacktestResponse['metrics']>> = {};
         let ok = 0;
         const tags: string[] = [];
         for (const row of rows) {
           tags.push(`${row.id}:${row.cacheLabel}`);
           if (row.nav.length) {
             next[row.id] = row.nav;
+            if (row.metrics) nextMetrics[row.id] = row.metrics;
             ok += 1;
           }
         }
         setCallSkewOverlayNav(next);
+        setCallSkewOverlayMetrics(nextMetrics);
         const fail = presets.length - ok;
         setCallSkewCompareStatus(
           fail > 0
@@ -1383,6 +1465,8 @@ const QisView: React.FC = () => {
     callSkewCompareIds,
     callSkewOtmDelta,
     callSkewVegaHedge,
+    callSkewFilterOn,
+    callSkewIvSpreadMax,
     volUniverse,
     longDeltaThr,
     hedgerMode,
@@ -1698,9 +1782,9 @@ const QisView: React.FC = () => {
   const callSkewCompareKeys = useMemo(
     () =>
       callSkewActiveCompare
-        .filter((p) => !callSkewCompareIsPrimary(p, callSkewOtmDelta, callSkewVegaHedge))
+        .filter((p) => !callSkewCompareIsPrimary(p, callSkewOtmDelta, callSkewVegaHedge, callSkewFilterOn))
         .map((p) => `cmp_${p.id}`),
-    [callSkewActiveCompare, callSkewOtmDelta, callSkewVegaHedge],
+    [callSkewActiveCompare, callSkewOtmDelta, callSkewVegaHedge, callSkewFilterOn],
   );
 
   const volRvCompareKeys = useMemo(
@@ -1732,7 +1816,7 @@ const QisView: React.FC = () => {
       );
     }
     for (const p of callSkewActiveCompare) {
-      if (callSkewCompareIsPrimary(p, callSkewOtmDelta, callSkewVegaHedge)) continue;
+      if (callSkewCompareIsPrimary(p, callSkewOtmDelta, callSkewVegaHedge, callSkewFilterOn)) continue;
       const series = callSkewOverlayNav[p.id];
       if (!series?.length) continue;
       overlayMaps.set(
@@ -1775,6 +1859,7 @@ const QisView: React.FC = () => {
     callSkewOverlayNav,
     callSkewOtmDelta,
     callSkewVegaHedge,
+    callSkewFilterOn,
   ]);
 
   const volRvDailyAttrChart = useMemo(() => {
@@ -2198,6 +2283,8 @@ const QisView: React.FC = () => {
                         short_strike_mode: effectiveShortStrike,
                         target_otm_delta: callSkewFetchDelta,
                         vega_hedge_open: isCallSkew ? callSkewVegaHedge : undefined,
+                        iv_spread_filter_enabled: callSkewFilterOn ? true : undefined,
+                        iv_spread_max: callSkewFilterOn ? callSkewIvSpreadMax : undefined,
                         long_delta_threshold: longDeltaThr,
                         lambda_tilt: lambdaTilt,
                         l_min: lMin,
@@ -2567,7 +2654,8 @@ const QisView: React.FC = () => {
                     }
                   >
                     Long ATM Call / Short {callSkewDeltaLabel(callSkewOtmDelta)} Call ·{' '}
-                    {callSkewVegaHedge ? 'vega hedge open' : 'vega-neutral'} · 1M
+                    {callSkewVegaHedge ? 'vega hedge open' : 'vega-neutral'}
+                    {callSkewFilterOn ? ` · IV过滤≥${callSkewIvSpreadMax}` : ''} · 1M
                   </span>
                   <div className="flex items-center gap-1.5">
                     <span className="text-[9px] font-bold uppercase tracking-wide text-slate-400">Open</span>
@@ -2592,6 +2680,46 @@ const QisView: React.FC = () => {
                       </button>
                     </div>
                   </div>
+                  {!callSkewVegaHedge && (
+                    <div className="flex items-center gap-1.5">
+                      <span className="text-[9px] font-bold uppercase tracking-wide text-slate-400">IV过滤</span>
+                      <div className="flex rounded-md border border-slate-200 overflow-hidden">
+                        <button
+                          type="button"
+                          disabled={loading}
+                          title="老版本：每日固定开仓"
+                          onClick={() => setCallSkewIvFilter(false)}
+                          className={segBtnClass(!callSkewIvFilter, loading)}
+                        >
+                          关闭
+                        </button>
+                        <button
+                          type="button"
+                          disabled={loading}
+                          title="ATM−OTM 大于等于阈值时当天不开新仓"
+                          onClick={() => setCallSkewIvFilter(true)}
+                          className={segBtnClass(callSkewIvFilter, loading)}
+                        >
+                          开启
+                        </button>
+                      </div>
+                      <label className="flex items-center gap-1 text-[10px] text-slate-500">
+                        阈值
+                        <input
+                          type="number"
+                          step={0.001}
+                          disabled={loading || !callSkewIvFilter}
+                          value={callSkewIvSpreadMax}
+                          onChange={(e) => {
+                            const v = Number(e.target.value);
+                            if (Number.isFinite(v)) setCallSkewIvSpreadMax(v);
+                          }}
+                          className="w-16 px-1 py-0.5 border border-slate-200 rounded text-[10px] font-bold text-[#000066]"
+                          title="绝对 IV 差，与 ATM−OTM 同口径。改完后点 Refresh 重新回测。"
+                        />
+                      </label>
+                    </div>
+                  )}
                   <div className="flex items-center gap-1.5">
                     <span className="text-[9px] font-bold uppercase tracking-wide text-slate-400">OTM Δ</span>
                     <div className="flex rounded-md border border-slate-200 overflow-hidden">
@@ -2614,9 +2742,16 @@ const QisView: React.FC = () => {
                       Compare
                     </span>
                     <div className="flex flex-wrap rounded-md border border-slate-200 overflow-hidden">
-                      {CALL_SKEW_COMPARE_PRESETS.map((p) => {
+                      {CALL_SKEW_COMPARE_PRESETS.filter(
+                        (p) => p.kind !== 'filter' || !callSkewVegaHedge,
+                      ).map((p) => {
                         const selected = callSkewCompareIds.includes(p.id);
-                        const isPrimary = callSkewCompareIsPrimary(p, callSkewOtmDelta, callSkewVegaHedge);
+                        const isPrimary = callSkewCompareIsPrimary(
+                          p,
+                          callSkewOtmDelta,
+                          callSkewVegaHedge,
+                          callSkewFilterOn,
+                        );
                         return (
                           <button
                             key={p.id}
@@ -3485,7 +3620,7 @@ const QisView: React.FC = () => {
                   ? ` · tenor=${tenorLabel} · side=${sideLabel} · spread=${spreadLabel} · signal=${signalLabel}`
                   : ''}
                 {isCallSkew
-                  ? ` · u=${String(data.params.universe ?? volUniverse)} · δ=${String(data.params.target_otm_delta ?? CALL_SKEW_TARGET_OTM_DELTA)} · ${data.params.vega_hedge_open ? 'vega-hedge' : 'vega-neutral'} · thr=${String(data.params.long_delta_threshold ?? longDeltaThr)}`
+                  ? ` · u=${String(data.params.universe ?? volUniverse)} · δ=${String(data.params.target_otm_delta ?? CALL_SKEW_TARGET_OTM_DELTA)} · ${data.params.vega_hedge_open ? 'vega-hedge' : 'vega-neutral'}${data.params.iv_spread_filter_enabled ? ` · IV过滤≥${String(data.params.iv_spread_max ?? 0)}` : ''} · thr=${String(data.params.long_delta_threshold ?? longDeltaThr)}`
                   : isVolRv
                   ? ` · u=${String(data.params.universe ?? volUniverse)} · tilt=${String(data.params.tilt ?? volTilt)} · book=${String(data.params.book_mode ?? bookMode)} · sk=${String(data.params.short_strike_mode ?? effectiveShortStrike)}${(data.params.book_mode ?? bookMode) === 'short_only' && (data.params.short_strike_mode ?? effectiveShortStrike) === 'atm' ? ` · short=${String(data.params.short_structure ?? shortStructure)}` : ''} · δ=${String(data.params.target_otm_delta ?? targetOtmDelta)} · thr=${String(data.params.long_delta_threshold ?? longDeltaThr)} · λ=${String(data.params.lambda_tilt ?? lambdaTilt)}`
                   : ''}
@@ -3613,7 +3748,11 @@ const QisView: React.FC = () => {
                   <p>
                     {callSkewVegaHedge
                       ? `近月 Long ATM Call / Short ${callSkewDeltaLabel(callSkewOtmDelta)} Call。每日固定开仓之外，用开仓前台账剩余 vega 调整当天手数：ATM(IV)−OTM(IV) 高于过去 252 日中位数时改 ATM 手数，低于中位数时改 OTM 手数。OTM 少卖超过当日新开卖量时允许改为买入。`
-                      : `近月 Long ATM Call / Short ${callSkewDeltaLabel(callSkewOtmDelta)} Call，开仓当日 vega 中性，之后不按日再配平。`}
+                      : `近月 Long ATM Call / Short ${callSkewDeltaLabel(callSkewOtmDelta)} Call，开仓当日 vega 中性，之后不按日再配平。${
+                          data.params.iv_spread_filter_enabled
+                            ? ` 当前为 IV 过滤版本：开仓日 ATM−OTM ≥ ${String(data.params.iv_spread_max ?? 0)} 时不开新仓；已有持仓仍盯市、到期退出并做日终 Delta 对冲。`
+                            : ''
+                        }`}
                     每日重叠 vintage；剩余 DTE≤n_roll 平仓。EOD 用最近期货对冲合计 Dollar Δ。
                     Black-76 希腊分解与 Vol RV 台账同口径。
                   </p>
@@ -3760,7 +3899,11 @@ const QisView: React.FC = () => {
                       dataKey="nav"
                       name={
                         isCallSkew
-                          ? `Call Skew ${callSkewDeltaLabel(callSkewOtmDelta)}${callSkewVegaHedge ? ' 对冲' : ''} NAV`
+                          ? `Call Skew ${callSkewDeltaLabel(callSkewOtmDelta)}${callSkewVegaHedge ? ' 对冲' : ''}${
+                              data.params.iv_spread_filter_enabled
+                                ? ` IV过滤≥${String(data.params.iv_spread_max ?? 0)}`
+                                : ''
+                            } NAV`
                           : isVolRv
                           ? volRvCompareKeys.length
                             ? `主 · ${volTilt}/${bookMode}/${effectiveShortStrike}${
@@ -3783,7 +3926,7 @@ const QisView: React.FC = () => {
                     />
                     {isCallSkew &&
                       callSkewActiveCompare.map((p) => {
-                        if (callSkewCompareIsPrimary(p, callSkewOtmDelta, callSkewVegaHedge)) return null;
+                        if (callSkewCompareIsPrimary(p, callSkewOtmDelta, callSkewVegaHedge, callSkewFilterOn)) return null;
                         if (!callSkewOverlayNav[p.id]?.length) return null;
                         return (
                           <Line
@@ -3900,6 +4043,19 @@ const QisView: React.FC = () => {
 
           {isCallSkew && <QisCallSkewIvChart history={data?.iv_history} />}
 
+          {isCallSkew && data?.params?.iv_spread_filter_enabled && data && (
+            <QisCallSkewOpenStats
+              filtered={data}
+              fetchParams={{
+                universe: volUniverse,
+                target_otm_delta: callSkewFetchDelta,
+                long_delta_threshold: longDeltaThr,
+                hedger_mode: hedgerMode,
+                ...volRvCostParams,
+              }}
+            />
+          )}
+
           {isVolRv && <QisVolRvPremiumChart history={data?.premium_history} />}
 
           {isVolRvLike && (
@@ -3914,6 +4070,8 @@ const QisView: React.FC = () => {
                 short_strike_mode: effectiveShortStrike,
                 target_otm_delta: callSkewFetchDelta,
                 vega_hedge_open: isCallSkew ? callSkewVegaHedge : undefined,
+                iv_spread_filter_enabled: callSkewFilterOn ? true : undefined,
+                iv_spread_max: callSkewFilterOn ? callSkewIvSpreadMax : undefined,
                 long_delta_threshold: longDeltaThr,
                 lambda_tilt: lambdaTilt,
                 l_min: lMin,
@@ -4357,6 +4515,47 @@ const QisView: React.FC = () => {
                 </>
               );
             })()}
+            {isCallSkew && callSkewCompareKeys.length > 0 && (
+              <div className="mt-3 overflow-x-auto">
+                <div className="text-[10px] font-bold uppercase tracking-wide text-slate-500 mb-1">
+                  Compare 绩效（Since inception）
+                </div>
+                <table className="w-full text-xs">
+                  <thead>
+                    <tr className="text-left text-slate-500 border-b border-slate-200">
+                      <th className="py-1.5 pr-3 font-bold">曲线</th>
+                      <th className="py-1.5 pr-3 font-bold">Ann. Return</th>
+                      <th className="py-1.5 pr-3 font-bold">Sharpe</th>
+                      <th className="py-1.5 pr-3 font-bold">MDD</th>
+                      <th className="py-1.5 font-bold">Days</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    <tr className="border-b border-slate-100 text-[#000066]">
+                      <td className="py-1.5 pr-3 font-bold">主曲线</td>
+                      <td className="py-1.5 pr-3 tabular-nums">{fmtPct(data.metrics?.max?.ann_return)}</td>
+                      <td className="py-1.5 pr-3 tabular-nums">{fmtNum(data.metrics?.max?.sharpe)}</td>
+                      <td className="py-1.5 pr-3 tabular-nums">{fmtPct(data.metrics?.max?.mdd)}</td>
+                      <td className="py-1.5 tabular-nums">{data.metrics?.max?.n_days ?? '—'}</td>
+                    </tr>
+                    {callSkewActiveCompare
+                      .filter((p) => !callSkewCompareIsPrimary(p, callSkewOtmDelta, callSkewVegaHedge, callSkewFilterOn))
+                      .map((p) => {
+                        const m = callSkewOverlayMetrics[p.id]?.max;
+                        return (
+                          <tr key={`m-${p.id}`} className="border-b border-slate-100 text-[#000066]">
+                            <td className="py-1.5 pr-3 font-bold">{p.label}</td>
+                            <td className="py-1.5 pr-3 tabular-nums">{m ? fmtPct(m.ann_return) : '—'}</td>
+                            <td className="py-1.5 pr-3 tabular-nums">{m ? fmtNum(m.sharpe) : '—'}</td>
+                            <td className="py-1.5 pr-3 tabular-nums">{m ? fmtPct(m.mdd) : '—'}</td>
+                            <td className="py-1.5 tabular-nums">{m?.n_days ?? '—'}</td>
+                          </tr>
+                        );
+                      })}
+                  </tbody>
+                </table>
+              </div>
+            )}
           </div>
 
           {data.pnl_decomposition && decompChart.length > 0 && (

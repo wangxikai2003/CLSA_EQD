@@ -64,8 +64,12 @@ def call_skew_cache_sig(
     fix_tc: float = 0.0,
     use_vol_bump_tc: bool = False,
     vega_hedge_open: bool = False,
+    iv_spread_filter_enabled: bool = False,
+    iv_spread_max: float = 0.0,
 ) -> str:
     uni = normalize_universe(universe)
+    # Filter applies only to the fixed (vega-neutral) open. Hedge-open stays on the old key.
+    filter_on = bool(iv_spread_filter_enabled) and not bool(vega_hedge_open)
     return (
         f"call_skew|u{uni}"
         f"|d{float(target_otm_delta):.4f}"
@@ -80,6 +84,7 @@ def call_skew_cache_sig(
         f"|ftc{float(fix_tc):.4f}"
         f"|vb{1 if use_vol_bump_tc else 0}"
         + ("|vh1" if vega_hedge_open else "")
+        + (f"|isf1|ism{float(iv_spread_max):.6f}" if filter_on else "")
     )
 
 
@@ -171,6 +176,32 @@ def skew_spread_side(
     return None
 
 
+def iv_spread_open_allowed(
+    atm_iv: float,
+    otm_iv: float,
+    iv_spread_max: float,
+) -> Tuple[bool, str, Optional[float]]:
+    """Fixed-mode open gate on the contracts the engine would trade today.
+
+    Missing or non-positive ATM/OTM IV does not open. Otherwise open only when
+    ATM IV − OTM IV is strictly below ``iv_spread_max``.
+    """
+    try:
+        atm = float(atm_iv)
+        otm = float(otm_iv)
+        cap = float(iv_spread_max)
+    except (TypeError, ValueError):
+        return False, "missing_iv", None
+    if not (math.isfinite(atm) and atm > 0 and math.isfinite(otm) and otm > 0):
+        return False, "missing_iv", None
+    if not math.isfinite(cap):
+        return False, "missing_iv", None
+    spread = atm - otm
+    if spread >= cap:
+        return False, "spread_ge_threshold", float(spread)
+    return True, "open", float(spread)
+
+
 def apply_vega_hedge_open(
     *,
     n_atm: float,
@@ -234,9 +265,16 @@ class CallSkewEngine(Csi300VolRvEngine):
         start_date: Optional[str] = None,
         end_date: Optional[str] = None,
         vega_hedge_open: bool = False,
+        iv_spread_filter_enabled: bool = False,
+        iv_spread_max: float = 0.0,
     ) -> None:
         self.vega_hedge_open = bool(vega_hedge_open)
+        self.iv_spread_filter_enabled = bool(iv_spread_filter_enabled) and not self.vega_hedge_open
+        self.iv_spread_max = float(iv_spread_max)
         self._skew_spread_hist: List[float] = []
+        self._iv_filter_skips: List[Dict[str, Any]] = []
+        self._iv_filter_opens = 0
+        self._open_day_log: Dict[str, Dict[str, Any]] = {}
         super().__init__(
             initial_nav=initial_nav,
             tilt="carry",
@@ -354,6 +392,33 @@ class CallSkewEngine(Csi300VolRvEngine):
         if abs(float(K_otm) - float(K_atm)) < 1e-9:
             return None
 
+        atm_iv = float(atm_row.iloc[0]["iv"])
+        otm_iv = float(otm_r0["iv"])
+        spread = atm_iv - otm_iv if math.isfinite(atm_iv) and math.isfinite(otm_iv) else float("nan")
+        if self.iv_spread_filter_enabled:
+            allowed, reason, gated = iv_spread_open_allowed(atm_iv, otm_iv, self.iv_spread_max)
+            if not allowed:
+                skip = {
+                    "date": str(d)[:10],
+                    "reason": reason,
+                    "atm_iv": atm_iv if math.isfinite(atm_iv) else None,
+                    "otm_iv": otm_iv if math.isfinite(otm_iv) else None,
+                    "spread": gated if gated is not None else (float(spread) if math.isfinite(spread) else None),
+                    "atm_strike": float(K_atm),
+                    "otm_strike": float(K_otm),
+                    "expiry": str(short_exp)[:10],
+                }
+                self._iv_filter_skips.append(skip)
+                self._open_day_log[str(d)[:10]] = {
+                    "opened": 0,
+                    "filtered": 1,
+                    "reason": reason,
+                    "spread": skip["spread"],
+                    "atm_iv": skip["atm_iv"],
+                    "otm_iv": skip["otm_iv"],
+                }
+                return None
+
         long_leg = self._call_leg_from_row(
             atm_row.iloc[0], n=n_atm, leg="long", forward=F_s
         )
@@ -363,9 +428,6 @@ class CallSkewEngine(Csi300VolRvEngine):
         if n_otm is None:
             return None
 
-        atm_iv = float(atm_row.iloc[0]["iv"])
-        otm_iv = float(otm_r0["iv"])
-        spread = atm_iv - otm_iv if math.isfinite(atm_iv) and math.isfinite(otm_iv) else float("nan")
         if self.vega_hedge_open:
             rich = skew_spread_side(spread, self._skew_spread_hist)
             book_vega = self._book_cash_vega(book)
@@ -405,6 +467,16 @@ class CallSkewEngine(Csi300VolRvEngine):
             legs.append(otm_leg)
         if not legs:
             return None
+        if self.iv_spread_filter_enabled:
+            self._iv_filter_opens += 1
+            self._open_day_log[str(d)[:10]] = {
+                "opened": 1,
+                "filtered": 0,
+                "reason": "open",
+                "spread": float(spread) if math.isfinite(spread) else None,
+                "atm_iv": atm_iv if math.isfinite(atm_iv) else None,
+                "otm_iv": otm_iv if math.isfinite(otm_iv) else None,
+            }
 
         premium_pct = atm_mid / F_s if F_s > 0 else float("nan")
         prem_f = float(premium_pct) if math.isfinite(premium_pct) else float("nan")
@@ -483,6 +555,9 @@ class CallSkewEngine(Csi300VolRvEngine):
             raise RuntimeError(f"Insufficient Call Skew history: {len(dates)} days")
 
         self._skew_spread_hist = []
+        self._iv_filter_skips = []
+        self._iv_filter_opens = 0
+        self._open_day_log = {}
         # Disable Vol RV dynamic L: it would rescale only the ATM long leg
         # and break open-day vega neutrality. Daily Dollar Δ hedge still runs.
         step3 = self._simulate_book(
@@ -498,7 +573,43 @@ class CallSkewEngine(Csi300VolRvEngine):
         )
         iv_history = self._build_iv_history(dates, opt_by_day, spot)
         iv_history.update(self.build_call_skew_iv_series(dates, opt_by_day))
-        return self._pack({"step3_dynamic_leverage": step3}, iv_history=iv_history)
+        if self.iv_spread_filter_enabled:
+            skip_dates = {str(row.get("date") or "")[:10] for row in self._iv_filter_skips}
+            iv_history["call_skew_iv_filter_skip"] = [
+                1 if str(d)[:10] in skip_dates else 0 for d in dates
+            ]
+            meta = dict(iv_history.get("call_skew_iv_meta") or {})
+            meta["iv_spread_filter_enabled"] = True
+            meta["iv_spread_max"] = float(self.iv_spread_max)
+            meta["iv_spread_filter_rule"] = "open only when ATM IV − OTM IV < iv_spread_max; missing IV skips"
+            iv_history["call_skew_iv_meta"] = meta
+        packed = self._pack({"step3_dynamic_leverage": step3}, iv_history=iv_history)
+        if self.iv_spread_filter_enabled:
+            packed["call_skew_open_daily"] = self._call_skew_open_daily(dates)
+        return packed
+
+    def _call_skew_open_daily(self, dates: Sequence[str]) -> Dict[str, Any]:
+        """Per-day open / filter flags from this filtered run. Not a spread recompute."""
+        opened: List[int] = []
+        filtered: List[int] = []
+        spread: List[Optional[float]] = []
+        reason: List[Optional[str]] = []
+        for d in dates:
+            row = self._open_day_log.get(str(d)[:10]) or {}
+            opened.append(int(row.get("opened") or 0))
+            filtered.append(int(row.get("filtered") or 0))
+            raw = row.get("spread")
+            spread.append(None if raw is None else float(raw))
+            reason.append(None if not row else str(row.get("reason") or "") or None)
+        return {
+            "dates": [str(d)[:10] for d in dates],
+            "opened": opened,
+            "filtered": filtered,
+            "spread": spread,
+            "reason": reason,
+            "iv_spread_max": float(self.iv_spread_max),
+            "note": "opened/filtered come from the engine open decision on that session's ATM and target-delta OTM calls",
+        }
 
     def build_call_skew_iv_series(
         self,
@@ -589,6 +700,8 @@ class CallSkewEngine(Csi300VolRvEngine):
             fix_tc=self.fix_tc,
             use_vol_bump_tc=self.use_vol_bump_tc,
             vega_hedge_open=self.vega_hedge_open,
+            iv_spread_filter_enabled=self.iv_spread_filter_enabled,
+            iv_spread_max=self.iv_spread_max,
         )
         out["strategy_id"] = STRATEGY_ID
         out["strategy_name"] = STRATEGY_NAME
@@ -599,6 +712,11 @@ class CallSkewEngine(Csi300VolRvEngine):
                 "vega-hedged at open against the live book, "
                 if self.vega_hedge_open
                 else "vega-neutral at open, "
+            )
+            + (
+                f"skip new open when ATM IV − OTM IV ≥ {self.iv_spread_max:.4f}, "
+                if self.iv_spread_filter_enabled
+                else ""
             )
             + "EOD Dollar-Δ futures hedge. No deferred tenor."
         )
@@ -648,6 +766,27 @@ class CallSkewEngine(Csi300VolRvEngine):
                 "near_month_only": True,
             }
         )
+        if self.iv_spread_filter_enabled:
+            reasons: Dict[str, int] = {}
+            for row in self._iv_filter_skips:
+                key = str(row.get("reason") or "unknown")
+                reasons[key] = int(reasons.get(key, 0)) + 1
+            params.update(
+                {
+                    "iv_spread_filter_enabled": True,
+                    "iv_spread_max": float(self.iv_spread_max),
+                    "iv_spread_filter_rule": (
+                        "fixed open only; same-day ATM/OTM call IV on the contracts "
+                        "selected for the open; skip when spread >= threshold or IV missing"
+                    ),
+                }
+            )
+            summary = dict(out.get("summary") or {})
+            summary["n_opens"] = int(self._iv_filter_opens)
+            summary["n_iv_spread_filtered"] = int(len(self._iv_filter_skips))
+            summary["iv_spread_filter_reasons"] = reasons
+            out["summary"] = summary
+            out["iv_spread_filter_skips"] = list(self._iv_filter_skips)
         out["params"] = params
         signal = dict(out.get("signal") or {})
         signal["signal_mode"] = STRATEGY_ID
@@ -676,4 +815,5 @@ __all__ = [
     "skew_spread_side",
     "past_spread_median",
     "call_skew_spread_median_series",
+    "iv_spread_open_allowed",
 ]

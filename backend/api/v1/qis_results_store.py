@@ -785,6 +785,62 @@ def _pg_ledger_rows(
     return bundle
 
 
+def call_skew_open_dates(
+    strategy_id: str,
+    z_window: int,
+    initial_nav: float,
+    tenor_pair: str,
+    side_mode: str,
+    spread_mode: str,
+    signal_mode: str,
+    src_key: Optional[str] = None,
+) -> list:
+    """Distinct OPEN_NEW_VINTAGE dates stored with one Call Skew cache row."""
+    bundle = _pg_ledger_rows(
+        strategy_id,
+        z_window,
+        initial_nav,
+        tenor_pair,
+        side_mode,
+        spread_mode,
+        signal_mode,
+        src_key=src_key,
+    )
+    if bundle is not None:
+        return sorted(
+            {
+                str(r.get("trade_date") or "")[:10]
+                for r in (bundle.get("trade_blotter") or [])
+                if str(r.get("action_type") or "") == "OPEN_NEW_VINTAGE"
+                and str(r.get("trade_date") or "")[:10]
+            }
+        )
+
+    if not _sqlite_fallback_allowed():
+        return []
+
+    path = results_db_path(create_parent=False)
+    if not path.exists():
+        return []
+    conn = connect(create=True)
+    try:
+        key = _key_args(
+            strategy_id, z_window, initial_nav, tenor_pair, side_mode, spread_mode, signal_mode
+        )
+        where = (
+            "strategy_id=? AND z_window=? AND initial_nav=? AND tenor_pair=? "
+            "AND side_mode=? AND spread_mode=? AND signal_mode=? "
+            "AND action_type='OPEN_NEW_VINTAGE'"
+        )
+        rows = conn.execute(
+            f"SELECT DISTINCT trade_date FROM qis_trade_blotter WHERE {where} ORDER BY trade_date",
+            key,
+        ).fetchall()
+        return [str(r[0])[:10] for r in rows if r and r[0]]
+    finally:
+        conn.close()
+
+
 def ledger_dates(
     strategy_id: str,
     z_window: int,

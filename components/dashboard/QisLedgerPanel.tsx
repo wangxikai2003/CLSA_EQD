@@ -259,6 +259,8 @@ const QisLedgerPanel: React.FC<{
     use_vol_bump_tc: params.use_vol_bump_tc,
     fix_tc: params.fix_tc,
     vega_hedge_open: params.vega_hedge_open,
+    iv_spread_filter_enabled: params.iv_spread_filter_enabled,
+    iv_spread_max: params.iv_spread_max,
     lambda_tilt: params.lambda_tilt,
     l_min: params.l_min,
     l_max: params.l_max,

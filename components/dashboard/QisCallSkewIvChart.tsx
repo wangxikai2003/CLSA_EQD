@@ -4,6 +4,7 @@ import {
   Legend,
   Line,
   LineChart,
+  ReferenceLine,
   ResponsiveContainer,
   Tooltip,
   XAxis,
@@ -29,6 +30,7 @@ export default function QisCallSkewIvChart({
     const otm = history?.call_skew_otm_iv;
     const spread = history?.call_skew_iv_spread;
     const median = history?.call_skew_iv_spread_median;
+    const skip = history?.call_skew_iv_filter_skip;
     if (!dates.length || !atm?.length || !otm?.length || !spread?.length) return [];
     return dates.map((d, i) => ({
       d: String(d).slice(0, 10),
@@ -36,11 +38,18 @@ export default function QisCallSkewIvChart({
       otm: toPct(otm[i]),
       spread: toPct(spread[i]),
       median: toPct(median?.[i]),
+      filtered: skip?.[i] ? toPct(spread[i]) : null,
     })) as Record<string, unknown>[];
   }, [history]);
 
   const delta = history?.call_skew_iv_meta?.target_otm_delta;
   const window = history?.call_skew_iv_meta?.spread_median_window ?? 252;
+  const filterOn = Boolean(history?.call_skew_iv_meta?.iv_spread_filter_enabled);
+  const threshold = history?.call_skew_iv_meta?.iv_spread_max;
+  const thresholdPct =
+    filterOn && threshold != null && Number.isFinite(Number(threshold))
+      ? Number(threshold) * 100
+      : null;
 
   if (!chartData.length) {
     return (
@@ -58,6 +67,9 @@ export default function QisCallSkewIvChart({
         <span className="text-[10px] text-slate-400">
           近月 ATM call 与目标 {delta != null ? `${Math.round(Number(delta) * 100)}Δ` : 'OTM'} call
           的反解 IV；右轴为 ATM(IV) − OTM(IV) 及其过去 {window} 日中位数
+          {filterOn && thresholdPct != null
+            ? `；虚线为开仓阈值 ${thresholdPct.toFixed(2)}%，点为引擎记录的过滤日`
+            : ''}
         </span>
       </div>
       <ChartZoomFrame
@@ -141,6 +153,28 @@ export default function QisCallSkewIvChart({
                 connectNulls
                 isAnimationActive={false}
               />
+              {thresholdPct != null && (
+                <ReferenceLine
+                  yAxisId="spread"
+                  y={thresholdPct}
+                  stroke={QIS.ink}
+                  strokeDasharray="5 3"
+                  label={{ value: '阈值', fontSize: 10, fill: QIS.ink }}
+                />
+              )}
+              {filterOn && (
+                <Line
+                  yAxisId="spread"
+                  type="monotone"
+                  dataKey="filtered"
+                  name="过滤日"
+                  stroke={QIS.gold}
+                  strokeWidth={0}
+                  dot={{ r: 2.5, fill: QIS.gold, strokeWidth: 0 }}
+                  connectNulls={false}
+                  isAnimationActive={false}
+                />
+              )}
             </LineChart>
           </ResponsiveContainer>
         )}

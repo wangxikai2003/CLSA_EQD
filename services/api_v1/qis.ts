@@ -244,6 +244,12 @@ export interface QisVolRvParams {
   use_vol_bump_tc?: boolean;
   /** Call Skew: tilt the daily open to offset live-book cash vega. */
   vega_hedge_open?: boolean;
+  /** Call Skew fixed mode: skip open when ATM−OTM IV ≥ iv_spread_max. */
+  iv_spread_filter_enabled?: boolean;
+  /** Absolute IV difference; default 0. */
+  iv_spread_max?: number;
+  /** Stats only: ask the API to attach per-day open flags. Default backtest omits this. */
+  include_call_skew_open_daily?: boolean;
   ablation?: boolean;
 }
 
@@ -570,7 +576,12 @@ export interface QisVolRvIvHistory {
     spread_median_window?: number;
     spread_median_min_obs?: number;
     spread_median?: string;
+    iv_spread_filter_enabled?: boolean;
+    iv_spread_max?: number;
+    iv_spread_filter_rule?: string;
   };
+  /** 1 on sessions the fixed-mode IV filter skipped a new vintage. */
+  call_skew_iv_filter_skip?: number[];
   meta?: {
     target_otm_delta?: number;
     short_min_dte?: number;
@@ -696,6 +707,21 @@ export interface QisBacktestResponse {
   merqube?: QisMerqubeDiagnostics;
   /** 腾波慧盈 deep-dive block. */
   tengbo?: QisTengboDiagnostics;
+  /** Present on filtered Call Skew runs. Daily flags come from the engine open decision. */
+  call_skew_open_daily?: {
+    dates: string[];
+    opened: number[];
+    filtered: number[];
+    spread?: (number | null)[];
+    reason?: (string | null)[];
+    iv_spread_max?: number;
+    note?: string;
+  };
+  trade_blotter?: {
+    trade_date?: string;
+    action_type?: string;
+    vintage_id?: string;
+  }[];
   /** Result-store reuse: hit=true means engine was skipped. */
   _cache?: {
     hit: boolean;
@@ -817,6 +843,13 @@ export function fetchQisBacktest(
     }
     if (isCallSkewStrategyId(strategyId)) {
       q.set('vega_hedge_open', volRv.vega_hedge_open ? 'true' : 'false');
+      if (volRv.iv_spread_filter_enabled) {
+        q.set('iv_spread_filter_enabled', 'true');
+        q.set('iv_spread_max', String(volRv.iv_spread_max ?? 0));
+      }
+      if (volRv.include_call_skew_open_daily) {
+        q.set('include_call_skew_open_daily', 'true');
+      }
     }
     if (volRv.ablation != null) q.set('ablation', volRv.ablation ? 'true' : 'false');
   }
@@ -984,6 +1017,10 @@ export function fetchQisLedger(
   if (params.vega_hedge_open != null) {
     q.set('vega_hedge_open', params.vega_hedge_open ? 'true' : 'false');
   }
+  if (params.iv_spread_filter_enabled) {
+    q.set('iv_spread_filter_enabled', 'true');
+    q.set('iv_spread_max', String(params.iv_spread_max ?? 0));
+  }
   // HOM ledger knobs
   if (params.rebalance && params.strategy_id !== 'qis_basket') q.set('hom_rebalance', String(params.rebalance));
   if (params.preset) q.set('hom_preset', String(params.preset));
@@ -1082,6 +1119,10 @@ export function qisHoldingsExcelUrl(
     }
     if (isCallSkewStrategyId(strategyId)) {
       q.set('vega_hedge_open', volRv.vega_hedge_open ? 'true' : 'false');
+      if (volRv.iv_spread_filter_enabled) {
+        q.set('iv_spread_filter_enabled', 'true');
+        q.set('iv_spread_max', String(volRv.iv_spread_max ?? 0));
+      }
     }
   }
   q.set('persist', 'true');

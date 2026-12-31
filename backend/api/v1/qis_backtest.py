@@ -296,6 +296,118 @@ def _attach_call_skew_iv_history(
     return payload
 
 
+def _call_skew_series_dates(payload: Dict[str, Any]) -> List[str]:
+    hist = payload.get("iv_history") if isinstance(payload, dict) else None
+    if isinstance(hist, dict) and hist.get("dates"):
+        return [str(d)[:10] for d in hist.get("dates") or []]
+    nav = payload.get("nav") if isinstance(payload, dict) else None
+    dates: List[str] = []
+    if isinstance(nav, list):
+        for row in nav:
+            if isinstance(row, dict) and row.get("d"):
+                dates.append(str(row.get("d"))[:10])
+            elif isinstance(row, dict) and row.get("date"):
+                dates.append(str(row.get("date"))[:10])
+            elif isinstance(row, dict) and row.get("trade_date"):
+                dates.append(str(row.get("trade_date"))[:10])
+    return dates
+
+
+def _attach_call_skew_open_daily(
+    payload: Dict[str, Any],
+    *,
+    strategy_id: str,
+    src: str,
+    cache_tenor: str,
+    side_mode: str,
+    spread_mode: str,
+    signal_mode: str,
+) -> Dict[str, Any]:
+    """Attach per-day open flags for the stats panel. Does not change the cached default payload.
+
+    Filtered runs already carry engine ``call_skew_open_daily``. Unfiltered cache
+    responses omit ``trade_blotter``, so open days are read from that run's stored
+    blotter (the engine's actual opens), not recomputed from IV spread.
+    """
+    if not isinstance(payload, dict):
+        return payload
+    existing = payload.get("call_skew_open_daily")
+    if isinstance(existing, dict) and existing.get("dates") and existing.get("opened"):
+        return payload
+
+    from api.v1 import qis_results_store as qrs
+
+    open_dates = set()
+    blotter = payload.get("trade_blotter") or []
+    if blotter:
+        for row in blotter:
+            if str(row.get("action_type") or "") != "OPEN_NEW_VINTAGE":
+                continue
+            day = str(row.get("trade_date") or "")[:10]
+            if day:
+                open_dates.add(day)
+    else:
+        open_dates = set(
+            qrs.call_skew_open_dates(
+                strategy_id,
+                252,
+                _INITIAL_NAV,
+                cache_tenor,
+                side_mode,
+                spread_mode,
+                signal_mode,
+                src_key=src,
+            )
+        )
+
+    dates = _call_skew_series_dates(payload)
+    seen = set(dates)
+    for day in sorted(open_dates):
+        if day not in seen:
+            dates.append(day)
+            seen.add(day)
+    dates = sorted(dates)
+
+    hist = payload.get("iv_history") if isinstance(payload.get("iv_history"), dict) else {}
+    spread_by_date = {}
+    hist_dates = hist.get("dates") or []
+    hist_spread = hist.get("call_skew_iv_spread") or []
+    for i, raw in enumerate(hist_dates):
+        if i >= len(hist_spread):
+            break
+        val = hist_spread[i]
+        if val is None:
+            continue
+        try:
+            num = float(val)
+        except (TypeError, ValueError):
+            continue
+        if num == num:
+            spread_by_date[str(raw)[:10]] = num
+
+    opened = []
+    filtered = []
+    spread = []
+    reason = []
+    for day in dates:
+        is_open = 1 if day in open_dates else 0
+        opened.append(is_open)
+        filtered.append(0)
+        spread.append(spread_by_date.get(day) if is_open else None)
+        reason.append("open" if is_open else None)
+
+    out = dict(payload)
+    out["call_skew_open_daily"] = {
+        "dates": dates,
+        "opened": opened,
+        "filtered": filtered,
+        "spread": spread,
+        "reason": reason,
+        "note": "unfiltered open days come from this run's stored OPEN_NEW_VINTAGE blotter",
+    }
+    return out
+
+
 def _attach_vol_rv_iv_history(payload: Dict[str, Any], *, universe: str, target_otm_delta: float) -> Dict[str, Any]:
     """Fill iv_history for cached payloads that predate the chart field."""
     hist = payload.get("iv_history") if isinstance(payload, dict) else None
@@ -556,6 +668,9 @@ def _ensure_call_skew(
     fix_tc: float = 0.0,
     use_vol_bump_tc: bool = False,
     vega_hedge_open: bool = False,
+    iv_spread_filter_enabled: bool = False,
+    iv_spread_max: float = 0.0,
+    include_open_daily: bool = False,
 ) -> Dict[str, Any]:
     from api.v1 import qis_results_store as qrs
     from engine.call_skew_strategy import (
@@ -585,6 +700,8 @@ def _ensure_call_skew(
         fix_tc=float(fix_tc),
         use_vol_bump_tc=bool(use_vol_bump_tc),
         vega_hedge_open=bool(vega_hedge_open),
+        iv_spread_filter_enabled=bool(iv_spread_filter_enabled),
+        iv_spread_max=float(iv_spread_max),
     )
     strategy_id = STRATEGY_ID
     mem_key = (
@@ -631,14 +748,35 @@ def _ensure_call_skew(
                     )
                 except Exception:
                     pass
+            if include_open_daily:
+                filled = _attach_call_skew_open_daily(
+                    filled,
+                    strategy_id=strategy_id,
+                    src=src,
+                    cache_tenor=cache_tenor,
+                    side_mode=CACHE_SIDE,
+                    spread_mode=CACHE_SPREAD,
+                    signal_mode=sig,
+                )
             return filled
         mem = _cache.get("call_skew_map") or {}
         if mem_key in mem:
             mem[mem_key] = _attach_call_skew_iv_history(
                 mem[mem_key], universe=uni, target_otm_delta=otm
             )
+            attached = mem[mem_key]
+            if include_open_daily:
+                attached = _attach_call_skew_open_daily(
+                    attached,
+                    strategy_id=strategy_id,
+                    src=src,
+                    cache_tenor=cache_tenor,
+                    side_mode=CACHE_SIDE,
+                    spread_mode=CACHE_SPREAD,
+                    signal_mode=sig,
+                )
             return qrs.attach_cache_meta(
-                mem[mem_key],
+                attached,
                 hit=True,
                 source="memory",
                 source_key=src,
@@ -660,6 +798,8 @@ def _ensure_call_skew(
             fix_tc=fix_tc,
             use_vol_bump_tc=use_vol_bump_tc,
             vega_hedge_open=bool(vega_hedge_open),
+            iv_spread_filter_enabled=bool(iv_spread_filter_enabled) and not bool(vega_hedge_open),
+            iv_spread_max=float(iv_spread_max),
         )
     except FileNotFoundError as e:
         qrs.mark_cache_failed(
@@ -693,8 +833,19 @@ def _ensure_call_skew(
     mem = _cache.get("call_skew_map") or {}
     mem[mem_key] = clean
     _cache["call_skew_map"] = mem
+    response = payload
+    if include_open_daily:
+        response = _attach_call_skew_open_daily(
+            payload,
+            strategy_id=strategy_id,
+            src=src,
+            cache_tenor=cache_tenor,
+            side_mode=CACHE_SIDE,
+            spread_mode=CACHE_SPREAD,
+            signal_mode=sig,
+        )
     return qrs.attach_cache_meta(
-        payload,
+        response,
         hit=False,
         source="miss",
         source_key=src,
@@ -1654,6 +1805,20 @@ def backtest(
         False,
         description="Call Skew: tilt the daily open to offset live-book cash vega",
     ),
+    iv_spread_filter_enabled: bool = Query(
+        False,
+        description="Call Skew fixed mode: skip the daily open when ATM IV − OTM IV >= iv_spread_max",
+    ),
+    iv_spread_max: float = Query(
+        0.0,
+        ge=-1.0,
+        le=1.0,
+        description="Call Skew IV-spread open threshold in absolute vol; default 0",
+    ),
+    include_call_skew_open_daily: bool = Query(
+        False,
+        description="Call Skew stats: attach per-day open flags. Default response stays unchanged.",
+    ),
     ablation: bool = Query(True, description="Return step1/2/3 ablation NAV paths"),
     # QIS Basket
     basket_method: str = Query(
@@ -1800,6 +1965,9 @@ def backtest(
             fix_tc=fix_tc,
             use_vol_bump_tc=use_vol_bump_tc,
             vega_hedge_open=vega_hedge_open,
+            iv_spread_filter_enabled=iv_spread_filter_enabled,
+            iv_spread_max=iv_spread_max,
+            include_open_daily=bool(include_call_skew_open_daily),
         )
 
     if _is_vol_rv(strategy_id):
@@ -2337,6 +2505,8 @@ def download_ledger(
     fix_tc: float = Query(0.0, ge=0.0, le=50.0),
     use_vol_bump_tc: bool = Query(False),
     vega_hedge_open: bool = Query(False),
+    iv_spread_filter_enabled: bool = Query(False),
+    iv_spread_max: float = Query(0.0, ge=-1.0, le=1.0),
     hom_rebalance: str = Query("daily"),
     hom_preset: str = Query("S1"),
     hom_inventory_mode: str = Query("overlapping"),
@@ -2482,6 +2652,8 @@ def download_ledger(
             fix_tc=fix_tc,
             use_vol_bump_tc=use_vol_bump_tc,
             vega_hedge_open=vega_hedge_open,
+            iv_spread_filter_enabled=iv_spread_filter_enabled,
+            iv_spread_max=iv_spread_max,
         )
     else:
         # Match the default backtest cache (ablation on). Step3 is the only book that records the ledger.
@@ -2681,6 +2853,8 @@ def download_holdings(
     fix_tc: float = Query(0.0, ge=0.0, le=50.0),
     use_vol_bump_tc: bool = Query(False),
     vega_hedge_open: bool = Query(False),
+    iv_spread_filter_enabled: bool = Query(False),
+    iv_spread_max: float = Query(0.0, ge=-1.0, le=1.0),
 ):
     """Concrete holdings ledger (date/contract/dir/qty/price) for calendar-vol or Vol RV."""
     from engine.csi300_vol_rv_strategy import (
@@ -2707,6 +2881,8 @@ def download_holdings(
             fix_tc=fix_tc,
             use_vol_bump_tc=use_vol_bump_tc,
             vega_hedge_open=vega_hedge_open,
+            iv_spread_filter_enabled=bool(iv_spread_filter_enabled) and not bool(vega_hedge_open),
+            iv_spread_max=float(iv_spread_max),
         )
         try:
             eng.run()

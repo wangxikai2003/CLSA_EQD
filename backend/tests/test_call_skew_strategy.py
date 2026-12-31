@@ -30,6 +30,7 @@ from engine.call_skew_strategy import (
     call_skew_cache_sig,
     cash_vega,
     is_call_skew_strategy_id,
+    iv_spread_open_allowed,
     skew_spread_side,
     vega_neutral_short_lots,
 )
@@ -357,3 +358,182 @@ def test_open_vintage_hedge_uses_marked_book_vega():
     plain_atm = next(p.n for p in plain.legs if abs(p.strike - 4000.0) < 1e-9)
     hedge_atm = next((p.n for p in vin.legs if abs(p.strike - 4000.0) < 1e-9), 0.0)
     assert hedge_atm < plain_atm
+
+
+def test_iv_spread_filter_cache_sig_keeps_default_key():
+    base = call_skew_cache_sig(universe="300")
+    assert base == (
+        "call_skew|u300|d0.3000|bud0.002500|nr1|dte5|thr0.0000|"
+        "of0.000000|os0.000000|ff0.000000|fs0.000000|ftc0.0000|vb0"
+    )
+    assert call_skew_cache_sig(universe="300", iv_spread_filter_enabled=False, iv_spread_max=0.0) == base
+    filtered = call_skew_cache_sig(
+        universe="300", iv_spread_filter_enabled=True, iv_spread_max=0.0
+    )
+    other = call_skew_cache_sig(
+        universe="300", iv_spread_filter_enabled=True, iv_spread_max=0.01
+    )
+    assert filtered.endswith("|isf1|ism0.000000")
+    assert other.endswith("|isf1|ism0.010000")
+    assert filtered != base and other != filtered
+    # Hedge-open ignores the filter flag so it cannot collide with, or miss, the old hedge key.
+    hedged = call_skew_cache_sig(universe="300", vega_hedge_open=True)
+    assert (
+        call_skew_cache_sig(
+            universe="300",
+            vega_hedge_open=True,
+            iv_spread_filter_enabled=True,
+            iv_spread_max=0.0,
+        )
+        == hedged
+    )
+
+
+def test_iv_spread_open_allowed_rules():
+    ok, reason, spread = iv_spread_open_allowed(0.20, 0.22, 0.0)
+    assert ok and reason == "open" and spread == pytest.approx(-0.02)
+    blocked, reason, spread = iv_spread_open_allowed(0.22, 0.22, 0.0)
+    assert not blocked and reason == "spread_ge_threshold" and spread == pytest.approx(0.0)
+    blocked, reason, _ = iv_spread_open_allowed(0.23, 0.20, 0.02)
+    assert not blocked and reason == "spread_ge_threshold"
+    ok, reason, spread = iv_spread_open_allowed(0.21, 0.20, 0.02)
+    assert ok and spread == pytest.approx(0.01)
+    missing, reason, spread = iv_spread_open_allowed(float("nan"), 0.20, 0.0)
+    assert not missing and reason == "missing_iv" and spread is None
+
+
+def _skew_chain(dates, *, atm_iv: float, otm_iv: float) -> pd.DataFrame:
+    day = _chain(expiry=dates[12], forward=4000.0, iv=atm_iv)
+    day.loc[day["strike"] >= 4100.0, "iv"] = otm_iv
+    return day
+
+
+def test_filter_skips_when_spread_at_or_above_threshold_and_opens_below():
+    dates = _weekday_dates("2024-01-02", 20)
+    flat = _skew_chain(dates, atm_iv=0.22, otm_iv=0.22)
+    rich_otm = _skew_chain(dates, atm_iv=0.20, otm_iv=0.22)
+    plain = CallSkewEngine(universe="300")
+    gated = CallSkewEngine(
+        universe="300", iv_spread_filter_enabled=True, iv_spread_max=0.0
+    )
+    assert plain._open_vintage(dates[0], dates, flat, 100_000_000.0, 1.0, "plain") is not None
+    assert gated._open_vintage(dates[0], dates, flat, 100_000_000.0, 1.0, "skip") is None
+    assert gated._iv_filter_skips[-1]["reason"] == "spread_ge_threshold"
+    opened = gated._open_vintage(dates[0], dates, rich_otm, 100_000_000.0, 1.0, "open")
+    assert opened is not None
+    assert gated._open_day_log[dates[0]]["opened"] == 1
+
+    tighter = CallSkewEngine(
+        universe="300", iv_spread_filter_enabled=True, iv_spread_max=-0.01
+    )
+    # spread = -0.02 < -0.01 → still opens; threshold -0.03 blocks the same chain.
+    assert tighter._open_vintage(dates[0], dates, rich_otm, 100_000_000.0, 1.0, "t1") is not None
+    blocked = CallSkewEngine(
+        universe="300", iv_spread_filter_enabled=True, iv_spread_max=-0.03
+    )
+    assert blocked._open_vintage(dates[0], dates, rich_otm, 100_000_000.0, 1.0, "t2") is None
+
+
+def test_filter_treats_missing_iv_as_no_open():
+    dates = _weekday_dates("2024-01-02", 20)
+    day = _skew_chain(dates, atm_iv=0.22, otm_iv=0.18)
+    day.loc[(day["strike"] == 4000.0) & (day["cp"] == "C"), "iv"] = float("nan")
+    eng = CallSkewEngine(universe="300", iv_spread_filter_enabled=True, iv_spread_max=0.0)
+    assert eng._open_vintage(dates[0], dates, day, 100_000_000.0, 1.0, "miss") is None
+    assert eng._iv_filter_skips[-1]["reason"] == "missing_iv"
+
+
+def test_open_daily_attach_uses_engine_blotter_and_leaves_default_payload():
+    from api.v1.qis_backtest import _attach_call_skew_open_daily
+
+    payload = {
+        "iv_history": {
+            "dates": ["2024-01-02", "2024-01-03"],
+            "call_skew_iv_spread": [-0.01, 0.02],
+        },
+        "trade_blotter": [
+            {"trade_date": "2024-01-02", "action_type": "OPEN_NEW_VINTAGE"},
+            {"trade_date": "2024-01-02", "action_type": "OPEN_NEW_VINTAGE"},
+            {"trade_date": "2024-01-03", "action_type": "HEDGE"},
+        ],
+    }
+    out = _attach_call_skew_open_daily(
+        payload,
+        strategy_id="qis_call_skew",
+        src="x",
+        cache_tenor="IO-IF",
+        side_mode="call_skew",
+        spread_mode="vega_neutral",
+        signal_mode="k",
+    )
+    assert "call_skew_open_daily" not in payload
+    daily = out["call_skew_open_daily"]
+    assert daily["opened"] == [1, 0]
+    assert daily["filtered"] == [0, 0]
+    assert daily["spread"][0] == pytest.approx(-0.01)
+    already = {"call_skew_open_daily": {"dates": ["2024-01-02"], "opened": [1], "filtered": [0]}}
+    assert _attach_call_skew_open_daily(
+        already,
+        strategy_id="qis_call_skew",
+        src="x",
+        cache_tenor="IO-IF",
+        side_mode="call_skew",
+        spread_mode="vega_neutral",
+        signal_mode="k",
+    ) is already
+
+
+def test_filter_disabled_matches_default_open_lots():
+    dates = _weekday_dates("2024-01-02", 20)
+    day = _skew_chain(dates, atm_iv=0.22, otm_iv=0.22)
+    a = CallSkewEngine(universe="300")._open_vintage(
+        dates[0], dates, day, 100_000_000.0, 1.0, "a"
+    )
+    b = CallSkewEngine(
+        universe="300", iv_spread_filter_enabled=False, iv_spread_max=0.05
+    )._open_vintage(dates[0], dates, day, 100_000_000.0, 1.0, "b")
+    assert a is not None and b is not None
+    assert [p.n for p in a.legs] == pytest.approx([p.n for p in b.legs])
+
+
+@needs_vol_db
+def test_filter_default_payload_unchanged_and_filtered_book_still_hedges():
+    common = dict(universe="300", start_date="2024-01-02", end_date="2024-06-28")
+    base = CallSkewEngine(**common).run()
+    again = CallSkewEngine(**common, iv_spread_filter_enabled=False).run()
+    assert base["params"]["signal_mode"] == again["params"]["signal_mode"]
+    assert "iv_spread_filter_enabled" not in base["params"]
+    assert "call_skew_open_daily" not in base
+    assert [round(float(p["nav"]), 8) for p in base["nav"]] == [
+        round(float(p["nav"]), 8) for p in again["nav"]
+    ]
+
+    eng = CallSkewEngine(
+        **common, target_otm_delta=0.20, iv_spread_filter_enabled=True, iv_spread_max=0.0
+    )
+    filtered = eng.run()
+    daily = filtered["call_skew_open_daily"]
+    assert sum(daily["filtered"]) == filtered["summary"]["n_iv_spread_filtered"]
+    assert sum(daily["opened"]) == filtered["summary"]["n_opens"]
+    assert sum(daily["filtered"]) > 0
+    skip_day = next(d for d, flag in zip(daily["dates"], daily["filtered"]) if flag)
+    # A skipped day must not create a new vintage, while live legs and the futures hedge continue.
+    blotter = filtered.get("trade_blotter") or []
+    opens = [
+        r
+        for r in blotter
+        if str(r.get("trade_date") or "")[:10] == skip_day
+        and str(r.get("action_type") or "") == "OPEN_NEW_VINTAGE"
+    ]
+    assert opens == []
+    ledger = filtered.get("position_pnl_ledger") or []
+    day_rows = [r for r in ledger if str(r.get("trade_date") or "")[:10] == skip_day]
+    assert day_rows, "filtered day should still mark the live book"
+    assert any("IF" in str(r.get("ticker") or "") for r in day_rows)
+    hedges = [
+        r
+        for r in blotter
+        if str(r.get("trade_date") or "")[:10] == skip_day
+        and "HEDGE" in str(r.get("action_type") or "")
+    ]
+    assert hedges, "EOD delta hedge should still run on a filtered day"
