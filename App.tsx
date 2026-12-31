@@ -17,7 +17,7 @@ import { fitVolSurface, fitJwSviSurface, RAW_VOL_DATA, applyJwDeltas, ZERO_JW_DE
 import { fetchSurface, fetchProducts, fetchDates, ProductCode, SurfaceResponse, ProductInfo, JwParams, SurfaceSide } from './services/api';
 import JwParamPanel from './components/JwParamPanel';
 import { StrikeAxisMode } from './utils/strikeAxis';
-import { BRAND, CHART_SERIES } from './utils/brand';
+import { BRAND, seriesColor } from './utils/brand';
 import QuantCopilotDrawer from './components/agent/QuantCopilotDrawer';
 import { replaceAgentContext, setAgentContext, setCopilotDrawerOpen } from './store/agentContextStore';
 import { Activity, BarChart2, TrendingUp, Settings, Zap, ChevronDown, Anchor, Shield, TrendingDown, ZoomIn, Maximize2, MoveHorizontal, MoveVertical, Layers, Grid, BarChart3, Microscope, Split, RefreshCw, Calculator, Copy, Link2, Database, Globe, Server, LineChart, CalendarClock, Sparkles } from 'lucide-react';
@@ -203,8 +203,8 @@ const App: React.FC = () => {
   const [showTimeSlices, setShowTimeSlices] = useState<boolean>(true);
   const [showVolBumps, setShowVolBumps] = useState<boolean>(true);
 
-  const TIME_OVERLAY_COLORS = [BRAND.navy20, BRAND.navy40, BRAND.navy60, BRAND.ink];
-  const VOL_OVERLAY_COLORS = [BRAND.navy60, BRAND.citicRed, BRAND.ink];
+  const TIME_OVERLAY_COLORS = [BRAND.yellowStroke, BRAND.citicRed, BRAND.navy40, BRAND.ink];
+  const VOL_OVERLAY_COLORS = [BRAND.yellowStroke, BRAND.citicRed, BRAND.ink];
 
   const greekOverlays = (dataKey: string): GreekOverlaySeries[] | undefined => {
     if (showDecomposition) return undefined;
@@ -384,9 +384,9 @@ const App: React.FC = () => {
 
   const COLORS = {
       CLSA_BLUE: BRAND.blue,
-      CLSA_YELLOW: BRAND.navy60,
+      CLSA_YELLOW: BRAND.yellowStroke,
       CITIC_RED: BRAND.citicRed,
-      GREEN_RISK: BRAND.navy80,
+      GREEN_RISK: BRAND.navy40,
   };
 
   const jwBase = surfaceMeta?.slices?.[0]?.jw;
@@ -694,7 +694,7 @@ const App: React.FC = () => {
                                             data={chartData} 
                                             marketSpot={spotPrice} 
                                             dataKey="vanna" 
-                                            color={CHART_SERIES[5]}
+                                            color={seriesColor(3)}
                                             name="Vanna" 
                                             yScale={chartRangeY}
                                             xAxisMode={vanillaXAxisMode} 
@@ -709,7 +709,7 @@ const App: React.FC = () => {
                                             data={chartData} 
                                             marketSpot={spotPrice} 
                                             dataKey="volga" 
-                                            color={CHART_SERIES[2]}
+                                            color={seriesColor(2)}
                                             name="Volga" 
                                             yScale={chartRangeY}
                                             xAxisMode={vanillaXAxisMode} 

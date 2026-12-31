@@ -41,9 +41,9 @@ git switch -c cursor/<task-id> origin/main
 ## UI 与做图
 
 - 改界面、按钮、表格或任何图表前，先读 [docs/ui-design-system.md](docs/ui-design-system.md)。
-- 颜色只从 [`utils/brand.ts`](utils/brand.ts) 取：`BRAND`、`SEMANTIC`、`CHART_SERIES`、`COLORSCALE_*`。禁止新造 hex，禁止使用已废弃的 `#EAB308`、`#E20000` 和 Tailwind 彩虹色。
-- 主序列 navy `#000066`，空头/亏损 citicRed `#D20A10`，`#FFF100` 只做高亮底。英文 Lato，中文 Noto Sans SC。
-- QIS 继续用 `qisTheme.ts`，但其色值必须来自 `BRAND`。
+- 颜色只从 [`utils/brand.ts`](utils/brand.ts) 取：`BRAND`、`SEMANTIC`、`CHART_SERIES`、`seriesColor`、`seriesDash`、`COLORSCALE_*`。禁止新造 hex，禁止使用已废弃的 `#EAB308`、`#E20000` 和 Tailwind 彩虹色。
+- 主序列 navy `#000066`，空头/亏损 citicRed `#D20A10`。品牌黄可以做图：填充和标记用 `#FFF100`，白底细线用 `BRAND.yellowStroke`。同一张图的对等曲线必须色相不同，禁止只用 navy 明度阶梯区分。序列超出色板时用 `seriesDash`。英文 Lato，中文 Noto Sans SC。
+- QIS 继续用 `qisTheme.ts`，但其色值必须来自 `BRAND`。`QIS.green` 是黄线，不能再等于主序列 navy。
 
 ## 信号 / Regime 变更
 

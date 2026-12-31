@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import Plot from 'react-plotly.js';
 import { useSyncAgentContext } from '../../hooks/useSyncAgentContext';
+import { BRAND, seriesColor, seriesDash } from '../../utils/brand';
 import {
   Line,
   XAxis,
@@ -34,16 +35,15 @@ const selectClass =
   'px-2 py-1.5 text-xs font-bold border border-slate-200 rounded-md bg-slate-50 text-[#000066]';
 
 const METRIC_COLORS: Record<ImpliedCrpMetric, string> = {
-  rho_imp: '#333399',
-  rho_real: '#D20A10',
-  crp: '#000066',
+  rho_imp: BRAND.yellowStroke,
+  rho_real: BRAND.citicRed,
+  crp: BRAND.blue,
 };
 const METRIC_LABEL: Record<ImpliedCrpMetric, string> = {
   rho_imp: 'ρ_imp',
   rho_real: 'ρ_real',
   crp: 'CRP',
 };
-const LINE_PALETTE = ['#000066', '#D20A10', '#333399', '#1C1C1B', '#6666B3', '#1A1A7A', '#B3B3D6', '#000066'];
 const BASKETS: ImpliedCrpBasket[] = ['NDX', 'SPX', 'HSI'];
 
 function toggleKeepOne<T>(prev: T[], item: T): T[] {
@@ -219,7 +219,7 @@ const ImpliedCorrAnalytics: React.FC = () => {
   }, [asof, skewTenor, termMny, variant, basket, surfaceMetric, empty]);
 
   const levelSeriesKeys = useMemo(() => {
-    const keys: { key: string; label: string; color: string }[] = [];
+    const keys: { key: string; label: string; color: string; dash?: string }[] = [];
     for (const fam of levelFamilies) {
       for (const t of levelTenors) {
         for (const m of levelMny) {
@@ -238,7 +238,8 @@ const ImpliedCorrAnalytics: React.FC = () => {
     }
     if (keys.length > 3) {
       keys.forEach((k, idx) => {
-        k.color = LINE_PALETTE[idx % LINE_PALETTE.length];
+        k.color = seriesColor(idx);
+        k.dash = seriesDash(idx);
       });
     }
     return keys;
@@ -425,7 +426,7 @@ const ImpliedCorrAnalytics: React.FC = () => {
                           name={s.label}
                           stroke={s.color}
                           strokeWidth={s.key.startsWith('crp') ? 2.25 : 1.75}
-                          strokeDasharray={s.key.startsWith('rho_real') ? '4 3' : undefined}
+                          strokeDasharray={s.dash ?? (s.key.startsWith('rho_real') ? '4 3' : undefined)}
                           dot={false}
                           connectNulls
                         />
@@ -480,7 +481,7 @@ const ImpliedCorrAnalytics: React.FC = () => {
                       <YAxis tick={{ fontSize: 10 }} domain={['auto', 'auto']} />
                       <Tooltip contentStyle={{ fontSize: 11 }} />
                       <Legend wrapperStyle={{ fontSize: 10 }} />
-                      <Line type="monotone" dataKey="rho_imp" name="ρ_imp" stroke="#333399" strokeWidth={2} dot={{ r: 3 }} />
+                      <Line type="monotone" dataKey="rho_imp" name="ρ_imp" stroke={BRAND.yellowStroke} strokeWidth={2} dot={{ r: 3 }} />
                       <Line type="monotone" dataKey="crp" name="CRP" stroke="#000066" strokeWidth={2} dot={{ r: 3 }} />
                       <Line
                         type="monotone"
@@ -536,7 +537,7 @@ const ImpliedCorrAnalytics: React.FC = () => {
                       <YAxis tick={{ fontSize: 10 }} domain={['auto', 'auto']} />
                       <Tooltip contentStyle={{ fontSize: 11 }} />
                       <Legend wrapperStyle={{ fontSize: 10 }} />
-                      <Line type="monotone" dataKey="rho_imp" name="ρ_imp" stroke="#333399" strokeWidth={2} dot={{ r: 3 }} />
+                      <Line type="monotone" dataKey="rho_imp" name="ρ_imp" stroke={BRAND.yellowStroke} strokeWidth={2} dot={{ r: 3 }} />
                       <Line
                         type="monotone"
                         dataKey="rho_real"

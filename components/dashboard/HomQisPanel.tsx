@@ -159,7 +159,7 @@ const HomQisPanel: React.FC<{ data: QisBacktestResponse }> = ({ data }) => {
                 <Tooltip contentStyle={{ fontSize: 11 }} />
                 <Legend wrapperStyle={{ fontSize: 10 }} />
                 <Line yAxisId="lvl" type="monotone" dataKey="implied" name="Implied" stroke="#000066" dot={false} strokeWidth={1.5} />
-                <Line yAxisId="lvl" type="monotone" dataKey="realized" name="Realized" stroke="#333399" dot={false} strokeWidth={1.25} />
+                <Line yAxisId="lvl" type="monotone" dataKey="realized" name="Realized" stroke="#A68400" dot={false} strokeWidth={1.25} />
                 <Line yAxisId="cum" type="monotone" dataKey="spread_cum" name="Cum Spread" stroke="#D20A10" dot={false} strokeWidth={1} strokeDasharray="4 3" />
               </LineChart>
             </ResponsiveContainer>
@@ -220,7 +220,7 @@ const HomQisPanel: React.FC<{ data: QisBacktestResponse }> = ({ data }) => {
                 <Tooltip contentStyle={{ fontSize: 11 }} />
                 <Legend wrapperStyle={{ fontSize: 10 }} />
                 <Line yAxisId="lev" type="monotone" dataKey="put_leverage" name="Put Lev" stroke="#D20A10" dot={false} strokeWidth={1.25} />
-                <Line yAxisId="lev" type="monotone" dataKey="stress_loss" name="Stress Loss" stroke="#333399" dot={false} strokeWidth={1.25} />
+                <Line yAxisId="lev" type="monotone" dataKey="stress_loss" name="Stress Loss" stroke="#A68400" dot={false} strokeWidth={1.25} />
                 <Line yAxisId="lev" type="monotone" dataKey="put_cap" name="Put Cap" stroke="#D20A10" dot={false} strokeDasharray="4 3" strokeWidth={1} />
                 <Line yAxisId="lev" type="monotone" dataKey="stress_cap" name="Stress Cap" stroke="#1C1C1B" dot={false} strokeDasharray="4 3" strokeWidth={1} />
                 <Line yAxisId="sc" type="monotone" dataKey="scale" name="Scale" stroke="#000066" dot={false} strokeWidth={1.5} />

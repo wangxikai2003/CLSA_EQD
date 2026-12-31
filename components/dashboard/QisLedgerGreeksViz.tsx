@@ -386,7 +386,7 @@ export function LedgerGreeksCharts({
               <Tooltip formatter={(v: number) => fmtTick(v)} />
               <Legend wrapperStyle={{ fontSize: 10 }} />
               <Bar dataKey="Γ_c" fill="#000066" />
-              <Bar dataKey={DOLLAR_DELTA_KEY} fill="#333399" />
+              <Bar dataKey={DOLLAR_DELTA_KEY} fill="#A68400" />
               <Bar dataKey="ν" fill="#6666B3" />
               <Bar dataKey="Θ" fill="#D20A10" />
             </BarChart>

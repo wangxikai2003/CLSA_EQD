@@ -14,7 +14,7 @@ import {
 } from 'recharts';
 import { OptionLeg } from '../types';
 import { StrikeAxisMode } from '../utils/strikeAxis';
-import { BRAND, CHART_GRID, CHART_SERIES, CHART_TOOLTIP } from '../utils/brand';
+import { BRAND, CHART_GRID, CHART_TOOLTIP, seriesColor, seriesDash } from '../utils/brand';
 
 interface ChartProps {
   data: any[];
@@ -26,8 +26,6 @@ interface ChartProps {
   /** sticky_delta = moneyness %; strike = absolute spot/strike axis */
   xAxisMode?: StrikeAxisMode;
 }
-
-const LEG_COLORS = CHART_SERIES;
 
 const formatYAxis = (val: number) => {
   if (val === 0) return '0';
@@ -153,9 +151,9 @@ export const PayoffChart: React.FC<PayoffChartProps> = ({
                 key={leg.id}
                 type="monotone"
                 dataKey={`pnl_${leg.id}`}
-                stroke={LEG_COLORS[idx % LEG_COLORS.length]}
-                strokeWidth={1}
-                strokeDasharray="5 5"
+                stroke={seriesColor(idx)}
+                strokeWidth={1.5}
+                strokeDasharray={seriesDash(idx) ?? '5 5'}
                 dot={false}
                 isAnimationActive={false}
                 opacity={legOpacity ?? 0.7}
@@ -183,7 +181,7 @@ interface GreeksChartProps extends ChartProps {
 
 export const GreeksChart: React.FC<GreeksChartProps> = ({
   data, marketSpot, dataKey, color, name, yScale = 1.1, legs, legOpacity,
-  altDataKey, altColor = BRAND.navy60, altName = 'Desk', showPrimary = true, showAlt = true,
+  altDataKey, altColor = BRAND.yellowStroke, altName = 'Desk', showPrimary = true, showAlt = true,
   xAxisMode = 'sticky_delta', overlaySeries,
 }) => {
   const domainKeys = useMemo(() => {
@@ -272,9 +270,9 @@ export const GreeksChart: React.FC<GreeksChartProps> = ({
                 key={leg.id}
                 type="monotone"
                 dataKey={`${dataKey}_${leg.id}`}
-                stroke={LEG_COLORS[idx % LEG_COLORS.length]}
-                strokeWidth={1}
-                strokeDasharray="3 3"
+                stroke={seriesColor(idx)}
+                strokeWidth={1.4}
+                strokeDasharray={seriesDash(idx) ?? '3 3'}
                 dot={false}
                 isAnimationActive={false}
                 opacity={legOpacity ?? 0.6}

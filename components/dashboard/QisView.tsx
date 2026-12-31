@@ -55,7 +55,8 @@ import QisVolRvIvChart from './QisVolRvIvChart';
 import QisCallSkewIvChart from './QisCallSkewIvChart';
 import QisCallSkewOpenStats from './QisCallSkewOpenStats';
 import QisVolRvPremiumChart from './QisVolRvPremiumChart';
-import { QIS, QIS_OVERLAY } from './qisTheme';
+import { QIS } from './qisTheme';
+import { seriesColor, seriesDash } from '../../utils/brand';
 import { useSyncAgentContext } from '../../hooks/useSyncAgentContext';
 const CAL_VOL_TENORS: { key: QisTenorPair; label: string }[] = [
   { key: '3M-6M', label: '3M–6M' },
@@ -115,29 +116,29 @@ const WINDOW_LABELS: { key: keyof QisBacktestResponse['metrics']; label: string 
 
 const DECOMP_COLORS = {
   vega: QIS.navy,
-  theta: QIS.blue,
-  gamma: QIS.ink,
-  basis: QIS.slate,
-  net_delta: QIS.muted,
-  residual: QIS.ink,
+  theta: QIS.goldStroke,
+  gamma: QIS.red,
+  basis: QIS.blue,
+  net_delta: QIS.ink,
+  residual: QIS.slate,
 };
 
 /** Chart palette: NAV navy; long navy / short citicRed / close ink. */
 const CHART = {
   nav: QIS.navy,
-  spread: QIS.blue,
+  spread: QIS.goldStroke,
   long: QIS.navy,
   short: QIS.red,
   close: QIS.ink,
   enterBand: QIS.navy,
-  exitBand: QIS.slate,
+  exitBand: QIS.red,
   /** Regime decision-band colors (match strategy thresholds, not fixed 10/90). */
   fadeExt: QIS.navy,
-  accel: QIS.blue,
+  accel: QIS.goldStroke,
   exhaust: QIS.slate,
-  meanRev: QIS.blue,
+  meanRev: QIS.red,
   shockExt: QIS.navy,
-  shockCalm: QIS.blue,
+  shockCalm: QIS.goldStroke,
 };
 
 function scaleOpt(v: number | null | undefined, mul: number): number | null {
@@ -227,7 +228,7 @@ const HOM_INVENTORY: { key: QisHomInventoryMode; label: string }[] = [
   { key: 'ladder', label: 'Ladder (TS)' },
 ];
 
-const BASKET_COLORS = [QIS.navy, ...QIS_OVERLAY];
+const BASKET_COLORS = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9].map((i) => seriesColor(i));
 
 const VOL_RV_TILTS: { key: QisVolRvTilt; label: string }[] = [
   { key: 'balanced', label: 'Balanced' },
@@ -285,16 +286,16 @@ const VOL_RV_UNIVERSES: { key: QisVolRvUniverse; label: string }[] = [
 
 const VOL_RV_CHART = {
   step3: QIS.navy,
-  step2: QIS.slate,
-  step1: QIS.muted,
+  step2: QIS.goldStroke,
+  step1: QIS.blue,
   short: QIS.red,
   long: QIS.navy,
-  fut: QIS.blue,
+  fut: QIS.goldStroke,
   cost: QIS.slate,
   costVolBump: QIS.red,
   costFix: QIS.navy,
-  costPct: QIS.blue,
-  costFut: QIS.muted,
+  costPct: QIS.goldStroke,
+  costFut: QIS.blue,
   net: QIS.navy,
 };
 
@@ -341,7 +342,7 @@ const CALL_SKEW_COMPARE_PRESETS: {
     hedge: false,
     label: '固定',
     hint: '每日固定开仓，开仓日 vega 中性',
-    color: QIS.blue,
+    color: QIS.goldStroke,
   },
   {
     id: 'hedge',
@@ -349,7 +350,7 @@ const CALL_SKEW_COMPARE_PRESETS: {
     hedge: true,
     label: '对冲开仓',
     hint: '在固定开仓上，按 ATM−OTM IV 分位调整手数，对冲台账剩余 vega',
-    color: QIS.green,
+    color: QIS.blue,
   },
   {
     id: 'legacy',
@@ -412,6 +413,7 @@ const VOL_RV_COMPARE_PRESETS: {
   short_structure: QisVolRvShortStructure;
   short_strike_mode?: QisVolRvShortStrikeMode;
   color: string;
+  dash?: string;
   kind?: 'strategy' | 'benchmark';
 }[] = [
   {
@@ -442,7 +444,7 @@ const VOL_RV_COMPARE_PRESETS: {
     book_mode: 'short_only',
     short_structure: 'strangle',
     short_strike_mode: 'atm',
-    color: QIS.blue,
+    color: QIS.goldStroke,
   },
   {
     id: 'carry_short_call',
@@ -452,7 +454,7 @@ const VOL_RV_COMPARE_PRESETS: {
     book_mode: 'short_only',
     short_structure: 'call',
     short_strike_mode: 'atm',
-    color: QIS.green,
+    color: QIS.blue,
   },
   {
     id: 'carry_short_call_otm4',
@@ -462,7 +464,7 @@ const VOL_RV_COMPARE_PRESETS: {
     book_mode: 'short_only',
     short_structure: 'call',
     short_strike_mode: 'otm4',
-    color: QIS.slate,
+    color: QIS.ink,
   },
   {
     id: 'carry_short_put',
@@ -472,7 +474,8 @@ const VOL_RV_COMPARE_PRESETS: {
     book_mode: 'short_only',
     short_structure: 'put',
     short_strike_mode: 'atm',
-    color: QIS.citicRed,
+    color: QIS.red,
+    dash: '2 2',
   },
   {
     id: 'defensive_long',
@@ -482,7 +485,8 @@ const VOL_RV_COMPARE_PRESETS: {
     book_mode: 'long_only',
     short_structure: 'strangle',
     short_strike_mode: 'atm',
-    color: QIS.ink,
+    color: QIS.navy,
+    dash: '2 2',
   },
   {
     id: 'csvc300c',
@@ -492,7 +496,7 @@ const VOL_RV_COMPARE_PRESETS: {
     book_mode: 'both',
     short_structure: 'strangle',
     short_strike_mode: 'atm',
-    color: QIS.muted,
+    color: QIS.slate,
     kind: 'benchmark',
   },
 ];
@@ -3960,7 +3964,7 @@ const QisView: React.FC = () => {
                             stroke={p.color}
                             dot={false}
                             strokeWidth={2}
-                            strokeDasharray="6 3"
+                            strokeDasharray={p.dash ?? '6 3'}
                             connectNulls
                             isAnimationActive={false}
                           />
@@ -4181,7 +4185,8 @@ const QisView: React.FC = () => {
                               key={k}
                               type="monotone"
                               dataKey={k}
-                              stroke={BASKET_COLORS[i % BASKET_COLORS.length]}
+                              stroke={seriesColor(i)}
+                              strokeDasharray={seriesDash(i)}
                               dot={false}
                               strokeWidth={1.5}
                             />
@@ -4226,7 +4231,8 @@ const QisView: React.FC = () => {
                               type="monotone"
                               dataKey={k}
                               name={data.basket?.members.find((m) => m.id === k)?.label ?? k}
-                              stroke={BASKET_COLORS[i % BASKET_COLORS.length]}
+                              stroke={seriesColor(i)}
+                              strokeDasharray={seriesDash(i)}
                               dot={false}
                               strokeWidth={1.25}
                               connectNulls

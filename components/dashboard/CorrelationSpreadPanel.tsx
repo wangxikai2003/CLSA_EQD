@@ -261,8 +261,8 @@ const CorrelationSpreadPanel: React.FC = () => {
                     <Legend wrapperStyle={{ fontSize: 10 }} />
                     <Line type="monotone" dataKey="v" name="Spread" stroke="#000066" strokeWidth={2} dot={false} connectNulls />
                     <Line type="monotone" dataKey="mean" name="Mean" stroke="#94a3b8" strokeDasharray="4 4" dot={false} />
-                    <Line type="monotone" dataKey="p1" name="+1SD" stroke="#333399" strokeDasharray="2 2" dot={false} />
-                    <Line type="monotone" dataKey="m1" name="-1SD" stroke="#333399" strokeDasharray="2 2" dot={false} />
+                    <Line type="monotone" dataKey="p1" name="+1SD" stroke="#A68400" strokeDasharray="2 2" dot={false} />
+                    <Line type="monotone" dataKey="m1" name="-1SD" stroke="#D20A10" strokeDasharray="2 2" dot={false} />
                     <Line type="monotone" dataKey="p2" name="+2SD" stroke="#D20A10" strokeDasharray="2 2" dot={false} />
                     <Line type="monotone" dataKey="m2" name="-2SD" stroke="#D20A10" strokeDasharray="2 2" dot={false} />
                     <ReferenceLine y={0} stroke="#cbd5e1" />

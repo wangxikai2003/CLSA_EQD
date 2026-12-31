@@ -124,7 +124,7 @@ export default function QisCallSkewIvChart({
                 type="monotone"
                 dataKey="otm"
                 name="OTM IV"
-                stroke={QIS.blue}
+                stroke={QIS.goldStroke}
                 dot={false}
                 strokeWidth={1.6}
                 connectNulls
@@ -146,7 +146,7 @@ export default function QisCallSkewIvChart({
                 type="monotone"
                 dataKey="median"
                 name={`${window}日中位数`}
-                stroke={QIS.slate}
+                stroke={QIS.ink}
                 dot={false}
                 strokeWidth={1.3}
                 strokeDasharray="4 3"

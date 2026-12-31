@@ -27,7 +27,7 @@ import {
 import ChartZoomFrame from './ChartZoomFrame';
 
 const NAVY = '#000066';
-const GOLD = '#333399';
+const GOLD = '#A68400';
 const TEAL = '#6666B3';
 const ORANGE = '#D20A10';
 const VIOLET = '#1C1C1B';

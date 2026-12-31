@@ -1,15 +1,16 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { fetchYieldCurve } from '../../services/api_v1';
+import { BRAND } from '../../utils/brand';
 import {
   LineChart, Line, XAxis, YAxis, CartesianGrid, Tooltip, Legend, ResponsiveContainer,
   BarChart, Bar, Cell,
 } from 'recharts';
 
 const COLORS: Record<string, string> = {
-  Current: '#000066',
-  '1W': '#333399',
-  '1M': '#D20A10',
-  '1Y': '#1C1C1B',
+  Current: BRAND.blue,
+  '1W': BRAND.yellowStroke,
+  '1M': BRAND.citicRed,
+  '1Y': BRAND.navy40,
 };
 
 type MarketId = 'CN' | 'US';

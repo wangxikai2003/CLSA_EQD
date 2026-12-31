@@ -36,7 +36,7 @@ const VARIANT_META = [
     short: 'Hard · No Shift',
     beforeKey: 'before_ki_baseline',
     afterKey: 'after_ki_baseline',
-    color: '#333399',
+    color: '#A68400',
     hard: true,
   },
   {
@@ -63,7 +63,7 @@ const VARIANT_META = [
     short: 'Desk (Shift+Smooth)',
     beforeKey: 'before_ki_desk',
     afterKey: 'after_ki_desk',
-    color: '#1A1A7A',
+    color: '#6666B3',
     hard: false,
   },
 ] as const;
@@ -327,7 +327,7 @@ const ExoticDeskCharts: React.FC<Props> = ({
                 checked={enabled.baseline !== false}
                 onChange={(e) => setEnabled((prev) => ({ ...prev, baseline: e.target.checked }))}
               />
-              <span style={{ color: '#333399' }} className="font-bold">
+              <span style={{ color: '#A68400' }} className="font-bold">
                 Before Barrier Shift (bps)
               </span>
             </label>
@@ -367,7 +367,7 @@ const ExoticDeskCharts: React.FC<Props> = ({
                 checked={enabled.desk !== false}
                 onChange={(e) => setEnabled((prev) => ({ ...prev, desk: e.target.checked }))}
               />
-              <span style={{ color: '#1A1A7A' }} className="font-bold">
+              <span style={{ color: '#6666B3' }} className="font-bold">
                 After Smoothing + After Shift (Desk)
               </span>
             </label>

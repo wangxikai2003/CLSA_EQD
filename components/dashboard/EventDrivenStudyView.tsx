@@ -143,7 +143,7 @@ interface Payload {
 }
 
 const NAVY = '#000066';
-const GOLD = '#333399';
+const GOLD = '#A68400';
 const MUTED = '#94a3b8';
 const SLATE = '#64748b';
 const ROSE = '#D20A10';

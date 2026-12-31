@@ -433,7 +433,7 @@ const ExoticPricer: React.FC<Props> = ({
   // Colors
   const COLORS = {
       CLSA_BLUE: '#000066',
-      CLSA_YELLOW: '#000066', 
+      CLSA_YELLOW: '#A68400', 
       CITIC_RED: '#D20A10' 
   };
 

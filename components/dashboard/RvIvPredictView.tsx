@@ -21,7 +21,7 @@ const QuoteCard: React.FC<{ label: string; value: number | null | undefined; hin
   const color =
     tone === 'bid' ? 'text-[#000066]' :
     tone === 'offer' ? 'text-[#D20A10]' :
-    tone === 'iv' ? 'text-[#333399]' :
+    tone === 'iv' ? 'text-[#A68400]' :
     'text-[#000066]';
   return (
     <div className="bg-white border border-slate-200 rounded-lg px-3 py-2.5 min-w-[110px]">
@@ -217,7 +217,7 @@ const RvIvPredictView: React.FC<Props> = ({ product = 'IO' }) => {
                   )}
                   <Line type="monotone" dataKey="rv21" name="RV 1M" stroke="#94a3b8" dot={false} strokeWidth={1} connectNulls />
                   <Line type="monotone" dataKey="rv63" name="RV 3M" stroke="#64748b" dot={false} strokeWidth={1.2} connectNulls />
-                  <Line type="monotone" dataKey="rv252" name="RV 1Y" stroke="#333399" dot={false} strokeWidth={1.5} connectNulls />
+                  <Line type="monotone" dataKey="rv252" name="RV 1Y" stroke="#A68400" dot={false} strokeWidth={1.5} connectNulls />
                   <Line type="monotone" dataKey="mid" name="Mid" stroke="#000066" dot={false} strokeWidth={2} connectNulls />
                   <Line type="monotone" dataKey="bid" name="Bid" stroke="#000066" dot={false} strokeWidth={1.2} strokeDasharray="4 3" connectNulls />
                   <Line type="monotone" dataKey="offer" name="Offer" stroke="#D20A10" dot={false} strokeWidth={1.2} strokeDasharray="4 3" connectNulls />

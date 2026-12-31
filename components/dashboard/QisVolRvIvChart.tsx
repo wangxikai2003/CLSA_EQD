@@ -30,10 +30,10 @@ const SERIES_META: Record<
   string,
   { dataKey: keyof QisVolRvIvHistory; label: string; color: string }
 > = {
-  near_atm_call: { dataKey: 'near_atm_call', label: '近端 ATM Call', color: QIS.blue },
+  near_atm_call: { dataKey: 'near_atm_call', label: '近端 ATM Call', color: QIS.navy },
   near_atm_put: { dataKey: 'near_atm_put', label: '近端 ATM Put', color: QIS.red },
-  far_otm_call: { dataKey: 'far_otm_call', label: '远端 OTM Call', color: QIS.navy },
-  far_otm_put: { dataKey: 'far_otm_put', label: '远端 OTM Put', color: QIS.ink },
+  far_otm_call: { dataKey: 'far_otm_call', label: '远端 OTM Call', color: QIS.goldStroke },
+  far_otm_put: { dataKey: 'far_otm_put', label: '远端 OTM Put', color: QIS.blue },
 };
 
 function segBtn(active: boolean) {

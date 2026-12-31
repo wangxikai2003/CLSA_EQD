@@ -11,7 +11,8 @@ import {
   VolFamily,
 } from '../../services/api_v1';
 import { useSyncAgentContext } from '../../hooks/useSyncAgentContext';
-const COLORS = ['#000066', '#D20A10', '#333399', '#1C1C1B', '#6666B3', '#1A1A7A', '#B3B3D6', '#000066'];
+import { BRAND, seriesColor, seriesDash } from '../../utils/brand';
+const COLORS = [0, 1, 2, 3, 4, 5, 6, 7].map((i) => seriesColor(i));
 const TENORS: VolTenorKey[] = ['1M', '3M', '6M', '12M'];
 const MNY: VolMoneyness[] = ['ATM', 'OTM', 'ITM'];
 
@@ -437,7 +438,8 @@ const VolSpreadPanel: React.FC<{ assetClass: VolAssetFilter }> = ({ assetClass }
                         type="monotone"
                         dataKey={k}
                         name={k.replace(/_/g, ' ')}
-                        stroke={COLORS[i % COLORS.length]}
+                        stroke={seriesColor(i)}
+                        strokeDasharray={seriesDash(i)}
                         dot={false}
                         strokeWidth={1.5}
                         connectNulls
@@ -468,7 +470,7 @@ const VolSpreadPanel: React.FC<{ assetClass: VolAssetFilter }> = ({ assetClass }
           </div>
 
           <SpreadBlock title="Spread1" series={spread1} name={`${legKey(s1L)} − ${legKey(s1R)}`} stroke="#000066" />
-          <SpreadBlock title="Spread2" series={spread2} name={`${legKey(s2L)} − ${legKey(s2R)}`} stroke="#333399" />
+          <SpreadBlock title="Spread2" series={spread2} name={`${legKey(s2L)} − ${legKey(s2R)}`} stroke={BRAND.yellowStroke} />
           <SpreadBlock title="Spread of Spread = Spread1 − Spread2" series={sos} name="SoS" stroke="#D20A10" />
           <p className="text-[10px] text-slate-400">{data.method}</p>
         </>

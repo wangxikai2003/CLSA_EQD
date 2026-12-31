@@ -14,12 +14,13 @@ import {
 } from 'recharts';
 import { QisBacktestResponse, QisTengboDiagnostics } from '../../services/api_v1';
 import ChartZoomFrame from './ChartZoomFrame';
+import { BRAND } from '../../utils/brand';
 
-const NAVY = '#000066';
-const TEAL = '#333399';
-const GOLD = '#6666B3';
-const ROSE = '#D20A10';
-const SLATE = '#64748B';
+const NAVY = BRAND.blue;
+const TEAL = BRAND.yellowStroke;
+const GOLD = BRAND.navy40;
+const ROSE = BRAND.citicRed;
+const SLATE = BRAND.muted;
 
 const ATTR_KEYS = ['fut', 'opt', 'mmf', 'fee', 'index'] as const;
 

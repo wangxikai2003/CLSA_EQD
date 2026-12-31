@@ -15,8 +15,9 @@ import {
 import { fetchMarketMoments, fetchMarketProducts, MarketMomentsResponse, MarketProduct } from '../../services/api_v1';
 import CascadeSelect from '../common/CascadeSelect';
 import { marketProductsToCascade } from '../../utils/marketCascade';
+import { seriesColor, seriesDash } from '../../utils/brand';
 
-const COLORS = ['#000066', '#D20A10', '#333399', '#1C1C1B', '#6666B3', '#1A1A7A', '#B3B3D6', '#000066'];
+const COLORS = [0, 1, 2, 3, 4, 5, 6, 7].map((i) => seriesColor(i));
 const MOMENTS: { key: 'm1' | 'm2' | 'm3' | 'm4'; label: string; hint: string }[] = [
   { key: 'm1', label: '1阶 均值', hint: '滚动对数收益均值 ×252' },
   { key: 'm2', label: '2阶 波动', hint: '滚动标准差 ×√252' },
@@ -292,7 +293,8 @@ const MomentsView: React.FC = () => {
                           key={s.id}
                           type="monotone"
                           dataKey={s.id}
-                          stroke={COLORS[i % COLORS.length]}
+                          stroke={seriesColor(i)}
+                          strokeDasharray={seriesDash(i)}
                           dot={false}
                           strokeWidth={1.4}
                           connectNulls

@@ -22,12 +22,13 @@ import {
   postCorrMatrix,
 } from '../../services/api_v1';
 import { ArrowLeftRight } from 'lucide-react';
+import { BRAND } from '../../utils/brand';
 
 const WINS = [21, 63, 126] as const;
 const WIN_COLORS: Record<number, string> = {
-  21: '#333399',
-  63: '#000066',
-  126: '#1C1C1B',
+  21: BRAND.yellowStroke,
+  63: BRAND.blue,
+  126: BRAND.citicRed,
 };
 
 const METRICS = [

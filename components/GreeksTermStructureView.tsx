@@ -20,13 +20,13 @@ const VARIANT_META: {
   short: string;
   color: string;
 }[] = [
-  { id: 'baseline', short: 'Hard · No Shift', color: '#333399' },
+  { id: 'baseline', short: 'Hard · No Shift', color: '#A68400' },
   { id: 'shift', short: 'Hard · After Shift', color: '#D20A10' },
   { id: 'smooth', short: 'Smooth · No Shift', color: '#000066' },
-  { id: 'desk', short: 'Desk (Shift+Smooth)', color: '#1A1A7A' },
+  { id: 'desk', short: 'Desk (Shift+Smooth)', color: '#6666B3' },
 ];
 
-const SLICE_COLORS = ['#B3B3D6', '#333399', '#D20A10', '#D20A10', '#1C1C1B'];
+const SLICE_COLORS = ['#000066', '#D20A10', '#A68400', '#6666B3', '#1C1C1B'];
 
 interface Props {
   /** Primary / baseline response (backward compatible). */
@@ -372,7 +372,7 @@ const GreeksTermStructureView: React.FC<Props> = ({
                     setEnabledVariants((prev) => ({ ...prev, baseline: e.target.checked }))
                   }
                 />
-                <span style={{ color: '#333399' }} className="font-bold">
+                <span style={{ color: '#A68400' }} className="font-bold">
                   Before Barrier Shift (bps)
                 </span>
               </label>
@@ -418,7 +418,7 @@ const GreeksTermStructureView: React.FC<Props> = ({
                     setEnabledVariants((prev) => ({ ...prev, desk: e.target.checked }))
                   }
                 />
-                <span style={{ color: '#1A1A7A' }} className="font-bold">
+                <span style={{ color: '#6666B3' }} className="font-bold">
                   After Smoothing + After Shift (Desk)
                 </span>
               </label>

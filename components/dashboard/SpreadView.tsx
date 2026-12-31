@@ -9,8 +9,9 @@ import VolSpreadPanel from './VolSpreadPanel';
 import CorrelationSpreadPanel from './CorrelationSpreadPanel';
 import CascadeSelect from '../common/CascadeSelect';
 import { synthProductsToCascade } from '../../utils/marketCascade';
+import { BRAND, seriesColor, seriesDash } from '../../utils/brand';
 
-const COLORS = ['#000066', '#D20A10', '#333399', '#1C1C1B', '#6666B3', '#1A1A7A'];
+const COLORS = [0, 1, 2, 3, 4, 5].map((i) => seriesColor(i));
 const FUT_TENORS = ['3M', '6M', '9M', '18M'] as const;
 type FutTenor = (typeof FUT_TENORS)[number];
 type LegKind = FutTenor | 'SPOT';
@@ -456,7 +457,8 @@ const SpreadView: React.FC = () => {
                     type="monotone"
                     dataKey={`${p}_${k}`}
                     name={`${p} ${k}`}
-                    stroke={COLORS[(pi * 3 + ki) % COLORS.length]}
+                    stroke={seriesColor(pi * 3 + ki)}
+                    strokeDasharray={seriesDash(pi * 3 + ki)}
                     dot={false}
                     strokeWidth={1.5}
                     connectNulls
@@ -489,7 +491,7 @@ const SpreadView: React.FC = () => {
       </div>
 
       <SpreadBlock title="Spread1" series={spread1} name={spreadLabel(s1L, s1R)} stroke="#000066" />
-      <SpreadBlock title="Spread2" series={spread2} name={spreadLabel(s2L, s2R)} stroke="#000066" />
+      <SpreadBlock title="Spread2" series={spread2} name={spreadLabel(s2L, s2R)} stroke={BRAND.yellowStroke} />
       <SpreadBlock
         title="③ Spread of Spread = Spread1 − Spread2"
         series={sos}

@@ -378,7 +378,7 @@ const VolAnalyticsView: React.FC<Props> = ({ product = 'IO', tradeDate }) => {
               <Legend wrapperStyle={{ fontSize: 10 }} />
               <Scatter data={skewChart.scatter.filter((d) => d.cp === 'C')} dataKey="iv" name="Call Mid" fill="#000066" />
               <Scatter data={skewChart.scatter.filter((d) => d.cp === 'P')} dataKey="iv" name="Put Mid" fill="#D20A10" />
-              <Line data={skewChart.line} dataKey="iv" name="JW-SVI fit" stroke="#333399" dot={false} strokeWidth={2} type="monotone" />
+              <Line data={skewChart.line} dataKey="iv" name="JW-SVI fit" stroke="#A68400" dot={false} strokeWidth={2} type="monotone" />
             </ComposedChart>
           </ResponsiveContainer>
         </div>
@@ -471,7 +471,7 @@ const VolAnalyticsView: React.FC<Props> = ({ product = 'IO', tradeDate }) => {
                 data={termChart.line}
                 dataKey="iv"
                 name={`JW-SVI ${termSide} @ ${(termSpec.mny * 100).toFixed(0)}%`}
-                stroke="#333399"
+                stroke="#A68400"
                 dot={{ r: 3 }}
                 strokeWidth={2}
                 type="monotone"
@@ -504,7 +504,7 @@ const VolAnalyticsView: React.FC<Props> = ({ product = 'IO', tradeDate }) => {
               <Area type="monotone" dataKey="bandHigh" stackId="band" stroke="none" fill="#F4C7C9" fillOpacity={0.45} name="P75–Max (rich)" />
               <Line type="monotone" dataKey="median" stroke="#334155" strokeWidth={2.5} name="Median" dot={false} />
               <Line type="monotone" dataKey="iv" stroke="#000066" strokeWidth={2.5} name="Current IV" dot={{ r: 3 }} />
-              <Line type="monotone" dataKey="recent" stroke="#333399" strokeWidth={1.5} strokeDasharray="4 3" name="Recent RV(20)" dot={false} />
+              <Line type="monotone" dataKey="recent" stroke="#A68400" strokeWidth={1.5} strokeDasharray="4 3" name="Recent RV(20)" dot={false} />
             </ComposedChart>
           </ResponsiveContainer>
         </div>

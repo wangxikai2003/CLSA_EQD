@@ -10,7 +10,13 @@ export const BRAND = {
   white: '#FFFFFF',
   citicRed: '#D20A10',
   ink: '#1C1C1B',
-  /** Navy lightness ladder for extra series on a white plot. */
+  /**
+   * Chart stroke for the brand yellow family.
+   * Official #FFF100 is a fill / marker / highlight. On a white plot it is
+   * too light for a thin line (contrast ~1.2:1), so lines use this darker gold.
+   */
+  yellowStroke: '#A68400',
+  /** Navy lightness ladder. Fills and bands only — not peer chart lines. */
   navy80: '#1A1A7A',
   navy60: '#333399',
   navy40: '#6666B3',
@@ -30,17 +36,21 @@ export const SEMANTIC = {
   primary: BRAND.blue,
 } as const;
 
-/** Multi-series chart colors. Primary is navy; yellow is last because it is weak as a thin stroke. */
+/**
+ * Peer series colors. Adjacent entries differ by hue, not by a navy tint.
+ * Order: navy, citic red, brand yellow, light navy, ink.
+ * Do not put navy80 / navy60 / navy20 in this list — they collapse together.
+ */
 export const CHART_SERIES = [
   BRAND.blue,
   BRAND.citicRed,
-  BRAND.navy60,
-  BRAND.ink,
+  BRAND.yellowStroke,
   BRAND.navy40,
-  BRAND.navy80,
-  BRAND.navy20,
-  BRAND.yellow,
+  BRAND.ink,
 ] as const;
+
+/** Dash cycle used after the hue palette wraps, so extra series stay distinct. */
+export const CHART_DASH = [undefined, '6 3', '2 2', '8 3 2 3'] as const;
 
 export const CHART_GRID = BRAND.grid;
 export const CHART_AXIS = BRAND.muted;
@@ -92,4 +102,14 @@ export const UI = {
 
 export function seriesColor(index: number): string {
   return CHART_SERIES[index % CHART_SERIES.length];
+}
+
+export function seriesDash(index: number): string | undefined {
+  const cycle = Math.floor(index / CHART_SERIES.length);
+  if (cycle <= 0) return undefined;
+  return CHART_DASH[cycle % CHART_DASH.length] ?? '4 2';
+}
+
+export function seriesStyle(index: number): { color: string; dash: string | undefined } {
+  return { color: seriesColor(index), dash: seriesDash(index) };
 }
